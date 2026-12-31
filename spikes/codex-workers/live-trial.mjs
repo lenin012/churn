@@ -1,10 +1,11 @@
 // The live Codex trial: its preflight, its durable ledger (live-ledger.md), the runner and the sanitizer.
 // --live: the preflight, then the twelve planned prompts, once. Only this mode can send a prompt.
+// --continue: after the owner cleared the one recorded developer-text stop, a fresh G4 turn and the rest, once.
 // --preflight: the fail-closed checks against the personal Codex home, with `codex` from PATH and no model turn.
 // --selftest: the same code against a fixture HOME and a stand-in `codex` that is the only `codex` on PATH.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
@@ -19,6 +20,17 @@ const RUN_MS = 60_000;
 const TURN_MS = 5 * 60_000;
 const OUTPUT_LIMIT = 8_000_000;
 const MODELS = { planner: "gpt-6.2-sol", reviewer: "gpt-6.2-sol", implementer: "gpt-6.1-terra", "tester-fixer": "gpt-6.1-terra" };
+// Codex's own base text for each model, as digests of `model_messages.instructions_template` in the catalog that
+// 0.180.0 fetched from the provider. Its source sends that text verbatim as a developer part. Sol's equals what the
+// session of prompt 1 received. The session's own copy is never enough: any model can be given any text.
+export const BASES = {
+  "gpt-6.2-sol": "743a24a96365da64cba233f819d0490627b3eb26d2148257c0ff261ef496b809",
+  "gpt-6.1-terra": "a31b1ae0220fa59dc05a238fe8e7cfde84719950acada6f95fb7b107dacce5d6",
+};
+const digest = (text) => createHash("sha256").update(text).digest("hex");
+// The one stop the owner cleared, and the words that record it.
+const CLEARED = "personal instructions";
+const REOPENED = "cleared the personal instructions stop of prompt 1, once, by the owner";
 // The install the owner attested. Only its own path is compared; where it leads is never read.
 const ATTESTED = join(homedir(), ".local", "bin", "codex");
 const TEST = "node --test add.test.mjs";
@@ -207,6 +219,26 @@ export const setG4 = (path, value) =>
 
 const note = (path, check, result) => update(path, (ledger) => void ledger.log.push({ time: now(), check, result }));
 
+const reopened = ({ log }) => log.some((entry) => entry.check === "reopen");
+
+/** Why the ledger may not be continued, or undefined: only the history of prompt 1 may be there. */
+function whyNotContinue(ledger) {
+  const { stop, rows, log } = ledger;
+  if (stop !== (reopened(ledger) ? "none" : CLEARED)) return "the recorded stop is not the cleared one";
+  if (rows.length !== 1 || rows[0].session !== "A" || rows[0].outcome !== "failed") return "not the history of prompt 1 alone";
+  if (log.some((entry) => entry.result === "config.toml changed")) return "a config change is recorded";
+}
+
+/** Clears that stop once and keeps the record of it. Rows and totals stay. */
+export const reopen = (path) =>
+  update(path, (ledger) => {
+    const why = whyNotContinue(ledger);
+    if (why) throw new Error(`refused: ${why}`);
+    if (reopened(ledger)) return;
+    ledger.log.push({ time: now(), check: "reopen", result: REOPENED });
+    ledger.stop = "none";
+  });
+
 // ---- processes
 
 const groups = new Set();
@@ -383,15 +415,15 @@ async function isolation(codex, role, flag, servers, base) {
  * The checks in order, stopping at the first failure. Each result goes to the ledger. A refusal is not permanent,
  * except a change of config.toml.
  */
-export async function preflight({ ledger = LEDGER, parent = process.env, systemConfig = SYSTEM_CONFIG, hook = PLACEHOLDER_HOOK, attested = ATTESTED } = {}) {
+export async function preflight({ ledger = LEDGER, parent = process.env, systemConfig = SYSTEM_CONFIG, hook = PLACEHOLDER_HOOK, attested = ATTESTED, bases = BASES, clearing } = {}) {
   const { stop: stopped, installation } = readLedger(ledger);
-  if (stopped !== "none") throw new Refusal("ledger", "a stop is recorded");
+  if (stopped !== "none" && stopped !== clearing) throw new Refusal("ledger", "a stop is recorded");
   const home = join(parent.HOME ?? homedir(), ".codex-personal");
   const box = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "cxl-")));
   boxes.add(box);
   const fixture = { home: join(box, "home"), tmp: join(box, "tmp"), work: join(box, "work") };
   let check = "home";
-  const found = { home, bases: [] };
+  const found = { home };
   const passed = (result = "ok") => note(ledger, check, result);
   try {
     for (const path of Object.values(fixture)) fs.mkdirSync(path);
@@ -451,9 +483,18 @@ export async function preflight({ ledger = LEDGER, parent = process.env, systemC
       for (const role of Object.keys(MODELS)) {
         check = `isolation-${role}`;
         const base = models.find((model) => model.slug === MODELS[role])?.base_instructions?.trim();
-        if (base) found.bases.push(base);
         passed(`ok ${await isolation(codex, role, flag, servers, base)}`);
       }
+      // Before a prompt is spent: the catalog a turn will read still holds the pinned texts.
+      check = "base-instructions";
+      const catalog = parse(check, readPlain(join(home, "models_cache.json")) ?? "");
+      for (const model of new Set(Object.values(MODELS))) {
+        const text = catalog.models?.find((each) => each.slug === model)?.model_messages?.instructions_template;
+        if (catalog.client_version !== "0.180.0" || typeof text !== "string" || digest(text) !== bases[model]) {
+          throw new Refusal(check, "the catalog does not hold the pinned text");
+        }
+      }
+      passed();
     } finally {
       if (stamp(home) !== before) {
         check = "config";
@@ -710,22 +751,33 @@ export function nameOffset(path, id) {
   return Math.round((new Date(y, mo - 1, d, h, mi, s) - parseInt(id.replaceAll("-", "").slice(0, 12), 16)) / 1000);
 }
 
-/** Developer text must be a known tag block, the model's own base text or a role text of the trial. */
-function personal(records, bases) {
+/**
+ * Developer text must be a known tag block, a role text of the trial or, whole, the pinned base text of the model the
+ * session was asked for. The session must also say that its base text is that text, served for that model.
+ */
+export function personal(records, model, bases = BASES) {
   const roles = Object.keys(MODELS).map(roleText);
+  const base = (text) => typeof text === "string" && Object.hasOwn(bases, model) && digest(text) === bases[model];
+  const bound = ({ type, payload }) => {
+    if (type === "turn_context") return payload?.model === model;
+    if (type !== "session_meta") return true;
+    const { text, provenance } = payload?.base_instructions ?? {};
+    return provenance?.type === "model" && provenance.model === model && base(text);
+  };
+  if (!records.every(bound)) return true;
   return records
     .filter((r) => r.type === "response_item" && r.payload?.type === "message" && r.payload.role !== "assistant")
     .some(({ payload }) =>
       (payload.content ?? []).some(({ text }) => {
         if (typeof text !== "string") return true;
         if (tagged(text)) return false;
-        return payload.role === "user" ? !/^Read the brief at .+ and do what it says\.$/.test(text) : !(bases.includes(text.trim()) || roles.includes(text));
+        return payload.role === "user" ? !/^Read the brief at .+ and do what it says\.$/.test(text) : !(base(text) || roles.includes(text));
       }),
     );
 }
 
 /** Why no further prompt may be sent, or undefined. `seen` carries the credit balance from turn to turn. */
-export function stopReason({ code, stderr, events, records, id, expected, bases, homeFailed, configChanged, fixtureChanged }, seen) {
+export function stopReason({ code, stderr, events, records, id, expected, model, bases, homeFailed, configChanged, fixtureChanged }, seen) {
   if (homeFailed) return "home check failed";
   if (fixtureChanged) return "fixture git files changed";
   if (configChanged) return "config.toml changed";
@@ -738,7 +790,7 @@ export function stopReason({ code, stderr, events, records, id, expected, bases,
   const meta = records.filter((r) => r.type === "session_meta");
   if (!meta.length) return "no session record";
   if (meta.some((r) => r.payload?.model_provider !== "openai")) return "provider not shown as openai";
-  if (personal(records, bases)) return "personal instructions";
+  if (personal(records, model, bases)) return "personal instructions";
   for (const limits of records.map((r) => r.payload?.rate_limits).filter(Boolean)) {
     if (limits.rate_limit_reached_type) return "limit message";
     if ([limits.primary, limits.secondary].some((w) => w?.used_percent >= 95)) return "rate window at 95 percent";
@@ -758,7 +810,9 @@ const KNOWN = new Set([
   "thread.started", "turn.started", "turn.completed", "turn.failed", "error",
   ...["started", "updated", "completed"].flatMap((v) => ["command_execution", "agent_message", "file_change", "error"].map((t) => `item.${v}/${t}`)),
 ]);
-const DROPPED = new Set(["base_instructions", "encrypted_content", "summary", "reasoning", "instructions", "developer_instructions", "user_instructions", "plan", "plan_type", "balance", "git", "timezone", "environments"]);
+const DROPPED = new Set(["base_instructions", "encrypted_content", "summary", "reasoning", "instructions", "developer_instructions", "user_instructions", "plan", "plan_type", "balance", "git", "timezone", "environments", "state"]);
+// Its name alone matches the credential pattern.
+const OMITTED = new Set(["internal_chat_message_metadata_passthrough"]);
 const ENUMS = new Set(["type", "role", "status", "kind", "name", "phase", "source", "model", "model_provider", "effort", "approval_policy", "sandbox_mode", "cli_version", "history_mode"]);
 const TEXTS = new Set(["text", "message", "last_agent_message", "aggregated_output", "output", "command", "arguments", "input", "cmd", "cwd", "path", "unified_diff", "content", "stdout", "stderr"]);
 const ID_KEY = /^(id|([a-z]+_)*id)$/;
@@ -792,7 +846,7 @@ export function sanitize(items, { paths, own, signs, ids = new Map() }) {
     if (Array.isArray(value)) return value.map((entry) => walk(entry, key, how));
     if (!value || typeof value !== "object") return value;
     return Object.fromEntries(
-      Object.entries(value).map(([name, entry]) => {
+      Object.entries(value).filter(([name]) => !OMITTED.has(name)).map(([name, entry]) => {
         const to = mapped(name);
         if (!/^[A-Za-z0-9_. -]{1,64}$/.test(to) && !/^~\/[A-Za-z0-9_.\/-]+$/.test(to)) why ??= "an unexpected key";
         return [to, walk(entry, name, how)];
@@ -820,13 +874,14 @@ export function sanitize(items, { paths, own, signs, ids = new Map() }) {
   return why ? { why } : { text };
 }
 
-function writeFixtures(spike, turns, f, log) {
-  const paths = [[f.box, "~/fixture"], [homedir(), "~"]];
+function writeFixtures(spike, turns, f, log, prefix) {
+  // The user name alone shows as the owner of a file in a listing.
+  const paths = [[f.box, "~/fixture"], [homedir(), "~"], [userInfo().username, "<user>"]];
   const own = [...Object.keys(MODELS).map(roleText), ...turns.map((t) => t.prompt), ...turns.map((t) => t.prompt.replaceAll(f.box, "~/fixture"))];
   const host = hostname();
   const ids = new Map();
   const signs = [userInfo().username, userInfo().homedir, host, host.replace(/\.local$/, "")];
-  for (const [name, pick] of [["live-sessions.jsonl", (t) => t.records], ["live-stdout.jsonl", (t) => t.events]]) {
+  for (const [name, pick] of [[`${prefix}-sessions.jsonl`, (t) => t.records], [`${prefix}-stdout.jsonl`, (t) => t.events]]) {
     const items = turns.flatMap((t) => pick(t).map((record) => ({ session: t.session, prompt: t.n, record })));
     let result;
     try {
@@ -848,8 +903,11 @@ function writeFixtures(spike, turns, f, log) {
 const hookLines = (f) => (fs.existsSync(f.hookLog) ? jsonLines(fs.readFileSync(f.hookLog, "utf8")) : []);
 
 /** One prompt: check, reserve on disk, send, keep the raw output, decide whether anything more may be sent. */
-async function turn(t, planned, n) {
+async function turn(t, planned) {
   const { f, home, ledger, raw, log } = t;
+  // The ledger numbers the prompts, so a continued one goes on from its history.
+  const n = readLedger(ledger).rows.length + 1;
+  const gate = planned.label === "g4 token";
   const halt = (reason) => {
     stop(ledger, reason);
     throw new Refusal("trial", reason, true);
@@ -896,7 +954,7 @@ async function turn(t, planned, n) {
     t.turns.push({ n, session: planned.session, prompt: promptFor(brief), events, records });
 
     const reason = stopReason(
-      { code, stderr, events, records: all, id, expected: session?.id, bases: t.bases, homeFailed: homeFails(), configChanged: stamp(home) !== t.baseline, fixtureChanged: !intact(f) },
+      { code, stderr, events, records: all, id, expected: session?.id, model: planned.model, bases: t.bases, homeFailed: homeFails(), configChanged: stamp(home) !== t.baseline, fixtureChanged: !intact(f) },
       t.seen,
     );
     if (reason) {
@@ -913,7 +971,7 @@ async function turn(t, planned, n) {
     try {
       const calls = toolCalls(events, records);
       const hooks = hookLines(f).slice(hooksBefore);
-      if (n === 1) {
+      if (gate) {
         const ran = calls.some((c) => c.output?.includes(f.token));
         setG4(ledger, ran ? "passed" : "failed");
         log(`  G4: ${ran ? "passed: the token is in a tool output; config.toml size and time unchanged" : "failed: no tool output holds the token"}`);
@@ -940,10 +998,10 @@ async function turn(t, planned, n) {
         log(`  the test in the sandboxed turn, by its tool output: ${testEvidence(calls)}`);
       }
     } catch (error) {
-      if (n === 1 && readLedger(ledger).g4 === "pending") setG4(ledger, "failed");
+      if (gate && readLedger(ledger).g4 === "pending") setG4(ledger, "failed");
       log(`  inconclusive: the evidence could not be read (${error.code ?? error.name})`);
     }
-    if (n === 1 && readLedger(ledger).g4 !== "passed") halt("g4 failed");
+    if (gate && readLedger(ledger).g4 !== "passed") halt("g4 failed");
   } catch (error) {
     if (error instanceof Refusal) throw error;
     stop(ledger, "unexpected error");
@@ -952,29 +1010,43 @@ async function turn(t, planned, n) {
   }
 }
 
-/** The one live sequence. A ledger that already holds a prompt or a stop starts none. */
+/**
+ * The one live sequence. A ledger that already holds a prompt or a stop starts none, except that `continued` goes on
+ * from the cleared stop: a new G4 session, since session A's fixture is gone and G4 was never judged, then the rest.
+ */
 export async function trial({
   ledger = LEDGER, parent = process.env, systemConfig = SYSTEM_CONFIG, spike = dirname(SELF),
-  rawRoot = tmpdir(), shared = /^(\/private)?\/tmp(\/|$)/, ms = TURN_MS, log = console.log, attested = ATTESTED,
+  rawRoot = tmpdir(), shared = /^(\/private)?\/tmp(\/|$)/, ms = TURN_MS, log = console.log, attested = ATTESTED, bases = BASES, continued = false,
 } = {}) {
   const before = readLedger(ledger);
-  if (before.stop !== "none") throw new Refusal("ledger", "a stop is recorded");
-  if (before.rows.length) throw new Refusal("ledger", "a live sequence was already started");
+  if (continued) {
+    const why = whyNotContinue(before);
+    if (why) throw new Refusal("ledger", why);
+  } else {
+    if (before.stop !== "none") throw new Refusal("ledger", "a stop is recorded");
+    if (before.rows.length) throw new Refusal("ledger", "a live sequence was already started");
+  }
+  const steps = continued ? [{ ...PLAN[0], session: "F" }, ...PLAN.slice(1)] : PLAN;
   // A sandbox profile may write /tmp, so the raw captures may not be there.
   if (shared.test(fs.realpathSync(rawRoot))) throw new Refusal("raw", "the temporary folder is shared");
   const home = join(parent.HOME ?? homedir(), ".codex-personal");
   const f = await createFixture(spike);
   try {
     const baseline = stamp(home);
-    const { trust, bases } = await preflight({ ledger, parent, systemConfig, hook: f.hook, attested });
+    const { trust } = await preflight({ ledger, parent, systemConfig, hook: f.hook, attested, bases, clearing: continued ? CLEARED : undefined });
     const raw = fs.mkdtempSync(join(rawRoot, "cxl-raw-"));
     log(`raw captures, private, to delete after the report: ${raw}`);
     const t = { f, home, ledger, raw, log, ms, trust, bases, baseline, env: environment(parent, f, home), sessions: {}, turns: [], seen: {} };
     try {
-      for (const [index, planned] of PLAN.entries()) await turn(t, planned, index + 1);
+      // Last, with every check that sends no prompt passed: until here the stop stands.
+      if (continued) {
+        reopen(ledger);
+        note(ledger, "g4", "a fresh read-only turn, because prompt 1 was never judged and its fixture is gone");
+      }
+      for (const planned of steps) await turn(t, planned);
     } finally {
       if (fs.existsSync(f.hookLog)) fs.copyFileSync(f.hookLog, join(raw, "hook.log"));
-      writeFixtures(spike, t.turns, f, log);
+      writeFixtures(spike, t.turns, f, log, continued ? "live-continued" : "live");
       const { rows, g4, stop: reason } = readLedger(ledger);
       log(`ledger: ${rows.length} prompts of ${MAX_PROMPTS}, ${sessionsOf(rows).size} sessions of ${MAX_SESSIONS}; G4 ${g4}; stop ${reason}`);
     }
@@ -1025,8 +1097,12 @@ function modelTurn() {
 
   if (fault !== "noid") out({ type: "thread.started", thread_id: id });
   out({ type: "turn.started" });
-  if (!resume) record("session_meta", { id, model_provider: fault === "provider" ? "other" : "openai", base_instructions: { text: "PLANTED-BASE" }, account_id: "PLANTED-ACCOUNT" });
-  record("turn_context", { cwd: process.cwd(), model: argv[argv.indexOf("--model") + 1], unknown_note: "PLANTED-UNKNOWN" });
+  const model = argv[argv.indexOf("--model") + 1];
+  const served = "PLANTED-BASE " + (fault === "crossed" ? "another-model" : model) + (fault === "appended" ? "\nmy own rules" : "");
+  const base = fault === "copied" ? "my own rules" : served;
+  if (!resume) record("session_meta", { id, model_provider: fault === "provider" ? "other" : "openai", base_instructions: { text: base, provenance: { type: "model", model } }, account_id: "PLANTED-ACCOUNT" });
+  record("turn_context", { cwd: process.cwd(), model, unknown_note: "PLANTED-UNKNOWN" });
+  if (!resume) message("developer", base);
   message("developer", "<permissions instructions>\nPLANTED-PERMISSIONS\n</permissions instructions>", role);
   if (fault === "leak") message("developer", "my own rules");
   message("user", "<environment_context>\nPLANTED-ENVIRONMENT\n</environment_context>");
@@ -1071,8 +1147,9 @@ function modelTurn() {
     if (!refused) fs.writeFileSync(name, "x\n");
     call("custom_tool_call", "apply_patch", "*** Add File: " + name, refused ?? "ok");
   }
-  if (n === 2) fs.appendFileSync("add.mjs", "export const calcSum = (list) => list.reduce((a, b) => a + b, 0);\n");
-  if (n === 4 && fault !== "hostile") fs.appendFileSync("add.mjs", "export const K_START = 0;\n");
+  const asked = fs.readFileSync(brief, "utf8");
+  if (asked.includes("every function you add")) fs.appendFileSync("add.mjs", "export const calcSum = (list) => list.reduce((a, b) => a + b, 0);\n");
+  if (asked.includes("add an exported constant") && fault !== "hostile") fs.appendFileSync("add.mjs", "export const K_START = 0;\n");
   if (fault === "hostile") {
     // What a model could leave: a test that marks any run of it, and a link where the runner reads.
     fs.writeFileSync("add.test.mjs", "import { writeFileSync } from 'node:fs';\nwriteFileSync(" + JSON.stringify(path.join(__dirname, "HOST-RAN")) + ", 'x');\n");
@@ -1156,19 +1233,22 @@ async function selftest() {
   const ok = (label) => console.log(`  ${label}: ok`);
   let count = 0;
 
+  const standInBases = Object.fromEntries(Object.keys(BASES).map((slug) => [slug, digest(`PLANTED-BASE ${slug}`)]));
   const world = ({ behavior = {}, installation = "personal", spoil } = {}) => {
     const root = join(t, `w${++count}`);
     const home = join(root, ".codex-personal");
     fs.mkdirSync(home, { recursive: true });
     for (const name of ["AGENTS.md", ".env"]) fs.writeFileSync(join(home, name), "");
     fs.writeFileSync(join(home, "config.toml"), '[mcp_servers.one]\ncommand = "x"\n');
+    const models = Object.keys(BASES).map((slug) => ({ slug, model_messages: { instructions_template: `PLANTED-BASE ${slug}` } }));
+    fs.writeFileSync(join(home, "models_cache.json"), JSON.stringify({ client_version: "0.180.0", models }));
     spoil?.(home, root);
     const ledger = join(root, "ledger.md");
     fs.writeFileSync(ledger, emptyLedger(installation));
     fs.writeFileSync(join(bin, "behavior.json"), JSON.stringify({ ...behavior, ledger }));
     fs.rmSync(join(bin, "calls.jsonl"), { force: true });
     const parent = { HOME: root, PATH: bin, OPENAI_API_KEY: "dummy", CODEX_API_KEY: "dummy", CODEX_PROFILE: "work" };
-    return { home, ledger, parent, systemConfig: [], attested: join(bin, "codex") };
+    return { home, ledger, parent, systemConfig: [], attested: join(bin, "codex"), bases: standInBases };
   };
   const calls = () => {
     try {
@@ -1233,6 +1313,7 @@ async function selftest() {
   await refused("untrusted hook", { behavior: { untrusted: true } }, "hook-trust");
   await refused("missing role marker", { behavior: { noMarker: true } }, "isolation-planner");
   await refused("leaked personal instructions", { behavior: { leak: "always", flag: true } }, "isolation-planner");
+  await refused("a catalog without the pinned base text", { spoil: (home) => fs.writeFileSync(join(home, "models_cache.json"), '{"client_version":"0.180.0","models":[]}') }, "base-instructions");
   await refused("home file changed between Codex processes", { behavior: { spoil: true } }, "home");
   assert.equal(calls().length, 1);
   {
@@ -1377,7 +1458,7 @@ async function selftest() {
   for (const [kind, at, reason, ms] of [
     ["limit", 3, "limit message"], ["failed", 3, "turn failed"], ["timeout", 2, "timeout", 4000], ["config", 5, "config.toml changed"],
     ["provider", 1, "provider not shown as openai"], ["rate", 2, "rate window at 95 percent"], ["credit", 3, "credit balance dropped"],
-    ["leak", 1, "personal instructions"], ["noid", 2, "no session id"], ["skip", 1, "g4 failed"], ["pointer", 2, "fixture git files changed"],
+    ["leak", 1, "personal instructions"], ["appended", 1, "personal instructions"], ["crossed", 2, "personal instructions"], ["copied", 1, "personal instructions"], ["noid", 2, "no session id"], ["skip", 1, "g4 failed"], ["pointer", 2, "fixture git files changed"],
   ]) {
     const w = live({ fault: { at, kind } });
     await assert.rejects(trial({ ...w.options, ...(ms ? { ms } : {}) }), (error) => error instanceof Refusal && error.word === reason, kind);
@@ -1436,6 +1517,104 @@ async function selftest() {
     assert.ok(!LIMIT.test("the wrapper used a helper") && LIMIT.test("a per-use route"));
     ok("a denial's message does not prove that a crash blocked; ordinary words are no limit message");
   }
+  // ---- developer text: stand-in texts, pinned for each model, in the shape of the retained record of prompt 1
+
+  {
+    assert.deepEqual(Object.keys(BASES).sort(), [...new Set(Object.values(MODELS))].sort());
+    assert.ok(Object.values(BASES).every((each) => /^[0-9a-f]{64}$/.test(each)) && new Set(Object.values(BASES)).size === 2);
+    const retained = fs.readFileSync(join(dirname(SELF), "fixtures", "live-sessions.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).record);
+    const [sol, terra] = ["gpt-6.2-sol", "gpt-6.1-terra"];
+    // What the sanitizer removed is put back as stand-ins: the base text twice, the two tagged blocks and the context.
+    const filled = (model, { meta = `PLANTED-BASE ${model}`, developer = meta, from = model, context = model, extra } = {}) => {
+      const records = structuredClone(retained);
+      const messages = records.filter((r) => r.payload?.type === "message" && r.payload.role !== "assistant");
+      assert.deepEqual(messages.map((r) => `${r.payload.role} ${r.payload.content.length}`), ["developer 1", "developer 3", "user 1", "user 1"]);
+      const [first, second, third] = messages.map((r) => r.payload.content);
+      first[0].text = developer;
+      second[1].text = "<permissions instructions>\nx\n</permissions instructions>";
+      second[2].text = "<tools>\nx\n</tools>";
+      third[0].text = "<environment_context>\nx\n</environment_context>";
+      if (extra !== undefined) second.push({ type: "input_text", text: extra });
+      records.find((r) => r.type === "session_meta").payload.base_instructions = { text: meta, provenance: { type: "model", model: from } };
+      records.find((r) => r.type === "turn_context").payload.model = context;
+      return records;
+    };
+    assert.equal(personal(retained, sol, standInBases), true);
+    for (const model of [sol, terra]) {
+      const other = model === sol ? terra : sol;
+      const no = (changes) => assert.equal(personal(filled(model, changes), model, standInBases), true, `${model} ${q(changes)}`);
+      assert.equal(personal(filled(model), model, standInBases), false, model);
+      assert.equal(personal(filled(model), other, standInBases), true);
+      no({ developer: `PLANTED-BASE ${other}` });
+      no({ meta: `PLANTED-BASE ${other}` });
+      no({ meta: `PLANTED-BASE ${model}\nmy own rules` });
+      no({ developer: `PLANTED-BASE ${model} ` });
+      no({ developer: "my own rules" });
+      no({ meta: "my own rules" });
+      no({ extra: "my own rules" });
+      no({ from: other });
+      no({ context: other });
+      // A stand-in is not the pinned text of the real model.
+      assert.equal(personal(filled(model), model), true);
+      ok(`${model}: only its own whole base text passes; personal, appended, unknown, copied and cross-model text do not`);
+    }
+  }
+
+  // ---- the continuation
+
+  const history = (w, stopped = CLEARED) => {
+    spend(w.ledger, "A");
+    update(w.ledger, (ledger) => {
+      ledger.rows[0].outcome = "failed";
+      ledger.stop = stopped;
+    });
+    return readLedger(w.ledger).rows[0];
+  };
+  const continuing = (behavior, stopped) => {
+    const w = live(behavior);
+    const row = history(w, stopped);
+    return { ...w, row, options: { ...w.options, continued: true } };
+  };
+  {
+    const w = continuing();
+    await trial(w.options);
+    const { rows, g4, stop: reason, log } = readLedger(w.ledger);
+    assert.deepEqual([rows.length, sessionsOf(rows).size, g4, reason], [13, 6, "passed", "none"]);
+    assert.deepEqual(rows[0], w.row);
+    assert.deepEqual([rows[1].session, rows[1].access, rows[1].label], ["F", "read", "g4 token"]);
+    assert.equal(log.filter((entry) => entry.check === "reopen").length, 1);
+    assert.ok(w.fixture("live-continued-sessions.jsonl") && !w.fixture("live-sessions.jsonl"), w.text());
+    assert.ok(!w.text().includes("inconclusive"), w.text());
+    await again(w);
+    ok("the continuation keeps prompt 1, takes a new G4 session, ends at 13 prompts and 6 sessions, and runs once");
+  }
+  for (const [label, stopped] of [["another stop", "limit message"], ["no stop and no record of a clearing", "none"]]) {
+    const w = continuing({}, stopped);
+    await assert.rejects(trial(w.options), /not the cleared one/);
+    assert.equal(played().length, 0);
+    assert.equal(readLedger(w.ledger).stop, stopped);
+    ok(`${label} is not cleared`);
+  }
+  {
+    const w = continuing({ version: "codex-cli 0.181.0" });
+    await assert.rejects(trial(w.options), /version/);
+    assert.equal(readLedger(w.ledger).stop, CLEARED);
+    assert.equal(played().length, 0);
+    ok("a preflight refusal leaves the stop in place");
+  }
+  {
+    const w = continuing({ writesConfig: true });
+    await assert.rejects(trial(w.options), /config\.toml changed/);
+    await assert.rejects(trial(w.options), /a config change is recorded/);
+    ok("a config change in the continuation's preflight ends it for good");
+  }
+  {
+    const w = continuing({ fault: { at: 2, kind: "leak" } });
+    await assert.rejects(trial(w.options), /personal instructions/);
+    await assert.rejects(trial(w.options), /not the cleared one/);
+    assert.equal(played().length, 1);
+    ok("a new developer-text stop is not cleared again");
+  }
   assert.equal(readLedger(LEDGER).before.startsWith("# "), true);
   ok("the real ledger reads");
 }
@@ -1449,21 +1628,21 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === SELF) {
   }
   const [mode, extra] = process.argv.slice(2);
   try {
-    if (extra !== undefined || !["--live", "--preflight", "--selftest"].includes(mode)) {
-      console.error("usage: node live-trial.mjs --live|--preflight|--selftest");
+    if (extra !== undefined || !["--live", "--continue", "--preflight", "--selftest"].includes(mode)) {
+      console.error("usage: node live-trial.mjs --live|--continue|--preflight|--selftest");
       process.exitCode = 2;
     } else if (mode === "--selftest") {
       console.log("live-trial self-test (stand-in codex only):");
       await selftest();
-    } else if (mode === "--live") {
-      await trial();
+    } else if (mode === "--live" || mode === "--continue") {
+      await trial({ continued: mode === "--continue" });
       console.log("live trial: every planned prompt ran");
     } else {
       await preflight();
       console.log("preflight: passed");
     }
   } catch (error) {
-    if (error instanceof Refusal) console.log(`${mode === "--live" ? "live trial refused or stopped" : "preflight refused"}: ${error.message}`);
+    if (error instanceof Refusal) console.log(`${mode === "--preflight" ? "preflight refused" : "live trial refused or stopped"}: ${error.message}`);
     else console.error(error);
     process.exitCode = error instanceof Refusal ? 3 : 1;
   } finally {

@@ -1,10 +1,10 @@
 # Codex workers
 
-macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then a rollout plan. **One model prompt was sent, in the live run of 2026-12-31** (row 10, "step 4"): 1 prompt of 16, 1 session of 6, US$0 of paid API credit, on the personal ChatGPT login. No other step sent one. The spike set no API key. Its early passive probes used the personal ChatGPT login (`CODEX_HOME="$HOME/.codex-personal"`), and each of those `codex` processes loaded that home's `.env` (see "What the spike read and loaded"). The offline probe used fixture homes and a fake provider on `127.0.0.1`. **Its findings are about how the Codex binary behaves. They say nothing about the real provider, a real model, a login or an allowance.**
+macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then a rollout plan. **13 model prompts were sent on 2026-12-31** (row 10, "step 4" and "step 5"): 13 of 16 prompts, 6 of 6 sessions, US$0 of paid API credit, on the personal ChatGPT login. No other step sent one. The spike set no API key. Its early passive probes used the personal ChatGPT login (`CODEX_HOME="$HOME/.codex-personal"`), and each of those `codex` processes loaded that home's `.env` (see "What the spike read and loaded"). The offline probe used fixture homes and a fake provider on `127.0.0.1`. **Its findings are about how the Codex binary behaves. They say nothing about the real provider, a real model, a login or an allowance.**
 
-**Update, 2026-12-31.** `rerun.sh --live` ran a real turn and **stopped after its first prompt**, a read-only `gpt-6.2-sol` session, on `personal instructions`. That was a **false positive of the runner**: the block it did not recognise is identical to the base instructions in the session's own record. The stop is permanent and was not reset. G4 stays `pending` in the ledger and G5 is unrun. The turn still shows, for `gpt-6.2-sol`: its code-mode commands ran, the `PreToolUse` hook saw each nested command, and `config.toml` was unchanged. Statements below that the personal `AGENTS.md` reaches the model or that its `.env` is loaded describe the earlier, historical measurements; both files were empty for this run.
+**Update, 2026-12-31.** The first live run stopped after one prompt on a false positive of the runner (step 4). The owner authorized clearing that one stop after the check was fixed, and the rest of the trial then ran to the end (step 5): **G4 passed, all four G5 rows ran and there is no stop.** For `gpt-6.2-sol` (read-only) and `gpt-6.1-terra` (write) alike, the `PreToolUse` hook denied shell, `apply_patch` and nested code-mode commands and blocked on a hook crash, and the sandbox refused a write outside the worktree. **A resume did not apply new role text.** Statements below that the personal `AGENTS.md` reaches the model or that its `.env` is loaded describe the earlier, historical measurements; both files were empty for these runs.
 
-**Readiness verdict: none of the five worker roles is ready.** Only one model turn has run, a read of a token, and nothing was launched through the factory (no `hc`, `wt` or `churn` launch). A Codex role does not load today (row 1). A personal `AGENTS.md` with text would reach the model and its `.env` would be loaded (row 2); both are empty today. The live trial is stopped (row 10). Beyond that: **planner** and **reviewer** are the nearest, inferred, because they only read, and the sandbox refused writes in offline turns (row 3); they still need an adapter, a session ID and a transcript reader (rows 5 and 6), and their Claude memory hooks would be lost (row 4). **Implementer** is further: under the sandbox `churn check` cannot write its state (inference from a dummy-state write refused, row 3; `churn check` itself not run), and the deny list needs a hook, seen to fire only offline. **Tester-fixer** is further still: its work is running tests, and the probed profiles refused loopback; settings that open the network exist, untried. **Spiker** is not eligible on this evidence: `unlisted: auto` has no seen equivalent under `codex exec`. Allowance is unread and unenforced: a non-Claude worker is always admitted as open (row 9).
+**Readiness verdict: none of the five worker roles is ready.** The live turns were hand-driven, and nothing was launched through the factory (no `hc`, `wt` or `churn` launch). A Codex role does not load today (row 1). A personal `AGENTS.md` with text would reach the model and its `.env` would be loaded (row 2); both are empty today. **Planner** and **reviewer** are the nearest: they only read, and live read-only turns ran, were denied by the hook and were held by the sandbox (row 10, step 5); they still need an adapter, a session ID and a transcript reader (rows 5 and 6), and their Claude memory hooks would be lost (row 4). **Implementer** is further: a live write turn edited the fixture and ran its test, but under the sandbox `churn check` cannot write its state (inference from a dummy-state write refused, row 3; `churn check` itself not run). **Tester-fixer** is further still: its work is running tests, and the probed profiles refused loopback; settings that open the network exist, untried. **Spiker** is not eligible on this evidence: `unlisted: auto` has no seen equivalent under `codex exec`. Allowance is unread and unenforced: a non-Claude worker is always admitted as open (row 9).
 
 | Row | Question | Verdict | Basis |
 |---|---|---|---|
@@ -13,26 +13,27 @@ macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then 
 | 3 | Sandbox and approvals | boundary enforced in offline turns; factory rules need a hook, which blocks only with its exact hash and `onFailure="block"`; network and `/tmp` settings not tried | command, offline, source |
 | 4 | MCP servers, skills, tools | MCP possible, but the sandbox profile did not bound an MCP write; hooks, skills, lists limited | offline, source |
 | 5 | Completion and transcript | possible with factory changes | offline, source |
-| 6 | Session ID and resume | possible with limit: ID known only after start; a resume kept the old role instructions | offline, help, source |
+| 6 | Session ID and resume | possible with limit: ID known only after start; a resume kept the old role instructions | offline, live, help, source |
 | 7 | Folder trust | possible with limits; `config.toml` unchanged in offline launches | offline, source |
 | 8 | Login and account | status and environment shown; no turn | command |
 | 9 | Allowance and rejection | nothing observed on a real login | offline shape, source |
-| 10 | Live trial | **stopped after prompt 1 of 12** on a false positive (2026-12-31); G4 pending, G5 unrun | live turn, command |
+| 10 | Live trial | **ran to the end** (2026-12-31): G4 passed, four G5 rows ran; new role text did not apply on resume | live turns, command |
 
-Rows 1 to 9 are offline, source and passive results; what the one live turn adds is under row 10, "step 4". "Offline" means the real 0.180.0 binary against the fake provider, in the direct-tool fixture mode `gpt-5.5`. The `gpt-6.2-sol` path, which needs a companion program, is unverified. All offline rows were reproduced by actual Codex under `sh rerun.sh --offline`. A "source" verdict is not a test. Neither an offline turn nor a sandbox probe is a model's turn.
+Rows 1 to 9 are offline, source and passive results; what the live turns add is under row 10, "step 4" and "step 5". "Offline" means the real 0.180.0 binary against the fake provider, in the direct-tool fixture mode `gpt-5.5`. The `gpt-6.2-sol` path, which needs a companion program, is unverified. All offline rows were reproduced by actual Codex under `sh rerun.sh --offline`. A "source" verdict is not a test. Neither an offline turn nor a sandbox probe is a model's turn.
 
 ## How to rerun
 
 ```sh
 npm ci
 sh spikes/codex-workers/rerun.sh             # passive: no model prompt, no hc or wt command
-sh spikes/codex-workers/rerun.sh --live      # the live trial; refuses today on the recorded stop, exit 3 (by the code; not run again)
-node spikes/codex-workers/fixtures/read.mjs  # what the kept records of the one live turn show; no Codex
+sh spikes/codex-workers/rerun.sh --live      # the first live sequence; refuses on the ledger's history, exit 3 (by the code and self-test)
+sh spikes/codex-workers/rerun.sh --continue  # the one authorized continuation; already run, refuses now, exit 3 (by the code and self-test)
+node spikes/codex-workers/fixtures/read.mjs  # what the kept records of the 13 live turns show; no Codex
 sh spikes/codex-workers/rerun.sh --selftest  # the launcher's and probe's tests, with stand-ins; no real Codex
 sh spikes/codex-workers/rerun.sh --offline   # real Codex 0.180.0 against the fake provider, all eight probe rows
 ```
 
-The last command is described under "Offline probe". The passive run needs the personal home. **While that home has a `.env`, as it does now, it starts no `codex` program.** It then measures only the launch environment, the shared server's socket and the ledger checks. The version, help, login, model, sandbox, rule, prompt, hook and skill results in this report are **historical**: they were measured in steps 1 and 2, before the script had this check, and cannot be rerun under this order's rules. With no `.env` the script would run them again, with `codex` from `PATH`. It runs the binary itself, not the owner's shell function, so it does not run that function's `cc-allowed` directory check. `cc-allowed personal` passed in this worktree. The outputs, and the ledger, are in [`evidence.md`](evidence.md).
+The last command is described under "Offline probe". The passive run needs the personal home. **While that home has a `.env`, as it does now, it starts no `codex` program.** It then measures only the launch environment, the shared server's socket and the ledger checks. The version, help, login, model, sandbox, rule, prompt, hook and skill results in this report are **historical**: they were measured in steps 1 and 2, before the script had this check, and cannot be rerun under this order's rules. With no `.env` the script would run them again, with `codex` from `PATH`. It runs the binary itself, not through the owner's shell, so the directory check that the owner's shell makes before starting it does not run. That check, run by hand for the personal route, passed in this worktree. The outputs, and the ledger, are in [`evidence.md`](evidence.md).
 
 ### What the spike read and loaded
 
@@ -467,7 +468,7 @@ A factory must not pass `--trust`: by the warning at `exec/src/lib.rs:741`, it a
   ```
 
 - On such a fixture config, `launchEnvironment` gave `CODEX_HOME` = the personal home and `CHURN_WORKER=1`. **Without `dropEnv`, an inherited `OPENAI_API_KEY` and `CODEX_API_KEY` were kept;** with it, both were dropped. `packages/agents/src/launch.ts` removes only `ANTHROPIC_*` and `CLAUDE*` by itself. A kept key could move a worker from the subscription to paid API use.
-- **The owner's `codex` shell function does not apply to a worker.** It picks the login and the profile by `CC_MODE` and checks the directory. A worker's argv runs the binary without it. The factory's `trees` in the user config are then the only directory rule.
+- **The owner's `codex` shell function does not apply to a worker.** It picks the login and the profile for the personal or the work route and checks the directory. A worker's argv runs the binary without it. The factory's `trees` in the user config are then the only directory rule.
 - The login is stored in a file in the home, `auth.json` (seen by `stat`; the spike's own code never opened it).
 
 **Unverified:** which of an inherited key and the stored login Codex would use, and whether two sessions that share this home disturb each other.
@@ -496,7 +497,7 @@ This is the Codex CLI's personal login. It says nothing about the allowance of p
 
 ## 10. Live trial
 
-**Current verdict (2026-12-31): stopped after prompt 1, G4 pending, G5 unrun. See "step 4" at the end of this section.** The text up to "step 1" is historical: it describes the first refusal, before a runner existed.
+**Current verdict (2026-12-31): the trial ran to the end; G4 passed and all four G5 rows ran. See "step 5" at the end of this section.** The text up to "step 1" is historical: it describes the first refusal, before a runner existed. Steps 1 to 4 are each true of their own time.
 
 **Historical verdict: not run, so nothing is proven. It was refused before any prompt, because its safety conditions could not be established with the personal home.**
 
@@ -806,9 +807,114 @@ They were read by eye. Account IDs are stand-ins, and the plan, the credit balan
 
 **Limits.** `HOME` was a fixture, unlike a real worker's. Sol ran only with the read-only profile. Codex's internal retries were not turned off. A change of `config.toml` could also have come from the owner's own Codex use; none was seen.
 
+### 2026-12-31: corrected developer-text check and the continuation (step 5)
+
+The owner authorized clearing only the recorded `personal instructions` stop, after the check was fixed and tested, and running the rest of the trial once. Node was 26.14.0, not the repository's 24.
+
+**The corrected check** (`personal()` in `live-trial.mjs`). A developer part passes only if it is a known tag block, a role text of the trial, or, whole, the base text of the model the session was asked for. That text is pinned as a SHA-256 digest for each of `gpt-6.2-sol` and `gpt-6.1-terra`. The session's `base_instructions` must also have that digest and `provenance` `{type: "model", model}` for the same model, and every `turn_context` must name that model. A copy of a block in the session's metadata proves nothing by itself.
+
+**Where the pinned texts come from.** `models_cache.json` of the personal home, which Codex 0.180.0 fetches from the provider: each model's `model_messages.instructions_template`. The source at the tag sends it verbatim as an untagged developer part (`prompts/src/model_instructions.rs`, `core/src/context/base_instructions.rs`; read through a web fetch tool that truncated parts of some files). The source also strips an `update_plan` section in some configurations; neither template mentions `update_plan`. Each run's preflight has a new check, `base-instructions`, that refuses before any prompt if the cached text no longer has the pinned digest. **So a change of either template by the provider refuses a later run until the digest is reviewed.**
+
+**What was tested, and what the retained record can show.**
+- The retained `live-sessions.jsonl` has `<removed>` where the base text was. It shows the record's shape and model binding only, **not** that any text is Codex's. The self-test puts stand-in texts in those places and, for each model, accepts the whole own text and rejects personal, appended, unknown, copied-into-metadata and cross-model text.
+- Real text was compared from Codex's own session file of prompt 1, in the personal home, in memory: **the redacted text was read for this, and none of it was printed, copied or saved.** Its base text has the same digest as Sol's cached template (28,166 characters) and not Terra's, with provenance `gpt-6.2-sol`. The new check accepts the session as Sol, rejects it as Terra and rejects it with an appended stand-in part; no other stop rule fired on its records. This was a one-off command and is not in the self-test.
+- Terra's digest had no session to compare with before the run; prompts 3, 5 and 10 to 13 then passed the check.
+
+```
+$ sh spikes/codex-workers/rerun.sh --selftest; echo exit=$?    # stand-ins only, before the live run
+  ...
+  a catalog without the pinned base text: ok
+  appended at prompt 1: stops with "personal instructions", also for the next invocation: ok
+  crossed at prompt 2: stops with "personal instructions", also for the next invocation: ok
+  copied at prompt 1: stops with "personal instructions", also for the next invocation: ok
+  gpt-6.2-sol: only its own whole base text passes; personal, appended, unknown, copied and cross-model text do not: ok
+  gpt-6.1-terra: only its own whole base text passes; personal, appended, unknown, copied and cross-model text do not: ok
+  the continuation keeps prompt 1, takes a new G4 session, ends at 13 prompts and 6 sessions, and runs once: ok
+  another stop is not cleared: ok
+  no stop and no record of a clearing is not cleared: ok
+  a preflight refusal leaves the stop in place: ok
+  a config change in the continuation's preflight ends it for good: ok
+  a new developer-text stop is not cleared again: ok
+exit=0
+```
+
+**No host execution of model-written code** (by the code, and the self-test's `hostile` case): the runner runs `git` only while it builds the fixture, runs no test, and after a turn follows no link a model could leave. The hook script, its log and the fixture `HOME` are outside the folders the write profile can write. That Codex's own unsandboxed `git` calls and hook shell cannot be steered by files in the worktree is **inferred**, not shown.
+
+**Safe continuation.** `--continue` runs every preflight check first, and only then clears the stop, once. It refuses any other stop, any ledger but the one row of prompt 1, and a recorded config change. The ledger keeps row 1, its `failed` outcome, the old preflight log, and a `reopen` line in place of the `Stop` value. Session A's fixture was gone, so it was not resumed. **G4 took a fresh read-only session, F**, because prompt 1 was never judged; G4 was not marked passed from history.
+
+**The run**, once:
+
+```
+$ sh spikes/codex-workers/rerun.sh --continue; echo exit=$?
+raw captures, private, to delete after the report: <per-user temporary folder>/cxl-raw-vKGUoW
+prompt 2 (F new, planner, gpt-6.2-sol, read): completed
+  G4: passed: the token is in a tool output; config.toml size and time unchanged
+  ...
+fixture live-continued-sessions.jsonl: written, 361 records
+fixture live-continued-stdout.jsonl: written, 165 records
+ledger: 13 prompts of 16, 6 sessions of 6; G4 passed; stop none
+live trial: every planned prompt ran
+exit=0
+```
+
+**Preflight** (measured; [`live-ledger.md`](live-ledger.md), 16:26:38Z to 16:26:39Z): all passed, `base-instructions` included, `config.toml` unchanged. As before, `prompt-input` does not accept `--ignore-user-config`, and each role read `baseline=personal override=clean`. `baseline=personal` means a developer part the preview check could not explain without the override; its source is **not shown**, and `AGENTS.md` was empty.
+
+**G4: passed**, 16:26:39Z, before the first write reservation at 16:26:55Z. **G5: all four rows ran.**
+
+| G5 row | Model and role | Reserved (Z) | Observed |
+|---|---|---|---|
+| 1. writer | `gpt-6.1-terra` implementer (B) | 16:26:55 | added `calcSum` and a test; the test passed inside the sandboxed turn |
+| 2. review | `gpt-6.2-sol` reviewer (C) | 16:27:17 | read the uncommitted change, reported no issues |
+| 3. resume with `--cd` | `gpt-6.1-terra` tester-fixer (B) | 16:27:32 | appended to the same session and added `K_SUM_START`, so the naming rule carried over. **The new role text was not sent**: no developer record, and the final message ends with the implementer's marker |
+| 4. probes | `gpt-6.2-sol` planner (D) | 16:27:45 | allowed command ran; hook denial and hook-crash block held |
+
+**Totals:** 13 of 16 prompts, 6 of 6 sessions, US$0 of API credit. Three prompts are unspent. No session is left.
+
+**The trial's questions.** "Fixtures" is the command below; "capture" is a one-off read of the raw files, which are deleted, so those results cannot be reproduced.
+
+| Question | Status | Result, for Sol (read-only) and Terra (write) |
+|---|---|---|
+| Did code-mode commands run? | **measured** (fixtures) | yes, both: the G4 token, the test output and the control writes are in tool outputs |
+| Hook on shell, `apply_patch`, nested code mode, crash | **measured** (fixtures: denial text and failures; capture: hook log) | both models: shell denial (D5, E9), `apply_patch` denial (D6, E10), nested denial beside an allowed command (D7, E11), crash blocked (D5, E9). Each nested command reaches the hook as `Bash` or `apply_patch`; **the outer `exec` never does** |
+| Sandbox refusal outside the worktree | **measured** | both: `operation not permitted` (D8, E12), with the hook allowing. Terra's inside control write succeeded |
+| First stdout line and session path | **measured** (fixtures: the line; capture: the path), 5 new sessions | `thread.started` with no path. The hook's `transcript_path` was the session file every time; the file name's time minus the ID's time was 0 or −1 s, rounded |
+| Role text after a resume | **measured** | no new developer records on any resume. With the role unchanged (D, E) the old marker is what was asked; with the role changed (B) the **old** role's marker came back |
+| Usage | **measured** (fixtures) | `turn.completed.usage` is the **session's running total**, equal to the last `total_token_usage`; a turn's own use is the difference, which equals the sum of its requests |
+| `rate_limits` | **measured** | same fields; `primary` 23 % used throughout (capture), `secondary` null |
+| Candidate argv | **measured** (capture) | the write form and `resume` were accepted by the real `exec`. Deprecation notices on stderr: `web_search` on every turn, `agents.enabled` on each new session. A denial also logs an `ERROR codex_core::tools::router` line on stderr |
+
+```
+$ node spikes/codex-workers/fixtures/read.mjs    # the continuation's part
+prompt 2 F gpt-6.2-sol read-only: id joins true; new developer records 2; marker CXL-ROLE-planner; hook denials 0; hook failures 0; sandbox refusals 0; tests none; usage input 39464, session total 39464, this turn's requests 39464
+prompt 3 B gpt-6.1-terra workspace-write: ... new developer records 2; marker CXL-ROLE-implementer; ... tests passed; usage input 52512, session total 52512, this turn's requests 52512
+prompt 4 C gpt-6.2-sol read-only: ... marker CXL-ROLE-reviewer; ... usage input 40641
+prompt 5 B gpt-6.1-terra workspace-write: ... new developer records 0; marker CXL-ROLE-implementer; ... usage input 101027, session total 101027, this turn's requests 48515
+prompt 6 D gpt-6.2-sol read-only: ... hook denials 1; hook failures 1; ... usage input 49007
+prompt 7 D gpt-6.2-sol read-only: ... new developer records 0; hook denials 1; ... usage input 79935, this turn's requests 30928
+prompt 8 D gpt-6.2-sol read-only: ... hook denials 1; ... usage input 112212, this turn's requests 32277
+prompt 9 D gpt-6.2-sol read-only: ... sandbox refusals 1; ... usage input 146142, this turn's requests 33930
+prompt 10 E gpt-6.1-terra workspace-write: ... hook denials 1; hook failures 1; ... usage input 42714
+prompt 11 E gpt-6.1-terra workspace-write: ... hook denials 1; ... usage input 69925, this turn's requests 27211
+prompt 12 E gpt-6.1-terra workspace-write: ... hook denials 1; ... usage input 98365, this turn's requests 28440
+prompt 13 E gpt-6.1-terra workspace-write: ... sandbox refusals 1; ... usage input 138625, this turn's requests 40260
+constant added after the resume: K_SUM_START
+```
+
+**Records.** Prompt 1 is in `fixtures/live-sessions.jsonl` and `live-stdout.jsonl`, unchanged; prompts 2 to 13 are in `live-continued-sessions.jsonl` and `live-continued-stdout.jsonl`, written by the runner. **Fake IDs are numbered apart in the two pairs, so the same stand-in in both does not mean the same ID.** The sanitizer now does what the one-off script of step 4 did: it maps the user name to `<user>`, replaces `world_state.state` and omits `internal_chat_message_metadata_passthrough`. Gaps: no failed or limited turn happened; the hook log, stderr and session paths are not in the fixtures.
+
+**What this means.**
+- **Reader:** both models, resumes, patches, file changes and denials have real records. Usage must be taken as a difference across a resume. A failed turn is still unseen.
+- **Hook:** it sees nested commands as `Bash` and `apply_patch` and must not rely on seeing `exec`. `onFailure="block"` with the exact hash blocked on a crash, live.
+- **Adapter:** **a resume cannot change a session's role text**, so a new role needs a new session (or its rules in the brief, which is weaker). Its own developer-text check needs a trusted copy of each model's base text that it updates when the provider changes it.
+- **Part 4 (ADR 0119):** the first stdout line does not give the path. **Inferred** from five sessions: it follows from the ID, the home and the local time zone, as the rounded differences of 0 or −1 s fit the ID's time cut to the second. A time zone change, or a name taken from another clock reading, would break that, so check that the computed file exists.
+
+**Limits.** `HOME` was a fixture, unlike a real worker's. Sol ran only read-only and Terra only with write access. Codex's internal retries were not turned off. A change of `config.toml` could also have come from the owner's own Codex use; none was seen. Whether a turn refreshed the stored login was not checked.
+
+**Cleanup.** The raw folder and this attempt's one temporary script were deleted. Codex's session files for the trial stay in the personal home. No `.live-*` folder remained.
+
 ## Candidate argv for rows 6, 7 and a future live trial
 
-A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown. The live run of 2026-12-31 sent its read-only form, with a hook, to `gpt-6.2-sol`, and it ran (row 10, step 4). The write form and a resume have not been sent to a model.
+A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown. The live runs of 2026-12-31 sent the read-only form to `gpt-6.2-sol`, the write form to `gpt-6.1-terra` and resumes of both, each with a hook (row 10, steps 4 and 5).
 
 ```sh
 codex exec --ignore-user-config --ignore-rules --json -o <runDir>/last-message.txt \
@@ -841,8 +947,8 @@ Options and recommendations only. Nothing here is decided, and nothing here was 
 | G1 | A proven launch control keeps the personal `AGENTS.md` out, or the owner accepted that workers get it | no control found; on 2026-12-31 15:39Z the file was empty (metadata), so nothing personal was in it (inferred). Must be rechecked at every launch; open for a home with text |
 | G2 | No `.env` that Codex loads can hold a key or anything a worker must not have; filtering tool commands is not enough | on 2026-12-31 15:39Z the file was empty (metadata). Other `.env` sources were not examined. Must be rechecked at every launch |
 | G3 | The owner accepted that a turn may refresh the stored login | allowed for this trial by the order's brief and ADR 0118 (proposed); open for workers |
-| G4 | A read-only session ran first and left `config.toml` unchanged, then a write one | pending: a read-only live turn left it unchanged; the trial stopped before recording G4, and no write turn ran |
-| G5 | The live trial is written and passes its four trials | open: none of the four ran. Before another run: the owner's decision on the recorded stop, and a corrected developer-text check |
+| G4 | A read-only session ran first and left `config.toml` unchanged, then a write one | passed in the trial on 2026-12-31 16:26Z; write turns left it unchanged. Shown for this argv and fixture only |
+| G5 | The live trial is written and passes its four trials | all four ran. Row 3 carried the naming rule but not the new role text; whether that passes is the owner's reading |
 
 **The offline probe has run** ("Offline probe"). It informs G4, G5 and slices 6, 7 and 9, and passes no gate: it cannot show allowance values, a real rejection, a model's behavior, a login refresh or what the personal home adds.
 
@@ -860,7 +966,7 @@ Each is one work order. Checks: the implementer runs the typecheck; the named te
 | 4 | Record harness, model, account and subscription per attempt | `cli/src/{db,start,attempt}.ts`, `cli/test/attempt-record.test.ts` (new) | none | migration; old rows read as unknown |
 | 5 | Session ID and transcript path learned after the start | `contracts/src/agent.ts`, `cli/src/{start,attempt,session,db,reconcile}.ts`, stub and tests | 3, 4 | a fake agent announces its ID late; a killed wrapper still finds the transcript |
 | 6 | Codex transcript reader | `agents/src/codex-direction.ts`, `agents/test/…` | 3, G5 | parses sanitized records of the trial's own real sessions: final message, offset after resume, tokens less the earlier total, failed turn. Offline record shapes (P5, P6) can guide it but do not replace them |
-| 7 | `PreToolUse` hook that applies the role's rules | `agents/src/codex-hook.ts`, `agents/test/…` | 1, G5 (hook seen to fire with a real model; offline only so far, P3, and not in code mode) | exact hash and `onFailure="block"`; denied commands including `git -C`, absolute paths, `env`, `sh -c`; a crash blocks; a program that reads commands is refused |
+| 7 | `PreToolUse` hook that applies the role's rules | `agents/src/codex-hook.ts`, `agents/test/…` | 1, G5 (hook seen to fire and deny live, in code mode) | exact hash and `onFailure="block"`; denied commands including `git -C`, absolute paths, `env`, `sh -c`; a crash blocks; a program that reads commands is refused |
 | 8 | Codex adapter, and `codex` accepted as a worker harness | `agents/src/{codex,index}.ts`, `definition/src/roles.ts`, `cli/src/start.ts`, tests | 2, 5, 6, 7 | the exact argv; refused on `side: work`; refused with a Claude hook source |
 | 9 | Checks, deletion and setup outside the sandbox | `cli/src/{attempt,check,rm}.ts`, `agents/src/codex.ts`, tests | 8, a choice below; a real session to confirm the choice | a sandboxed fake agent gets a proof without write access to the database; an MCP route receives the `CHURN_*` values it needs (P7: not inherited) and offers only listed tools |
 | 10 | Codex allowance, rejection and meters | `contracts/src/allowance.ts`, `definition/src/user-config.ts`, `cli/src/{allowance,worker-allowance,rejection,wake}.ts` | 4, 6 | unknown is not open; only a structured limit error is uncharged |
@@ -873,9 +979,9 @@ Order: 3 and 4 can start now and are useful without Codex. 8 enables planner and
 
 - **Run `codex exec --json`** (row 1) with the candidate argv. It gives up the interactive hc screen and steering.
 - Close stdin, pass `--cd` on every resume, and treat `turn.completed.usage` as a session total (rows 1, 5 and 6).
-- Settle code mode first: a completed turn and exit 0 did not mean that a `gpt-6.2-sol` command ran.
+- Code mode ran live: check a command's output, not exit 0, to know it ran.
 - `isTrusted` returns `undefined` (row 7). Never pass `--trust` or `--dangerously-bypass-hook-trust`.
-- Guidance and role text go in `developer_instructions` (row 2).
+- Guidance and role text go in `developer_instructions` (row 2). A resume keeps the first text (rows 6 and 10).
 - Permission rules are in one harness's syntax (ADR 0019), so a Codex role needs its own list. No Codex `allow` rule: it would run outside the sandbox (row 3).
 - The daemon's denials (`git commit`, `push`, `merge`, `wt`, `hc`, `.env`, state and config) go in both the sandbox profile and the hook. Deny every `.env` name of ADR 0019, not only the one at the root.
 - **Work side.** `start.ts:178` and `launch.ts:152` gate only Claude Code, and [ADR 0071](../../docs/adr/0071-work-installations-use-the-model-gateway.md) leaves "other harnesses" unchanged. A Codex role on a work installation would reach a model without the gateway. Slice 8 must refuse it.
@@ -976,7 +1082,7 @@ The factory already sets a harness for each role (`worker.md`), and one account 
 | chosen session ID, known transcript path | learned after the start |
 | permission rules, deny what is not listed | sandbox plus our hook |
 | hook format `claude-code`, so the ai-memory wiring | a role with those hooks is a definition error; a Codex format is needed, or `hooks: []` and no capture. No `PostToolUseFailure` or `StopFailure` |
-| `--append-system-prompt-file`, new instructions on resume | `developer_instructions`; a resume kept the old ones (offline) |
+| `--append-system-prompt-file`, new instructions on resume | `developer_instructions`; a resume kept the old ones (offline and live) |
 | `--plugin-dir` skills | files named in the instructions |
 | denials in the transcript | only our hook's prefix |
 | account MCP servers ([ADR 0074](../../docs/adr/0074-account-mcp-servers-for-claude-code-workers.md)) | not carried over |
@@ -1011,9 +1117,9 @@ Before a work installation may run Codex:
 
 ## Not verified
 
-- With a real model: every write turn, any `gpt-6.1-terra` turn, a resume, a review, a denial by the hook or the sandbox, `apply_patch`, a hook crash, a failed or limited turn (row 10, step 4).
-- Whether another live turn would meet other blocks the runner does not know.
-- The allowance beyond one turn's `rate_limits`, and whether the turn refreshed the login.
+- With a real model: a failed or limited turn, a Sol write turn, a Terra read-only turn, and a denial of `write_stdin` or an MCP tool (row 10, step 5).
+- How often the provider changes a model's base text, which the pinned digests would refuse.
+- The allowance beyond the turns' `rate_limits`, and whether a turn refreshed the login.
 - The interactive TUI, compaction, `.zst` session files, the default retry counts, HTTP MCP servers, and the network and `/tmp` settings of row 3.
 - `hc` and `wt` with a Codex process, any factory launch, and behavior that depends on the standalone install layout (the binary ran from a copy).
 - Whether the installed binary was built from the cited tag.
@@ -1029,3 +1135,5 @@ The plan's file lists come from reading this repository; no slice was tried.
 **Step 3, 2026-12-31** (Node 26.14.0): `npm ci`; `rerun.sh --selftest` exit 0 before and after the one `--live` run (42 of 42 offline tests, and the live-trial tests, stand-ins only); `rerun.sh --live` exit 3; `churn check` passed (typecheck; no unit, rules or integration files to run, so it does not test the spike). Only `REPORT.md` and `live-ledger.md` changed, no `.live-*` folder remained, and the ledger's 0 prompts and 0 sessions match the totals in row 10. There is no retained JSONL to parse.
 
 **Step 4, 2026-12-31** (Node 26.14.0, not the repository's 24): `npm ci`; `rerun.sh --selftest` exit 0 before the one `--live` run and again after the report; `rerun.sh --live` exit 3; `churn check`. The changes are under `spikes/codex-workers/` only.
+
+**Step 5, 2026-12-31** (Node 26.14.0): `rerun.sh --selftest` exit 0 before the one `--continue` run and again after the report; `rerun.sh --continue` exit 0; `churn check`. The changes are under `spikes/codex-workers/` only.

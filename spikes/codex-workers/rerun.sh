@@ -10,6 +10,7 @@
 # tests with Node as the stand-in, then live-trial.mjs's tests with a stand-in codex. No real Codex is started.
 # --live: the live trial (live-trial.mjs), once. It sends model prompts on the personal subscription. It fails closed
 # (exit 3) until its preflight passes, and starts no second sequence once live-ledger.md holds a prompt or a stop.
+# --continue: the one continuation the owner authorized after the developer-text stop. It runs once.
 set -eu
 selftest() (
   src=$(cd "$(dirname "$0")" && pwd -P)
@@ -68,7 +69,9 @@ case "$#:${1-}" in
     exec node "$(dirname "$0")/offline-probe.mjs" ;;
   1:--live)
     exec node "$(dirname "$0")/live-trial.mjs" --live ;;
-  *) echo "usage: sh rerun.sh [--offline|--live|--selftest]" >&2; exit 2 ;;
+  1:--continue)
+    exec node "$(dirname "$0")/live-trial.mjs" --continue ;;
+  *) echo "usage: sh rerun.sh [--offline|--live|--continue|--selftest]" >&2; exit 2 ;;
 esac
 dir=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$dir/../.." && pwd -P)
