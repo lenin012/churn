@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 import type { AnnouncedSession, LateSessionAdapter, Role, Side } from "@churn/contracts";
 import { fileDiffRules } from "./claude-code.ts";
 import { readCodexDirection } from "./codex-direction.ts";
-import { type HookRules, hookSettings, sandboxSettings, unknownRules } from "./codex-hook.ts";
+import { actionTools, type HookRules, hookSettings, sandboxSettings, unknownRules } from "./codex-hook.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -83,9 +83,21 @@ function logins(home: string): string[] {
   return [...files, ...linked.map(real)];
 }
 
-function instructions(role: Role, diffs: boolean, skills: string[]) {
+/** Where the wrapper leaves the environment of a worker's checks for the runtime's tools, while its agent runs. */
+export const codexCheckEnvFile = (runDir: string) => join(runDir, "codex-check-env.json");
+
+function instructions(role: Role, diffs: boolean, skills: string[], tools: string[], actions: HookRules["actions"]) {
   const { access, allow, deny } = role.permissions;
   const listed = (rules: string[]) => rules.map((rule) => `- \`${rule}\``).join("\n");
+  const names = Array.isArray(actions.check)
+    ? actions.check.length
+      ? ` \`churn_check\` takes no \`check\`, or one of: ${actions.check.map((name) => `\`${name}\``).join(", ")}.`
+      : " `churn_check` takes no `check`."
+    : "";
+  const churn = tools.length
+    ? `The \`churn\` server gives you these tools: ${tools.map((name) => `\`${name}\``).join(", ")}. Where your brief ` +
+      "says `churn check …` or `churn rm <path>`, call the tool; the shell form is refused." + names
+    : "`churn check` and `churn rm` are not available here.";
   return [
     ...role.guidance.map((g) => `# ${g.path}\n\n${g.text}`),
     role.instructions,
@@ -101,7 +113,7 @@ function instructions(role: Role, diffs: boolean, skills: string[]) {
       "of a folder that holds a protected path, and any other command. " +
       "A pipe or chain is judged part by part, and if one part may not run, none of it runs.",
     ...(access === "write" ? ["Change files only with `apply_patch`."] : []),
-    "`churn check` and `churn rm` are not available here.",
+    churn,
     ...(role.setupCommands.length
       ? [
           `These setup commands have already run in the worktree. This session has no network to run them again:\n\n${
@@ -160,14 +172,38 @@ export function createCodexAdapter(env: NodeJS.ProcessEnv = process.env): LateSe
       const diffs = fileDiffRules(request);
       const roots = [dirname(dirname(request.churnPath)), config, codexHome({ HOME: home, ...request.account.env })] as const;
       const [state, configDir, codex] = roots.map(real);
+      const actions: HookRules["actions"] = {
+        check: role.kind === "review" ? false : role.kind === "implement" ? (request.namesFilesOf ?? []) : "any",
+        rm: access === "write",
+      };
       const rules: HookRules = {
         access,
         worktree,
         // The hook compares paths as they are typed, so it needs both spellings of a linked one.
-        protected: [...new Set([...protectedPaths(state, configDir, codex), ...protectedPaths(...roots)])],
+        protected: [...new Set([
+          ...protectedPaths(state, configDir, codex),
+          ...protectedPaths(...roots),
+          codexCheckEnvFile(runDir),
+          codexCheckEnvFile(request.runDir),
+        ])],
         allow: [...allow, ...diffs],
         deny,
+        actions,
       };
+      const { actionsServer } = request;
+      const tools = actionsServer ? actionTools(actions) : [];
+      const server = tools.length
+        ? [
+            `command=${JSON.stringify(process.execPath)}`,
+            `args=${JSON.stringify([actionsServer, request.churnPath, runDir])}`,
+            `enabled_tools=${JSON.stringify(tools)}`,
+            // With the approval policy `never`, Codex would refuse a tool that writes.
+            'default_tools_approval_mode="approve"',
+            "required=true",
+            // A check outlasts Codex's default.
+            `tool_timeout_sec=${Math.ceil(role.limits.minutes * 60)}`,
+          ].map((setting) => `mcp_servers.churn.${setting}`)
+        : [];
       const rulesPath = join(runDir, "codex-rules.json");
       writeFileSync(rulesPath, `${JSON.stringify(rules, null, 2)}\n`);
       rmSync(join(runDir, "skills"), { recursive: true, force: true });
@@ -184,7 +220,8 @@ export function createCodexAdapter(env: NodeJS.ProcessEnv = process.env): LateSe
         ...settingsOff,
         ...sandboxSettings(rules),
         `projects={${JSON.stringify(real(request.repo))}={trust_level="untrusted"}}`,
-        `developer_instructions=${JSON.stringify(instructions(role, diffs.length > 0, skills))}`,
+        `developer_instructions=${JSON.stringify(instructions(role, diffs.length > 0, skills, tools, actions))}`,
+        ...server,
         ...hookSettings(rulesPath),
       ];
       return {

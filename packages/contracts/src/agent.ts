@@ -13,6 +13,7 @@ export interface LaunchRequest {
   /** The one-file diffs between two full commit ids that this launch may run, each path on its own (ADR 0115). */
   fileDiffs?: { from: string; to: string; paths: string[] };
   churnPath: string; // absolute path of the `churn` executable
+  actionsServer?: string; // absolute path of the module that serves the `churn` tools, where a harness needs them
   account: Account; // only `env` may be used, for example to find the transcript folder
   home?: string; // real path of the project home, which the agent may not edit
   namesFilesOf?: ("unit" | "integration")[]; // an implementer's checks with files, for which it may name test files

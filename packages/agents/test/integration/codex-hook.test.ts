@@ -19,6 +19,7 @@ const rules: HookRules = {
   protected: [join(state, "token"), config],
   allow: ["Bash(npm ci)"],
   deny: [],
+  actions: { check: false, rm: false },
 };
 const rulesPath = join(box, "codex-rules.json");
 writeFileSync(rulesPath, JSON.stringify(rules));

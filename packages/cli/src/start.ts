@@ -563,6 +563,7 @@ export async function launchAttempt(
       briefPath,
       message: session?.resumes ? "next" : "start",
       churnPath: paths.churn,
+      actionsServer: fileURLToPath(new URL("./codex-worker-actions.ts", import.meta.url)),
       account,
       home: factory.home,
       namesFilesOf: named.length ? named : undefined,

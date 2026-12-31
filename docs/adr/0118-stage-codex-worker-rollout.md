@@ -20,9 +20,9 @@ The groundwork therefore ships before any Codex turn. This ADR keeps apart what 
 
 **Unchanged.** The owner's driver and work installations keep their environments.
 
-**Codex adapter.** A role of kind `spec` or `review` can declare `type: codex` with `gpt-6.2-sol`, and one of kind `implement` or `verify` with `gpt-6.1-terra`. It must deny unlisted actions and have no MCP servers or Claude Code hooks. It runs as `codex exec --json` and is late-bound ([ADR 0119](0119-record-late-worker-sessions.md)). No role is switched.
+**Codex adapter.** A role of kind `spec` or `review` can declare `type: codex` with `gpt-6.2-sol`, and one of kind `implement` or `verify` with `gpt-6.1-terra`. It must deny unlisted actions and declare no MCP servers or Claude Code hooks. It runs as `codex exec --json` and is late-bound ([ADR 0119](0119-record-late-worker-sessions.md)). No role is switched.
 
-**Boundary.** Each launch has a sandbox profile that denies the factory's state and configuration files and the `.env` files, and our `PreToolUse` hook with the hook's trusted hash and `onFailure="block"`. The hook judges shell commands and patches, and refuses every other tool.
+**Boundary.** Each launch has a sandbox profile that denies the factory's state and configuration files and the `.env` files, and our `PreToolUse` hook with the hook's trusted hash and `onFailure="block"`. The hook judges shell commands and patches, allows the runtime's own `churn_check` and `churn_rm` where the role has them ([ADR 0120](0120-enforce-the-codex-worker-launch-boundary.md)), and refuses every other tool.
 
 **Two refusals.** Codex does not start on a work installation, which has no gateway route for it. Nor does it start if `AGENTS.md` or `.env` in its Codex home is a link that leads outside that home or cannot be followed. The wrapper checks both again before it starts the agent.
 
@@ -51,7 +51,8 @@ A live trial is allowed only after the `AGENTS.md` and `.env` links in the perso
 - Codex allowance, its rejection and its meters.
 - A gateway route for work installations.
 - Project memory through hooks.
-- Checks, deletion and setup, which need a route outside the sandbox. Until then a Codex implementer or tester-fixer cannot run `churn check`.
+
+Checks, deletion and setup were deferred here too, because they need a route outside the sandbox. [ADR 0120](0120-enforce-the-codex-worker-launch-boundary.md) delivers them.
 
 The adapter rests on offline evidence and on the live trial, which ran `gpt-6.2-sol` and `gpt-6.1-terra` ([spike report](../../spikes/codex-workers/REPORT.md)).
 

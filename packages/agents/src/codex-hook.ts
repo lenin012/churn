@@ -12,6 +12,13 @@ export interface HookRules {
   protected: string[]; // absolute paths
   allow: string[];
   deny: string[];
+  /** What the runtime's own `churn` tools may do (ADR 0120). `check`: none, any form, or the bare one and these names. */
+  actions: { check: false | "any" | string[]; rm: boolean };
+}
+
+/** The `churn` tools that these actions allow. */
+export function actionTools({ check, rm }: HookRules["actions"]): string[] {
+  return [...(check === false ? [] : ["churn_check"]), ...(rm ? ["churn_rm"] : [])];
 }
 
 /** The rules that Codex cannot enforce. */
@@ -434,6 +441,7 @@ export function judge(rules: HookRules, input: any): string | undefined {
   const { tool_name: tool, tool_input: given } = input;
   // Code mode's outer call: each call that it makes is judged on its own.
   if (tool === "exec") return undefined;
+  if (actionTools(rules.actions).some((name) => tool === `mcp__churn__${name}`)) return undefined;
   if (tool !== "Bash" && tool !== "apply_patch") return "the tool is not allowed";
   const cwd = typeof input.cwd === "string" ? input.cwd : rules.worktree;
   if (tool === "apply_patch") return judgePatch(rules, cwd, given ?? {});

@@ -134,6 +134,41 @@ test("says which setup commands have run, and that they cannot run again", async
   assert.ok(!(await said([])).includes("setup commands"));
 });
 
+test("declares the runtime's tools that each kind of role may use", async () => {
+  const cases: [string, Partial<Role>, string[] | undefined, string[], unknown][] = [
+    ["review", { ...reader, kind: "review" }, undefined, [], false],
+    ["planner", reader, undefined, ["churn_check"], "any"],
+    ["implementer", writer, ["unit"], ["churn_check", "churn_rm"], ["unit"]],
+    ["implementer of no files", writer, undefined, ["churn_check", "churn_rm"], []],
+    ["verifier", { ...writer, kind: "verify" }, undefined, ["churn_check", "churn_rm"], "any"],
+  ];
+  for (const [name, role, namesFilesOf, tools, check] of cases) {
+    const box = sandbox({ ...role, limits: { minutes: 90 } } as Role);
+    const { argv } = await box.adapter.prepare({
+      ...box.request,
+      actionsServer: "/runtime/actions.ts",
+      namesFilesOf: namesFilesOf as LaunchRequest["namesFilesOf"],
+    });
+    const rules = JSON.parse(readFileSync(join(box.runDir, "codex-rules.json"), "utf8"));
+    assert.deepEqual(rules.actions, { check, rm: role.permissions!.access === "write" }, name);
+    const declared = argv.filter((arg) => arg.startsWith("mcp_servers."));
+    const expectedSettings = [
+      `command=${JSON.stringify(process.execPath)}`,
+      `args=${JSON.stringify(["/runtime/actions.ts", box.request.churnPath, box.runDir])}`,
+      `enabled_tools=${JSON.stringify(tools)}`,
+      'default_tools_approval_mode="approve"',
+      "required=true",
+      "tool_timeout_sec=5400",
+    ].map((setting) => `mcp_servers.churn.${setting}`);
+    assert.deepEqual(declared, tools.length ? expectedSettings : [], name);
+    const text = instructionsOf(argv);
+    assert.equal(text.includes("are not available here"), !tools.length, name);
+    for (const tool of ["churn_check", "churn_rm"]) assert.equal(text.includes(`\`${tool}\``), tools.includes(tool), name);
+    if (tools.length) assert.match(text, /call the tool; the shell form is refused/);
+    assert.equal(text.includes("`churn_check` takes no `check`, or one of: `unit`."), namesFilesOf !== undefined, name);
+  }
+});
+
 test("writes the rules that the hook judges by", async () => {
   const box = sandbox(reader);
   await box.adapter.prepare(box.request);
@@ -152,9 +187,11 @@ test("writes the rules that the hook judges by", async () => {
       join(root, "config"),
       join(root, "codex/.env"),
       join(root, "codex/auth.json"),
+      join(box.runDir, "codex-check-env.json"),
     ],
     allow: ["Bash(git log *)"],
     deny: ["Bash(rm *)"],
+    actions: { check: "any", rm: false },
   });
   assert.ok(!rules.protected.some((path: string) => box.request.briefPath.startsWith(path)));
 });

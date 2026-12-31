@@ -64,13 +64,47 @@ function appServer() {
   });
 }
 
+/** Starts the declared server as Codex does, with only \`HOME\` and \`PATH\`, and calls its tools. */
+async function useTools(calls) {
+  const setting = (key) => {
+    const arg = argv.find((each) => each.startsWith("mcp_servers.churn." + key + "="));
+    return JSON.parse(arg.slice(arg.indexOf("=") + 1));
+  };
+  const args = setting("args");
+  const env = { HOME: process.env.HOME, PATH: process.env.PATH };
+  const server = require("node:child_process").spawn(setting("command"), args, { env, stdio: ["pipe", "pipe", "inherit"] });
+  const waiting = new Map();
+  require("node:readline").createInterface({ input: server.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    waiting.get(message.id)(message.error ?? message.result);
+  });
+  let next = 0;
+  const ask = (method, params) =>
+    new Promise((resolve) => {
+      waiting.set(next, resolve);
+      server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: next++, method, params }) + "\\n");
+    });
+  const results = {
+    environment: Object.keys(process.env),
+    handedOver: fs.existsSync(path.join(args[2], "codex-check-env.json")),
+    discover: await ask("server/discover", {}),
+    initialize: await ask("initialize", { protocolVersion: "2025-06-18" }),
+    tools: (await ask("tools/list", {})).tools.map((tool) => tool.name),
+    calls: [],
+  };
+  server.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\\n");
+  for (const [name, input] of calls) results.calls.push(await ask("tools/call", { name, arguments: input }));
+  server.stdin.end();
+  fs.writeFileSync(at("results.json"), JSON.stringify(results));
+}
+
 function exec() {
   fs.writeFileSync(at("argv.json"), JSON.stringify(["codex", ...argv]));
   // What was in its folder when it started.
   fs.writeFileSync(at("files.json"), JSON.stringify(fs.readdirSync(".")));
   let input = "";
   process.stdin.on("data", (chunk) => (input += chunk));
-  process.stdin.on("end", () => {
+  process.stdin.on("end", async () => {
     fs.writeFileSync(at("stdin"), input);
     const two = (n) => String(n).padStart(2, "0");
     const session = (ms, tokens, cwd) => {
@@ -99,6 +133,7 @@ function exec() {
     session(now - 5000, 800, process.cwd()).write();
     fs.writeFileSync(at("session.json"), JSON.stringify({ id: own.id, file: own.file }));
     console.log(JSON.stringify({ type: "thread.started", thread_id: own.id }));
+    if (fs.existsSync(at("calls.json"))) await useTools(JSON.parse(told("calls.json")));
     while (!fs.existsSync(at("go"))) wait();
     own.write();
     console.log(JSON.stringify({ type: "turn.started" }));

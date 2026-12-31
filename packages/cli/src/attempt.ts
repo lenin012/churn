@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkEnvironment, codexProblem, confirmCodexHook, executable, launchEnvironment } from "@churn/agents";
+import {
+  checkEnvironment, codexCheckEnvFile, codexProblem, confirmCodexHook, executable, launchEnvironment,
+} from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
 import type { AnnouncedSession, HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
@@ -183,9 +185,18 @@ async function runAgent(
   }
   // For the worker's `churn check`, which gets the wrapper's environment for its checks, not the agent's.
   env.PATH = [dirname(statePaths(process.env).churn), env.PATH].filter(Boolean).join(delimiter);
-  env.CHURN_ATTEMPT = runDir;
   const declared = record.checks.flatMap((check) => check.inheritEnv ?? []);
-  env.CHURN_CHECK_ENV = JSON.stringify(shortEnvironment(checkEnvironment(config, record), declared));
+  const checkEnv = JSON.stringify(shortEnvironment(checkEnvironment(config, record), declared));
+  if (record.harness === "codex") {
+    // Its `churn` tools are not the agent's children in any way that passes variables on, so they read a file.
+    delete env.CHURN_ATTEMPT;
+    delete env.CHURN_CHECK_ENV;
+  } else {
+    env.CHURN_ATTEMPT = runDir;
+    env.CHURN_CHECK_ENV = checkEnv;
+  }
+  /** The file that this wrapper wrote for them. */
+  let handedOver: string | undefined;
 
   let timedOut = false;
   let stopped: NodeJS.Timeout | undefined;
@@ -376,6 +387,10 @@ async function runAgent(
     // The claim reads the config, during which the terminal may be closed.
     if (closed || timedOut) return unrun();
 
+    if (record.harness === "codex") {
+      handedOver = codexCheckEnvFile(runDir);
+      writeFileSync(handedOver, checkEnv, { mode: 0o600 });
+    }
     // Its own process group, so that the agent and what it starts can be ended together.
     spawned = true;
     const agent = spawn(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : "inherit", detached: true });
@@ -416,6 +431,7 @@ async function runAgent(
     return { ...ended, worked, prompt, preTurn: looked || noted, failure, unannounced };
   } finally {
     alive = false;
+    if (handedOver) rmSync(handedOver, { force: true });
     clearTimeout(deadline);
     clearTimeout(stopped);
     clearTimeout(kill);

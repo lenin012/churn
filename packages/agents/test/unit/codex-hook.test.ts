@@ -17,6 +17,7 @@ const rules: HookRules = {
   ],
   allow: ["Bash(npm ci)", "Bash(npm run *)", "Bash(node tool.js *)", "Bash(git log *)"],
   deny: ["Bash(npm run publish *)", "Bash(git log -p *)", "apply_patch(*.lock)"],
+  actions: { check: false, rm: false },
 };
 const bash = (command: unknown) => judge(rules, { tool_name: "Bash", tool_input: { command }, cwd: "/work/tree" });
 
@@ -265,6 +266,24 @@ test("refuses a pattern that reaches too many entries", () => {
   mkdirSync(join(worktree, "many"));
   for (let i = 0; i <= 20_000; i++) writeFileSync(join(worktree, "many", String(i)), "");
   assert.ok(run("ls many/*")?.includes("pattern"));
+});
+
+test("allows the runtime's tools only where the role has them", () => {
+  const cases: [HookRules["actions"], string[]][] = [
+    [{ check: false, rm: false }, []],
+    [{ check: "any", rm: false }, ["churn_check"]],
+    [{ check: [], rm: true }, ["churn_check", "churn_rm"]],
+    [{ check: false, rm: true }, ["churn_rm"]],
+  ];
+  for (const [actions, names] of cases) {
+    for (const tool of ["churn_check", "churn_rm", "other"]) {
+      const reason = judge({ ...rules, actions }, { tool_name: `mcp__churn__${tool}`, tool_input: {} });
+      assert.equal(reason === undefined, names.includes(tool), `${tool} of ${JSON.stringify(actions)}`);
+    }
+    for (const tool_name of ["mcp__docs__x", "churn_check", "mcp__docs__churn_check"]) {
+      assert.ok(judge({ ...rules, actions }, { tool_name, tool_input: {} }), tool_name);
+    }
+  }
 });
 
 const patch = (...headers: string[]) => `*** Begin Patch\n${headers.map((header) => `*** ${header}\n+x\n`).join("")}*** End Patch`;
