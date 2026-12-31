@@ -66,6 +66,8 @@ function appServer() {
 
 function exec() {
   fs.writeFileSync(at("argv.json"), JSON.stringify(["codex", ...argv]));
+  // What was in its folder when it started.
+  fs.writeFileSync(at("files.json"), JSON.stringify(fs.readdirSync(".")));
   let input = "";
   process.stdin.on("data", (chunk) => (input += chunk));
   process.stdin.on("end", () => {

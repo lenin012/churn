@@ -1074,7 +1074,7 @@ These hold too. Each is on the [roadmap page](http://127.0.0.1:4173/projects/chu
 
 - **A check still runs as you**, outside the worker's permission rules, and can reach the files under `HOME` and the network. [Filtering its environment](#what-a-check-can-see) is not a sandbox. Protect the files that decide what a check runs, such as `package.json` and CI scripts.
 - **A worker is not held to the files its order names** (`hold-to-files`). The review is what catches a stray edit.
-- **`setupCommands` and gates in `.factory/` are not acted on** (`loader-warnings`). `churn onboard` shows the loader's warnings.
+- **`setupCommands` run only for Codex workers**, before the agent starts and outside its sandbox. Gates in `.factory/` are not acted on (`loader-warnings`). `churn onboard` shows the loader's warnings.
 - **`merge.policy: manual` has not run on real work.** It also needs a gate on the review stage; the example in `packages/definition/test/fixtures/example/.factory/factory.yaml` shows one.
 - **Nothing tells you of a blocked order while the roster is closed** (`blocked-notice`), unless a driver session is waiting.
 - **Two factories with the same id collide** (`slug-collision`). Onboarding compares the id with each registered factory that it can read. It cannot compare one that it cannot read, and nothing checks an entry that you add to `config.yaml` yourself.

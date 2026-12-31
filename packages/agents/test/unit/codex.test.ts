@@ -124,6 +124,16 @@ test("launches a write role on Terra, with its one-file diffs", async () => {
   assert.match(rules.allow[0], /^Bash\(git --no-pager .* -- a\.ts\)$/);
 });
 
+test("says which setup commands have run, and that they cannot run again", async () => {
+  const said = async (setupCommands: string[]) => {
+    const box = sandbox({ ...writer, setupCommands });
+    return instructionsOf((await box.adapter.prepare(box.request)).argv);
+  };
+  const text = await said(["npm ci", "make deps"]);
+  assert.match(text, /have already run in the worktree\. This session has no network to run them again:\n\n- `npm ci`\n- `make deps`/);
+  assert.ok(!(await said([])).includes("setup commands"));
+});
+
 test("writes the rules that the hook judges by", async () => {
   const box = sandbox(reader);
   await box.adapter.prepare(box.request);

@@ -64,6 +64,8 @@ export interface AttemptRecord {
   secrets: string[];
   argv: string[];
   env: Record<string, string>;
+  /** The runner's setup commands, which the wrapper of a Codex role runs before its agent. */
+  setup?: string[];
   transcriptPath?: string;
   /** The transcript's length in bytes before this launch: what comes after it is this attempt's. */
   transcriptOffset?: number;
@@ -603,6 +605,8 @@ export async function launchAttempt(
       secrets: role.secrets,
       argv: launch.argv,
       env: launch.env,
+      // Its session cannot reach the network, which a setup command usually needs.
+      setup: role.harness.type === "codex" && role.setupCommands.length ? role.setupCommands : undefined,
       transcriptPath: launch.transcriptPath,
       // Nothing is launched yet, so this is where the session stood.
       transcriptOffset: launch.transcriptPath ? statSync(launch.transcriptPath, { throwIfNoEntry: false })?.size : undefined,

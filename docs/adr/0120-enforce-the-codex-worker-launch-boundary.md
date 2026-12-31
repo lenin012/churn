@@ -21,7 +21,9 @@
 
 **Reuse.** A confirmation is cached, and a failure is not. Its key is the binary's path, size and modification time, its `--version` text, the Codex home, the disabled features and fixed settings, the hook's command and the hook script's content. The run folder is left out of the command: every attempt has its own, so the exact hash never repeats. A confirmation therefore proves that this binary hashes and trusts our hook as we compute it.
 
-Steps 3 and 4 of this work order add the rest of the launch boundary.
+**Setup.** A Codex session has no network, so the wrapper runs the runner's `setupCommands` itself, after the hook is confirmed and before the agent starts. They run outside the sandbox with a check's short environment, with no login and no secret, and they spend the attempt's minutes. A failed command ends the attempt `not_started`. The session's network stays closed.
+
+Step 4 of this work order adds the rest of the launch boundary.
 
 ## Consequences
 
@@ -31,6 +33,7 @@ Steps 3 and 4 of this work order add the rest of the launch boundary.
 - A wide pattern, such as `**` over installed packages, can pass the limit and be refused.
 - The probe loads the Codex home's `config.toml`, which `exec` ignores, so a broken or unusual one can refuse a start.
 - No real `hooks/list` was run for this change. The answer's shape rests on the spike's live-trial code and its fake.
+- A setup command can run code that a worker wrote, outside the sandbox, as a check does.
 
 ## Alternatives considered
 

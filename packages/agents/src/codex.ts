@@ -102,6 +102,13 @@ function instructions(role: Role, diffs: boolean, skills: string[]) {
       "A pipe or chain is judged part by part, and if one part may not run, none of it runs.",
     ...(access === "write" ? ["Change files only with `apply_patch`."] : []),
     "`churn check` and `churn rm` are not available here.",
+    ...(role.setupCommands.length
+      ? [
+          `These setup commands have already run in the worktree. This session has no network to run them again:\n\n${
+            listed(role.setupCommands)
+          }`,
+        ]
+      : []),
     ...(skills.length ? [`# Skills\n\nRead a skill's files when its task fits:\n\n${listed(skills)}`] : []),
   ].join("\n\n");
 }

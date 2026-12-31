@@ -10,7 +10,7 @@ import { createHcDriver } from "@churn/hc";
 import { readReport, statePaths, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
-import { definitionAt, passOrRun, pickFiles, readSelections, shortEnvironment } from "./checks.ts";
+import { definitionAt, passOrRun, pickFiles, readSelections, runCheck, shortEnvironment } from "./checks.ts";
 import {
   approveHomePatch, attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder,
   isLastTask, isStopped, laneDefinitionOf, lock,
@@ -142,6 +142,15 @@ async function watchStatus(
     ready();
   }
 }
+
+const groupSignal = (group: number) => (signal: NodeJS.Signals) => {
+  try {
+    process.kill(-group, signal);
+  } catch (error) {
+    // The group is gone, or holds only processes that have already ended.
+    if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
+  }
+};
 
 /**
  * Runs the agent on this terminal until it exits, stops working, or runs out of time. `note` is told why no turn has
@@ -338,6 +347,30 @@ async function runAgent(
         cachePath: join(pathsOfRun(runDir).top, "codex-hook-trust.json"),
       });
       if (closed || timedOut) return unrun();
+
+      const setup = record.setup ?? [];
+      // No login and no secret: a setup command can run code that a worker wrote.
+      const prepared = shortEnvironment(checkEnvironment(config, record));
+      // Without a listener of the wrapper's, the command's own would end the wrapper.
+      const interrupt = () => signalGroup("SIGINT");
+      process.on("SIGINT", interrupt);
+      // A closed terminal fails the writes of the commands' output.
+      for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
+      for (const [i, run] of setup.entries()) {
+        const log = join(runDir, "setup", `${i + 1}.log`);
+        const command = { name: "setup", run, timeoutMinutes: record.limits.minutes, required: true };
+        const { passed } = await runCheck(command, record.worktree, log, prepared, {
+          whole: true,
+          onStart: (group) => {
+            grouped(group);
+            signalGroup = groupSignal(group);
+          },
+        });
+        signalGroup = () => {};
+        if (closed || timedOut) return unrun();
+        if (!passed) throw new Error(`setup command ${i + 1} of ${setup.length} failed; its log is ${log}`);
+      }
+      process.off("SIGINT", interrupt);
     }
     if (!(await claim())) return { ...unrun(), duplicate: true };
     // The claim reads the config, during which the terminal may be closed.
@@ -348,14 +381,7 @@ async function runAgent(
     const agent = spawn(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : "inherit", detached: true });
     await once(agent, "spawn");
     grouped(agent.pid!);
-    signalGroup = (signal) => {
-      try {
-        process.kill(-agent.pid!, signal);
-      } catch (error) {
-        // The group is gone, or holds only processes that have already ended.
-        if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
-      }
-    };
+    signalGroup = groupSignal(agent.pid!);
     // The terminal signals only this process's group, so pass its signals on.
     process.on("SIGWINCH", () => signalGroup("SIGWINCH"));
     process.on("SIGINT", () => signalGroup("SIGINT"));
