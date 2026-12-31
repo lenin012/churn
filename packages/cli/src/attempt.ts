@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkEnvironment, codexProblem, launchEnvironment } from "@churn/agents";
+import { checkEnvironment, codexProblem, confirmCodexHook, executable, launchEnvironment } from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
 import type { AnnouncedSession, HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
@@ -323,12 +323,27 @@ async function runAgent(
     }
     const unrun = () => ({ exitCode: null, signal: null, timedOut, worked, closed, preTurn: true });
     if (closed || timedOut) return unrun();
+    let [program, ...args] = record.argv;
+    if (record.harness === "codex") {
+      // Before the probe: the agent of this launch has run.
+      if (record.sessionId !== undefined) return { ...unrun(), duplicate: true };
+      // Found once, so that the binary that is asked is the one that runs.
+      program = executable(program!, env.PATH);
+      await confirmCodexHook({
+        codex: program,
+        argv: record.argv,
+        env,
+        worktree: record.worktree,
+        rulesPath: join(realpathSync(runDir), "codex-rules.json"),
+        cachePath: join(pathsOfRun(runDir).top, "codex-hook-trust.json"),
+      });
+      if (closed || timedOut) return unrun();
+    }
     if (!(await claim())) return { ...unrun(), duplicate: true };
     // The claim reads the config, during which the terminal may be closed.
     if (closed || timedOut) return unrun();
 
     // Its own process group, so that the agent and what it starts can be ended together.
-    const [program, ...args] = record.argv;
     spawned = true;
     const agent = spawn(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : "inherit", detached: true });
     await once(agent, "spawn");

@@ -17,7 +17,11 @@
 
 **Recursive reads.** `find`, `rg`, `grep`, `egrep`, `fgrep`, `diff`, `ls -R` and `git --no-index` are refused if a word or the working folder holds a protected entry.
 
-Steps 2 to 4 of this work order add the rest of the launch boundary.
+**Hook trust.** Codex skips a hook whose trusted hash is wrong, without a word. Before it starts an agent, the wrapper therefore asks the same binary, with the launch's environment and settings, for its `hooks/list` through `app-server`, with no login, thread or turn. The agent starts only if Codex lists exactly one hook of the launch, with our key and hash, trusted and enabled. Any other answer, or none within 20 seconds, ends the attempt `not_started`.
+
+**Reuse.** A confirmation is cached, and a failure is not. Its key is the binary's path, size and modification time, its `--version` text, the Codex home, the disabled features and fixed settings, the hook's command and the hook script's content. The run folder is left out of the command: every attempt has its own, so the exact hash never repeats. A confirmation therefore proves that this binary hashes and trusts our hook as we compute it.
+
+Steps 3 and 4 of this work order add the rest of the launch boundary.
 
 ## Consequences
 
@@ -25,6 +29,8 @@ Steps 2 to 4 of this work order add the rest of the launch boundary.
 - The hook does not walk links below a folder that is read recursively. The sandbox profile denies those.
 - Some harmless commands are refused, such as `rg / src`, where `/` is a pattern.
 - A wide pattern, such as `**` over installed packages, can pass the limit and be refused.
+- The probe loads the Codex home's `config.toml`, which `exec` ignores, so a broken or unusual one can refuse a start.
+- No real `hooks/list` was run for this change. The answer's shape rests on the spike's live-trial code and its fake.
 
 ## Alternatives considered
 

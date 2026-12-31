@@ -1,17 +1,21 @@
 // Each attempt keeps the model, effort and account that were configured at its launch (ADR 0118). The stub agent stands
 // in for a model, the stand-in foreman talks to a fake one, and no Claude Code process is started.
 import {
-  agentRunning, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo,
+  agentRunning, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo,
   root, started, TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
+import { codexHome, codexLaunch, codexWrapper, fake, installFakeCodex, probes } from "../fake-codex.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import {
+  existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { confirmCodexHook, hookSettings } from "@churn/agents";
 import type { HcDriver, HcRunRequest, LateSessionAdapter } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
 import { claimAttempt, markStopped, migrations, openDb } from "../../src/db.ts";
@@ -533,99 +537,7 @@ test("a late-bound agent that cannot be started says so", options, async (t) => 
 });
 
 // The Codex adapter and reader, run by the real wrapper with a fake `codex` for a model.
-const codexHome = join(root, "codex-home");
-const fakeBin = join(root, "fake-codex");
-const fake = (name: string) => join(fakeBin, name);
-mkdirSync(codexHome);
-mkdirSync(fakeBin);
-writeFileSync(
-  fake("codex"),
-  `#!${process.execPath}
-const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const at = (name) => path.join(${JSON.stringify(fakeBin)}, name);
-const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-fs.writeFileSync(at("argv.json"), JSON.stringify(["codex", ...process.argv.slice(2)]));
-let input = "";
-process.stdin.on("data", (chunk) => (input += chunk));
-process.stdin.on("end", () => {
-  fs.writeFileSync(at("stdin"), input);
-  const two = (n) => String(n).padStart(2, "0");
-  const session = (ms, tokens, cwd) => {
-    const hex = ms.toString(16).padStart(12, "0");
-    const id = hex.slice(0, 8) + "-" + hex.slice(8) + "-7000-8000-" + crypto.randomBytes(6).toString("hex");
-    const time = new Date(Math.floor(ms / 1000) * 1000);
-    const day = [String(time.getFullYear()), two(time.getMonth() + 1), two(time.getDate())];
-    const clock = [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join("-");
-    const file = path.join(process.env.CODEX_HOME, "sessions", ...day, "rollout-" + day.join("-") + "T" + clock + "-" + id + ".jsonl");
-    const total = { input_tokens: tokens, cached_input_tokens: 40, cache_write_input_tokens: 0, output_tokens: 7 };
-    const records = [
-      { type: "session_meta", payload: { id, cwd } },
-      { type: "token_usage_record", payload: { response_id: "r", model: "gpt-stub" } },
-      { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: total } } },
-      { type: "event_msg", payload: { type: "task_complete", last_agent_message: "Done.\\nOUTCOME: done" } },
-    ];
-    const write = () => {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, records.map((record) => JSON.stringify(record) + "\\n").join(""));
-    };
-    return { id, file, write };
-  };
-  const now = Date.now();
-  const own = session(now, 100, process.cwd());
-  session(now + 5000, 900, "/elsewhere").write();
-  session(now - 5000, 800, process.cwd()).write();
-  fs.writeFileSync(at("session.json"), JSON.stringify({ id: own.id, file: own.file }));
-  console.log(JSON.stringify({ type: "thread.started", thread_id: own.id }));
-  while (!fs.existsSync(at("go"))) wait();
-  own.write();
-  console.log(JSON.stringify({ type: "turn.started" }));
-});
-`,
-  { mode: 0o755 },
-);
-writeFileSync(
-  join(CHURN_CONFIG_DIR!, "config.yaml"),
-  `accounts:\n  personal: { env: { CODEX_HOME: ${codexHome} } }\n  work: {}\n`,
-);
-
-/** Launches a Codex role with the real adapter, and hands its terminal to nothing. */
-async function codexLaunch(role: string, slug: string, change?: (factory: Factory) => void) {
-  const paths = statePaths(process.env, "t");
-  mkdirSync(dirname(paths.db), { recursive: true });
-  const db = openDb(paths.db);
-  try {
-    const factory = await loadFactory(repo);
-    change?.(factory);
-    const claim = claimAttempt(db, {
-      factory: "t", repo, slug, title: slug, goal: "g", definitionHash: factory.hash, role,
-      checks: [], minutes: 60, lastRunDir: 0, runDir: paths.attempt,
-    });
-    assert.ok("attemptId" in claim);
-    const { attemptId: id, runDir, startedAt } = claim;
-    const hc = { run: async () => ({ address: "t1" }), list: async () => [] } as unknown as HcDriver;
-    await launchAttempt({ db, hc, paths, factory }, {
-      id, order: slug, role, repo, title: slug, brief: "b", checks: [], runDir, startedAt,
-    });
-    return { id, runDir };
-  } finally {
-    db.close();
-  }
-}
-
-/** Runs `churn attempt` with its own stdin held open, and the fake first on its `PATH`. */
-function codexWrapper(t: TestContext, runDir: string) {
-  for (const name of ["argv.json", "stdin", "session.json", "go"]) rmSync(fake(name), { force: true });
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${fakeBin}${delimiter}${process.env.PATH}` };
-  delete env.HC_TERMINAL_ID;
-  const cwd = json(runDir, "attempt.json").worktree;
-  const child = spawn(process.execPath, [cli, "attempt", runDir], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-  t.after(() => void child.kill("SIGKILL"));
-  let stdout = "";
-  let stderr = "";
-  child.stdout.on("data", (chunk) => (stdout += chunk));
-  child.stderr.on("data", (chunk) => (stderr += chunk));
-  return { closed: once(child, "close"), stdout: () => stdout, stderr: () => stderr };
-}
+installFakeCodex();
 
 const rowOf = (slug: string, id: string) => attemptsOf(slug).find((row) => row.attempt_id === id);
 
@@ -678,7 +590,7 @@ async function linkedOut(name: string, use: () => Promise<void>) {
 test("a Codex start is refused where its agent may not run", options, async () => {
   const refused = async (slug: string, message: RegExp, change?: (factory: Factory) => void) => {
     rmSync(fake("argv.json"), { force: true });
-    await assert.rejects(codexLaunch("sol", slug, change), message);
+    await assert.rejects(codexLaunch("sol", slug, { change }), message);
     assert.equal(attemptsOf(slug)[0].result, "not_started");
     assert.equal(existsSync(fake("argv.json")), false);
   };
@@ -702,4 +614,126 @@ test("the wrapper refuses a Codex home that has changed since the start", option
     assert.match(row.summary, /AGENTS\.md in the Codex home links outside/);
     assert.equal(existsSync(fake("argv.json")), false);
   });
+});
+
+const trustCache = () => join(statePaths(process.env, "t").top, "codex-hook-trust.json");
+
+/** Runs the wrapper of a new `sol` attempt to its end, and lets the agent finish if one starts. */
+async function runSol(t: TestContext, slug: string) {
+  const { id, runDir } = await codexLaunch("sol", slug);
+  const wrapper = codexWrapper(t, runDir);
+  let ended = false;
+  void wrapper.closed.then(() => (ended = true));
+  await until(() => ended || wrapper.stdout().includes("thread.started"), "the agent, or the wrapper's end");
+  writeFileSync(fake("go"), "");
+  await wrapper.closed;
+  return { runDir, row: rowOf(slug, id), stderr: wrapper.stderr() };
+}
+
+test("the hook is confirmed with the launch's settings, once for each binary, version and script", options, async (t) => {
+  rmSync(trustCache(), { force: true });
+  const before = probes().length;
+  const { runDir, row, stderr } = await runSol(t, "trust-first");
+  assert.equal(row.result, "reported", stderr);
+  const record = json(runDir, "attempt.json");
+  const launched: string[] = record.argv;
+  const settings = launched.flatMap((arg, i) => (arg === "--disable" || arg === "-c" ? [arg, launched[i + 1]!] : []));
+  assert.equal(probes().length, before + 1);
+  assert.deepEqual(probes().at(-1), {
+    argv: ["app-server", "-c", 'cli_auth_credentials_store="ephemeral"', ...settings],
+    codexHome,
+  });
+
+  // A bound session ends a second wrapper before it asks anything.
+  rmSync(trustCache());
+  const again = codexWrapper(t, runDir);
+  await again.closed;
+  assert.match(again.stderr(), /has been launched already/);
+  assert.equal(probes().length, before + 1);
+  assert.equal(existsSync(fake("argv.json")), false);
+
+  assert.equal((await runSol(t, "trust-second")).row.result, "reported");
+  assert.equal((await runSol(t, "trust-third")).row.result, "reported");
+  assert.equal(probes().length, before + 2);
+
+  writeFileSync(fake("version"), "codex-cli 0.0.1-fake\n");
+  t.after(() => rmSync(fake("version"), { force: true }));
+  assert.equal((await runSol(t, "trust-newer")).row.result, "reported");
+  assert.equal(probes().length, before + 3);
+
+  // The same launch, but for a hook of another script.
+  const script = join(root, "other-hook.mjs");
+  const rulesPath = join(realpathSync(runDir), "codex-rules.json");
+  const confirm = () => {
+    const [hook, state] = hookSettings(rulesPath, script);
+    return confirmCodexHook({
+      codex: fake("codex"),
+      argv: launched.map((arg) => (arg.startsWith("hooks.PreToolUse=") ? hook! : arg.startsWith("hooks.state=") ? state! : arg)),
+      env: { ...process.env, CODEX_HOME: codexHome },
+      worktree: record.worktree,
+      rulesPath,
+      cachePath: trustCache(),
+      script,
+    });
+  };
+  for (const [n, content] of [[4, "one"], [4, "one"], [5, "two"]] as const) {
+    writeFileSync(script, content);
+    await confirm();
+    assert.equal(probes().length, before + n);
+  }
+
+  // Only the newest 20 confirmations are kept.
+  writeFileSync(trustCache(), JSON.stringify(Array.from({ length: 25 }, (_, n) => `old-${n}`)));
+  writeFileSync(script, "three");
+  await confirm();
+  const kept: string[] = JSON.parse(readFileSync(trustCache(), "utf8"));
+  assert.deepEqual([kept.length, kept[1], statSync(trustCache()).mode & 0o777], [20, "old-0", 0o600]);
+});
+
+test("a terminal closed while the hook is confirmed starts no agent", options, async (t) => {
+  rmSync(trustCache(), { force: true });
+  writeFileSync(fake("mode"), "held");
+  t.after(() => {
+    for (const name of ["mode", "release"]) rmSync(fake(name), { force: true });
+  });
+  const before = probes().length;
+  const { id, runDir } = await codexLaunch("sol", "trust-closed");
+  const wrapper = codexWrapper(t, runDir);
+  await until(() => probes().length > before, "the probe");
+  wrapper.child.kill("SIGTERM");
+  // For the signal to arrive, with the answer still held back.
+  await sleep(200);
+  writeFileSync(fake("release"), "");
+  await wrapper.closed;
+
+  const row = rowOf("trust-closed", id);
+  assert.equal(row.result, "not_started", wrapper.stderr());
+  assert.match(row.summary, /the terminal was closed/);
+  assert.equal(existsSync(fake("argv.json")), false);
+});
+
+test("a start whose hook is not confirmed runs no agent, and nothing is cached", options, async (t) => {
+  t.after(() => {
+    for (const name of ["mode", "version"]) rmSync(fake(name), { force: true });
+  });
+  const cases: [string, string, RegExp][] = [
+    ["mode", "untrusted", /Codex calls it untrusted/],
+    ["mode", "modified", /Codex calls it modified/],
+    ["mode", "missing", /does not list it/],
+    ["mode", "garbled", /not JSON/],
+    ["mode", "error", /answered with an error/],
+    ["mode", "exit", /exited before it answered/],
+    ["mode", "silent", /did not answer within 20 seconds/],
+    ["version", "", /names no version/],
+  ];
+  for (const [file, content, reason] of cases) {
+    rmSync(trustCache(), { force: true });
+    writeFileSync(fake(file), content);
+    const { row, stderr } = await runSol(t, `trust-${content || "unnamed"}`);
+    rmSync(fake(file));
+    assert.equal(row.result, "not_started", stderr);
+    assert.match(row.summary, reason);
+    assert.equal(existsSync(fake("argv.json")), false, content);
+    assert.equal(existsSync(trustCache()), false, content);
+  }
 });

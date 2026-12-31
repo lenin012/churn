@@ -13,12 +13,12 @@ const featuresOff = [
   "computer_use", "goals", "memories", "skill_mcp_dependency_install",
 ];
 
-const settingsOff = [
+export const settingsOff = [
   'approval_policy="never"', 'web_search="disabled"', "agents.enabled=false", "project_doc_max_bytes=0",
   "skills.include_instructions=false", "skills.bundled.enabled=false",
 ];
 
-const codexHome = (env: Env) => env.CODEX_HOME || (env.HOME ? join(env.HOME, ".codex") : "");
+export const codexHome = (env: Env) => env.CODEX_HOME || (env.HOME ? join(env.HOME, ".codex") : "");
 
 /** The real path, or the path itself of something that does not exist. */
 function real(path: string): string {

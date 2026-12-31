@@ -22,7 +22,7 @@ function secretValue(config: UserConfig, name: string, limitMs?: number): string
   return value;
 }
 
-function executable(program: string, path = ""): string {
+export function executable(program: string, path = ""): string {
   const candidates = program.includes("/") ? [resolve(program)] : path.split(delimiter).map((dir) => join(dir || ".", program));
   const found = candidates.find((file) => {
     try {

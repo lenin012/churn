@@ -458,9 +458,9 @@ export function sandboxSettings(rules: HookRules): string[] {
 
 const shellQuote = (part: string) => `'${part.replaceAll("'", "'\\''")}'`;
 
-/** The `-c` assignments of the hook and of the trust in it, without which Codex skips the hook. */
-export function hookSettings(rulesPath: string): string[] {
-  const command = [process.execPath, fileURLToPath(import.meta.url), "pre-tool-use", rulesPath].map(shellQuote).join(" ");
+/** The launch's hook: the key under which Codex keeps trust in it, its command, and the hash that trusts it. */
+export function hookIdentity(rulesPath: string, script = fileURLToPath(import.meta.url)) {
+  const command = [process.execPath, script, "pre-tool-use", rulesPath].map(shellQuote).join(" ");
   // What Codex hashes: compact JSON with sorted keys and its default timeout.
   const identity = JSON.stringify({
     event_name: "pre_tool_use",
@@ -468,9 +468,15 @@ export function hookSettings(rulesPath: string): string[] {
     matcher: "*",
   });
   const hash = `sha256:${createHash("sha256").update(identity).digest("hex")}`;
+  return { key: "/<session-flags>/config.toml:pre_tool_use:0:0", command, hash };
+}
+
+/** The `-c` assignments of the hook and of the trust in it, without which Codex skips the hook. */
+export function hookSettings(rulesPath: string, script?: string): string[] {
+  const { key, command, hash } = hookIdentity(rulesPath, script);
   return [
     `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command=${JSON.stringify(command)},onFailure="block"}]}]`,
-    `hooks.state={"/<session-flags>/config.toml:pre_tool_use:0:0"={trusted_hash="${hash}"}}`,
+    `hooks.state={"${key}"={trusted_hash="${hash}"}}`,
   ];
 }
 

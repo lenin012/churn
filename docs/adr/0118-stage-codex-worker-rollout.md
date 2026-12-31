@@ -74,7 +74,7 @@ Related additions: the launch columns add to [ADR 0064](0064-record-attempt-usag
 - An inherited OpenAI or Codex variable no longer reaches a worker or its checks outside a work installation.
 - A check on the worker's side that needs `OPENAI_API_KEY` fails at the station.
 - The scrub does not stop Codex from loading the `.env` of its home. A file inside the home is still loaded, and its `AGENTS.md` still reaches the model.
-- The hook's trust hash is derived from Codex's source, not observed. A wrong hash makes Codex skip the hook, which leaves only the sandbox. Before the first switch, and after each Codex upgrade, one `hooks/list` must show the hook as trusted.
+- The hook's trust hash is derived from Codex's source, not observed. A wrong hash makes Codex skip the hook, which leaves only the sandbox. Each launch therefore confirms by `hooks/list` that Codex trusts the hook ([ADR 0120](0120-enforce-the-codex-worker-launch-boundary.md)).
 - The schema version rises, so a rollback needs its backup ([ADR 0082](0082-installations-run-owner-selected-releases.md)).
 
 ## Alternatives considered
