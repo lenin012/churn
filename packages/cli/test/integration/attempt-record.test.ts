@@ -1,17 +1,21 @@
 // Each attempt keeps the model, effort and account that were configured at its launch (ADR 0118). The stub agent stands
 // in for a model, the stand-in foreman talks to a fake one, and no Claude Code process is started.
 import {
-  CHURN_STATE_DIR, churn, finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, started, TEST_LIMIT_MS, until,
-  worker,
+  agentRunning, CHURN_STATE_DIR, churn, finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, started,
+  TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver, HcRunRequest, LateSessionAdapter } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { claimAttempt, migrations, openDb } from "../../src/db.ts";
+import { claimAttempt, markStopped, migrations, openDb } from "../../src/db.ts";
+import { chooseSession } from "../../src/session.ts";
 import { launchAttempt, loadFactory } from "../../src/start.ts";
 import { fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
@@ -197,4 +201,252 @@ test("a late-bound start hands off with no session", async () => {
   const record = json(runDir, "attempt.json");
   assert.equal(record.lateSession, true);
   for (const key of ["sessionId", "transcriptPath", "transcriptOffset"]) assert.equal(key in record, false, key);
+});
+
+// The wrapper and a stand-in for a late-bound agent, which does the steps of its plan file.
+function announcedSession(line: string) {
+  try {
+    return JSON.parse(line).announce;
+  } catch {
+    return undefined;
+  }
+}
+
+const wrapperScript = join(root, "late-wrapper.mjs");
+writeFileSync(
+  wrapperScript,
+  `import { attempt } from ${JSON.stringify(new URL("../../src/attempt.ts", import.meta.url).href)};
+${announcedSession}
+await attempt(process.argv[2], {
+  adapterOf: () => ({ harness: "stub", announcedSession, direction: async () => undefined, isTrusted: async () => undefined }),
+});
+`,
+);
+
+const agentScript = `
+const fs = require("fs"), path = require("path");
+for (const { out, gate, write } of JSON.parse(fs.readFileSync(process.argv[1], "utf8"))) {
+  if (out) fs.writeSync(1, Buffer.from(out, "base64"));
+  if (write) {
+    fs.mkdirSync(path.dirname(write[0]), { recursive: true });
+    fs.writeFileSync(write[0], write[1]);
+  }
+  while (gate && !fs.existsSync(gate)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
+`;
+
+type Step = { out?: string; gate?: string; write?: [string, string] };
+const out = (bytes: string | Buffer): Step => ({ out: Buffer.from(bytes).toString("base64") });
+const announced = (sessionId: string, transcriptPath: string) =>
+  Buffer.from(`${JSON.stringify({ announce: { sessionId, transcriptPath }, note: "é" })}\n`);
+
+const own = { input_tokens: 170_001, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 7 };
+const decoy = { input_tokens: 5, cache_read_input_tokens: 6, cache_creation_input_tokens: 7, output_tokens: 8 };
+const transcriptOf = (usage: typeof own) =>
+  `${JSON.stringify({
+    type: "assistant",
+    timestamp: new Date().toISOString(),
+    message: { id: "m", model: "claude-haiku-stub", content: [{ type: "text", text: "Done.\nOUTCOME: done" }], usage },
+  })}\n`;
+const tokensOf = (row: any) => [row.input_tokens, row.cache_read_tokens, row.cache_creation_tokens, row.output_tokens];
+const ownTokens = [170_001, 0, 0, 7];
+const pairOf = (row: any) => [row.session_id, row.transcript_path];
+
+/** A late-bound attempt with its plan file still to be written, and decoys where a guess would look. */
+async function lateAttempt(t: TestContext, slug: string, argv?: string[]) {
+  const plan = join(root, `${slug}.plan`);
+  const { id, runDir } = await lateLaunch(slug, argv ?? [process.execPath, "-e", agentScript, plan]);
+  const { worktree } = json(runDir, "attempt.json");
+  const decoyPath = join(runDir, "transcript.jsonl");
+  const projects = join(HOME!, ".claude/projects", worktree.replace(/[^a-zA-Z0-9]/g, "-"));
+  mkdirSync(projects, { recursive: true });
+  for (const path of [decoyPath, join(projects, `${slug}.jsonl`)]) writeFileSync(path, transcriptOf(decoy));
+  const row = () => attemptsOf(slug)[0];
+
+  /** Runs the wrapper as the terminal would, without an hc status. */
+  const wrap = (steps: Step[] = []) => {
+    writeFileSync(plan, JSON.stringify(steps));
+    const env = { ...process.env };
+    delete env.HC_TERMINAL_ID;
+    const child = spawn(process.execPath, [wrapperScript, runDir], { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = Buffer.alloc(0);
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout = Buffer.concat([stdout, chunk])));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    // A killed wrapper leaves its pipes to the agent, so only "exit" comes then.
+    const exited = once(child, "exit");
+    const closed = once(child, "close");
+    t.after(() => {
+      child.kill("SIGKILL");
+      const group = row().group_pid;
+      try {
+        if (group) process.kill(-group, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    });
+    return { child, exited, closed, stdout: () => stdout, stderr: () => stderr };
+  };
+  return { id, runDir, worktree, decoyPath, row, record: () => json(runDir, "attempt.json"), wrap };
+}
+
+test("the wrapper binds a delayed, split announcement", options, async (t) => {
+  const run = await lateAttempt(t, "delayed");
+  const transcript = join(root, "sessions", "delayed.jsonl");
+  const line = announced("own-session", transcript);
+  // Between the two bytes of the "é".
+  const cut = line.indexOf("é") + 1;
+  const halfWritten = join(root, "delayed.half");
+  const first = join(root, "delayed.first");
+  const second = join(root, "delayed.second");
+  const later = announced("other-session", run.decoyPath);
+  const wrapper = run.wrap([
+    { write: [transcript, transcriptOf(own)] },
+    out("first line\n"),
+    out(line.subarray(0, cut)),
+    { write: [halfWritten, ""], gate: first },
+    out(line.subarray(cut)),
+    { gate: second },
+    out(later),
+    out("tail"),
+  ]);
+
+  await until(() => existsSync(halfWritten) && wrapper.stdout().length > 0, "the first line and half the announcement");
+  // For an echo of the half to arrive, if there were one.
+  await sleep(200);
+  assert.equal(wrapper.stdout().toString(), "first line\n");
+  assert.deepEqual(pairOf(run.row()), [null, null]);
+  assert.equal("sessionId" in run.record(), false);
+
+  writeFileSync(first, "");
+  const echoed = Buffer.concat([Buffer.from("first line\n"), line]);
+  await until(() => wrapper.stdout().length >= echoed.length, "the announcement to be echoed");
+  assert.deepEqual(wrapper.stdout(), echoed);
+  assert.deepEqual([run.record().sessionId, run.record().transcriptPath], ["own-session", transcript]);
+  assert.deepEqual(pairOf(run.row()), ["own-session", transcript]);
+  assert.equal(agentRunning(run.runDir)(), true);
+  assert.equal(run.row().result, "running");
+  assert.deepEqual(launched(run.row()), stubbed);
+
+  writeFileSync(second, "");
+  const [code] = await wrapper.closed;
+  assert.equal(code, 0, wrapper.stderr());
+  assert.deepEqual(wrapper.stdout(), Buffer.concat([echoed, later, Buffer.from("tail")]));
+  assert.deepEqual(pairOf(run.row()), ["own-session", transcript]);
+  assert.deepEqual([run.record().sessionId, run.record().transcriptPath], ["own-session", transcript]);
+  assert.equal(run.row().result, "reported");
+  assert.deepEqual(tokensOf(run.row()), ownTokens);
+
+  // The next step judges the session by the announced transcript.
+  const paths = statePaths(process.env, "t");
+  const db = openDb(paths.db);
+  try {
+    const factory = await loadFactory(repo);
+    const claim = claimAttempt(db, {
+      factory: "t", repo, slug: "delayed", title: "delayed", goal: "g", definitionHash: factory.hash, role: "implementer",
+      checks: [], minutes: 60, lastRunDir: 0, runDir: paths.attempt,
+    });
+    assert.ok("attemptId" in claim);
+    const session = await chooseSession(db, {
+      id: claim.attemptId, orderId: "t/delayed", definition: factory.definition, hash: factory.hash, worktree: run.worktree,
+      role: { ...factory.definition.roles.implementer!, kind: "implement" },
+    });
+    assert.match(session.why!, /holds 170001 of 200000 tokens/);
+  } finally {
+    db.close();
+  }
+});
+
+for (const between of [false, true]) {
+  const when = between ? "between its two writes" : "after both writes";
+  test(`reconcile keeps the session of a wrapper killed ${when}`, options, async (t) => {
+    const slug = between ? "torn" : "killed";
+    const run = await lateAttempt(t, slug);
+    const transcript = join(root, "sessions", `${slug}.jsonl`);
+    const go = join(root, `${slug}.go`);
+    const wrapper = run.wrap([
+      { write: [transcript, transcriptOf(own)], gate: go },
+      out(announced("own-session", transcript)),
+      { gate: join(root, "never") },
+    ]);
+    await until(agentRunning(run.runDir), "the agent");
+
+    if (between) {
+      // Holds back the write of the row. `openDb` gives up after 5 seconds, so the wrapper is killed at once.
+      const lock = new DatabaseSync(statePaths(process.env, "t").db, { timeout: 5_000 });
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        writeFileSync(go, "");
+        await until(() => run.record().sessionId, "the record to hold the session");
+        assert.equal(wrapper.stdout().length, 0);
+        wrapper.child.kill("SIGKILL");
+        await wrapper.exited;
+        lock.exec("ROLLBACK");
+      } finally {
+        lock.close();
+      }
+      assert.deepEqual(pairOf(run.row()), [null, null]);
+    } else {
+      writeFileSync(go, "");
+      await until(() => wrapper.stdout().length > 0, "the announcement to be echoed");
+      wrapper.child.kill("SIGKILL");
+      await wrapper.exited;
+      assert.deepEqual(pairOf(run.row()), ["own-session", transcript]);
+    }
+
+    const reconciled = churn(["reconcile"]);
+    assert.equal(reconciled.status, 0, reconciled.stderr);
+    assert.deepEqual(pairOf(run.row()), ["own-session", transcript]);
+    assert.equal(run.row().result, "lost");
+    assert.deepEqual(tokensOf(run.row()), ownTokens);
+  });
+}
+
+for (const [name, announcement] of [
+  ["relative", announced("own-session", "sessions/relative.jsonl")],
+  ["unterminated", announced("own-session", join(root, "sessions", "unterminated.jsonl")).subarray(0, -1)],
+] as const) {
+  test(`a ${name} announcement leaves the attempt not started`, options, async (t) => {
+    const run = await lateAttempt(t, name);
+    const wrapper = run.wrap([out(announcement)]);
+    await wrapper.closed;
+
+    assert.deepEqual(wrapper.stdout(), announcement, wrapper.stderr());
+    const row = run.row();
+    assert.equal(row.result, "not_started");
+    assert.match(row.summary, /exited before it announced its session \(exit code 0\)/);
+    assert.deepEqual(pairOf(row), [null, null]);
+    assert.equal("sessionId" in run.record(), false);
+    assert.equal("transcriptPath" in run.record(), false);
+    assert.deepEqual([...tokensOf(row), row.outcome], [null, null, null, null, null]);
+    const result = json(run.runDir, "attempt-result.json");
+    assert.equal("outcome" in result, false);
+    assert.equal("summary" in result, false);
+  });
+}
+
+test("an owner's stop wins over a missing announcement", options, async (t) => {
+  const run = await lateAttempt(t, "halted");
+  const go = join(root, "halted.go");
+  const wrapper = run.wrap([{ gate: go }]);
+  await until(agentRunning(run.runDir), "the agent");
+  const db = openDb(statePaths(process.env, "t").db);
+  try {
+    assert.equal(markStopped(db, run.id, "hold"), true);
+  } finally {
+    db.close();
+  }
+  writeFileSync(go, "");
+  await wrapper.closed;
+
+  assert.equal(run.row().result, "stopped", wrapper.stderr());
+});
+
+test("a late-bound agent that cannot be started says so", options, async (t) => {
+  const run = await lateAttempt(t, "absent", ["no-such-program"]);
+  const wrapper = run.wrap();
+  await wrapper.closed;
+
+  assert.equal(run.row().result, "not_started", wrapper.stderr());
+  assert.equal(run.row().summary, "the agent could not be started: ENOENT");
 });

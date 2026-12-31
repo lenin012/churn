@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstatSync, readFileSync, statSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { checkEnvironment, launchEnvironment } from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
-import type { HcDriver, HcTerminal } from "@churn/contracts";
+import type { AnnouncedSession, HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
 import { readReport, statePaths, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
@@ -15,7 +15,7 @@ import {
   approveHomePatch, attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder,
   isLastTask, isStopped, laneDefinitionOf, lock,
   openDb, orderOfAttempt, orderTitle, proposeHomePatch, recordProof, recordResult, setAttemptGroup, setHeadCommit,
-  setPreTurn, settleNotStarted, workOf,
+  setLateSession, setPreTurn, settleNotStarted, workOf,
 } from "./db.ts";
 import { boundOf, claimLaunch, currentAuthority, settleLaunch } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
@@ -26,10 +26,10 @@ import { orderGit } from "./order-git.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
 import { type Finding, readFindings } from "./review-findings.ts";
 import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
-import type { AttemptRecord } from "./start.ts";
+import type { AdapterOf, AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
 import { takeTurn } from "./test-line.ts";
-import { transcriptReader } from "./worker-adapter.ts";
+import { transcriptReader, workerAdapter } from "./worker-adapter.ts";
 
 // For the agent to finish writing its transcript, or to show that it is not done after all.
 // Only tests set the override.
@@ -61,19 +61,64 @@ type AgentEnd = {
   duplicate?: true;
   /** Set if the agent was ended because it had reported, then stayed quiet while hc showed no status. */
   endReason?: "transcript_quiet";
+  /** Set if a late-bound agent ran and no session of it is recorded. */
+  unannounced?: true;
+};
+
+/** What the wrapper of a late-bound start does with the agent's stdout. */
+type LateBinding = {
+  announced: (line: string) => AnnouncedSession | undefined;
+  keepSession: (session: AnnouncedSession) => Promise<void>;
 };
 
 const atPrompt = (prompt: string | undefined) => (prompt ? `, while it waited at a startup prompt (${prompt})` : "");
-const closedEarly = (prompt: string | undefined) => `the terminal was closed before the agent began a turn${atPrompt(prompt)}`;
+const closedEarly = (prompt: string | undefined, did = "began a turn") =>
+  `the terminal was closed before the agent ${did}${atPrompt(prompt)}`;
 
-/** Why an agent that never began a turn ended. */
-function unbegun({ failure, closed, timedOut, prompt, exitCode, signal }: AgentEnd, minutes: number): string {
+/** Why an agent that never began a turn, or never announced its session, ended. */
+function unbegun({ failure, closed, timedOut, prompt, exitCode, signal, unannounced }: AgentEnd, minutes: number): string {
   if (failure) return failure;
-  if (closed) return closedEarly(prompt);
+  const [did, do_] = unannounced ? ["announced its session", "announce its session"] : ["began a turn", "begin a turn"];
+  if (closed) return closedEarly(prompt, did);
   const how = timedOut
-    ? `the agent did not begin a turn within ${minutes} minutes`
-    : `the agent exited before it began a turn (${signal ? `signal ${signal}` : `exit code ${exitCode}`})`;
+    ? `the agent did not ${do_} within ${minutes} minutes`
+    : `the agent exited before it ${did} (${signal ? `signal ${signal}` : `exit code ${exitCode}`})`;
   return `${how}${atPrompt(prompt)}`;
+}
+
+/**
+ * Echoes the agent's stdout, and offers each whole line to `bind` until one binds. A line is echoed only once `bind` has
+ * settled. After a failed write the output is still read, so that the agent is not held up.
+ */
+async function relay(output: NodeJS.ReadableStream, bind: (line: string) => Promise<boolean>) {
+  let broken = false;
+  process.stdout.on("error", () => (broken = true));
+  // No wait for "drain", which a closed terminal never sends.
+  const echo = (bytes: Buffer) =>
+    new Promise<void>((resolve) => {
+      if (broken || bytes.length === 0) return resolve();
+      process.stdout.write(bytes, (error) => {
+        if (error) broken = true;
+        resolve();
+      });
+    });
+  let bound = false;
+  // Split as bytes, so that a character that is cut across two writes stays whole.
+  let held = Buffer.alloc(0);
+  try {
+    for await (const chunk of output) {
+      held = Buffer.concat([held, chunk as Buffer]);
+      for (let end; !bound && (end = held.indexOf(10)) >= 0; held = held.subarray(end + 1)) {
+        bound = await bind(held.toString("utf8", 0, end));
+        await echo(held.subarray(0, end + 1));
+      }
+      if (!bound) continue;
+      await echo(held);
+      held = Buffer.alloc(0);
+    }
+  } finally {
+    await echo(held);
+  }
 }
 
 /** The error of a command or a system call quotes it, so only its code is passed on. */
@@ -110,6 +155,7 @@ async function runAgent(
   note: (reason: string | null) => void,
   grouped: (group: number) => void,
   claim: () => Promise<boolean>,
+  late?: LateBinding,
 ): Promise<AgentEnd> {
   // Before any secret is read.
   await assertAttemptAdmitted(record);
@@ -157,8 +203,9 @@ async function runAgent(
   const began = new Promise<void>((resolve) => (begin = resolve));
   const close = () => {
     closed = true;
-    // Kept now, because the wrapper may not outlive the agent.
-    if (!worked && (shown || !spawned)) keep(closedEarly(prompt));
+    // Kept now, because the wrapper may not outlive the agent. Once a session is known, its transcript says whether a
+    // turn began.
+    if (!worked && (shown || !spawned) && record.sessionId === undefined) keep(closedEarly(prompt));
     end();
   };
   // hc's turn counter goes up when a turn is done, and also at each prompt. A count above what the prompts explain
@@ -241,6 +288,23 @@ async function runAgent(
       quietFrom = performance.now();
     }
   };
+  let failure: string | undefined;
+  /** Says whether this line ends the search for the agent's session. */
+  const bind = async (line: string) => {
+    const session = late!.announced(line);
+    if (!session) return false;
+    try {
+      await late!.keepSession(session);
+    } catch (error) {
+      failure = `the announced session could not be recorded: ${(error as NodeJS.ErrnoException).code ?? "unknown error"}`;
+      console.error(failure);
+      end();
+      return true;
+    }
+    if (noted) keep(null);
+    if (alive) watchReport(session.transcriptPath).catch((error: Error) => console.error(error.message));
+    return true;
+  };
   process.on("SIGHUP", close);
   process.on("SIGTERM", close);
 
@@ -261,7 +325,7 @@ async function runAgent(
     // Its own process group, so that the agent and what it starts can be ended together.
     const [program, ...args] = record.argv;
     spawned = true;
-    const agent = spawn(program!, args, { env, stdio: "inherit", detached: true });
+    const agent = spawn(program!, args, { env, stdio: late ? ["inherit", "pipe", "inherit"] : "inherit", detached: true });
     await once(agent, "spawn");
     grouped(agent.pid!);
     signalGroup = (signal) => {
@@ -279,6 +343,7 @@ async function runAgent(
     if (record.transcriptPath) {
       watchReport(record.transcriptPath).catch((error: Error) => console.error(error.message));
     }
+    const relayed = late && relay(agent.stdout!, bind).catch((error: Error) => console.error(error.message));
 
     const [exitCode, signal] = await once(agent, "exit");
     alive = false;
@@ -296,7 +361,13 @@ async function runAgent(
         observe(terminal);
       }
     }
-    return { ...ended, worked, prompt, preTurn: looked || noted };
+    if (relayed) {
+      // For an announcement made just before the exit. A stray process that holds the pipe does not hang the wrapper.
+      await Promise.race([relayed, wait(WATCH_LIMIT_MS)]);
+      agent.stdout!.destroy();
+    }
+    const unannounced = (late && record.sessionId === undefined) || undefined;
+    return { ...ended, worked, prompt, preTurn: looked || noted, failure, unannounced };
   } finally {
     alive = false;
     clearTimeout(deadline);
@@ -421,7 +492,7 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   return passed;
 }
 
-export async function attempt(runDir: string): Promise<void> {
+export async function attempt(runDir: string, { adapterOf = workerAdapter }: { adapterOf?: AdapterOf } = {}): Promise<void> {
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
   const startedAt = new Date().toISOString();
   const paths = pathsOfRun(runDir);
@@ -451,6 +522,8 @@ export async function attempt(runDir: string): Promise<void> {
   const grouped = (group: number) => keep((db) => setAttemptGroup(db, record.id, group));
   // Taken right before the agent is spawned. Work that is not delegated has nothing to take.
   const claim = async () => {
+    // A bound session says that the agent of this launch has run.
+    if (record.sessionId !== undefined) return false;
     const db = openDb(paths.db);
     try {
       const orderId = attemptOrder(db, record.id);
@@ -461,8 +534,25 @@ export async function attempt(runDir: string): Promise<void> {
       db.close();
     }
   };
+  const lateBinding = (): LateBinding => {
+    const adapter = adapterOf(record.harness!);
+    return {
+      announced: (line) => {
+        const session = "announcedSession" in adapter ? adapter.announcedSession(line) : undefined;
+        return session?.sessionId && isAbsolute(session.transcriptPath) ? session : undefined;
+      },
+      // The file first: it is what a reconcile completes the row from.
+      keepSession: async ({ sessionId, transcriptPath }) => {
+        const bound = { ...record, sessionId, transcriptPath };
+        await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(bound, null, 2)}\n`);
+        Object.assign(record, bound);
+        keep((db) => setLateSession(db, record.id, { sessionId, transcriptPath }));
+      },
+    };
+  };
   let ungranted = false;
-  const ended = await runAgent(record, runDir, hc, note, grouped, claim).catch((error: Error): AgentEnd => {
+  const late = record.lateSession ? lateBinding() : undefined;
+  const ended = await runAgent(record, runDir, hc, note, grouped, claim, late).catch((error: Error): AgentEnd => {
     ungranted = error instanceof DelegationError;
     console.error(error.message);
     const failure = startFailure(error);
@@ -496,7 +586,7 @@ export async function attempt(runDir: string): Promise<void> {
   const changed = changedLines(record.worktree, record.base);
   const worked = ended.worked || ended.endReason !== undefined || Boolean(direction?.apiError) ||
     direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
-  const notStarted = !worked && ended.preTurn ? unbegun(ended, record.limits.minutes) : undefined;
+  const notStarted = ended.unannounced || (!worked && ended.preTurn) ? unbegun(ended, record.limits.minutes) : undefined;
   let result = notStarted ? "not_started" : ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
   if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
 
@@ -515,6 +605,9 @@ export async function attempt(runDir: string): Promise<void> {
     endedAt: new Date().toISOString(),
   };
   const db = openDb(paths.db);
+  // In case the write of the row failed while the agent ran.
+  const { sessionId, transcriptPath } = record;
+  if (sessionId !== undefined) setLateSession(db, record.id, { sessionId, transcriptPath: transcriptPath! });
   const rejection = confirmedRejection(record, direction, result);
   let settled: { newlyBlocked?: string } | undefined;
   if (rejection) {

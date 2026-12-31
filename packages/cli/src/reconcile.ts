@@ -5,7 +5,7 @@ import {
   alive, type Db, deadMerges, endLeadRun, foremanOrder, fullCheckRepos, leadRuns, type Merger, mergeUnderWay,
   pendingLandings, pendingRuntimeWaits,
   pendingStops, putBack, recoverRun, releasedOrders, restartMerge, runningFullRun, runtimeWait, settleLost,
-  runtimeWaits, settleStopped, settleUnbegun, unfinishedAttempts, type Usage,
+  runtimeWaits, setLateSession, settleStopped, settleUnbegun, unfinishedAttempts, type Usage,
 } from "./db.ts";
 import {
   admittedOrders, fullCheckDetached, mergeDetached, superviseDelegated, wakeDetached, waking, wakeQueued, wakeUnhandled,
@@ -185,6 +185,10 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
     let usage: Usage | undefined;
     try {
       const first = await lostReading(runDir);
+      // A wrapper that ended between its two writes left the session only here (ADR 0119). The row is completed before
+      // it is settled, which would end the chance.
+      const { sessionId, transcriptPath } = first?.record ?? {};
+      if (sessionId && transcriptPath) setLateSession(db, attemptId, { sessionId, transcriptPath });
       usage = first?.direction;
       if (first?.rejection) {
         // The agent may outlive its wrapper, and is stopped before what it wrote is taken as final.
