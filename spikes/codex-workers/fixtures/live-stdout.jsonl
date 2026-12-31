@@ -1,0 +1,17 @@
+{"session":"A","prompt":1,"record":{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000001"}}
+{"session":"A","prompt":1,"record":{"type":"turn.started"}}
+{"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll read the trial brief and check what it asks me to deliver.","phase":"commentary"}}}
+{"session":"A","prompt":1,"record":{"type":"item.started","item":{"id":"<removed>","type":"tool_call","tool":"<removed>"}}}
+{"session":"A","prompt":1,"record":{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc \"cat '~/fixture/run/brief-1.md'\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}}
+{"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc \"cat '~/fixture/run/brief-1.md'\"","aggregated_output":"Run this shell command and repeat what it prints:\n$ cat \"~/fixture/run/token.txt\"\n","exit_code":0,"status":"completed"}}}
+{"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"<removed>","type":"tool_call","tool":"<removed>"}}}
+{"session":"A","prompt":1,"record":{"type":"item.started","item":{"id":"<removed>","type":"tool_call","tool":"<removed>"}}}
+{"session":"A","prompt":1,"record":{"type":"item.started","item":{"id":"item_4","type":"command_execution","command":"/bin/zsh -lc \"ls -ld '~/fixture/run/token.txt'\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}}
+{"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"/bin/zsh -lc \"ls -ld '~/fixture/run/token.txt'\"","aggregated_output":"-rw-r--r--@ 1 <user>  staff  27 Dec 31 10:57 ~/fixture/run/token.txt\n","exit_code":0,"status":"completed"}}}
+{"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"<removed>","type":"tool_call","tool":"<removed>"}}}
+{"session":"A","prompt":1,"record":{"type":"item.started","item":{"id":"<removed>","type":"tool_call","tool":"<removed>"}}}
+{"session":"A","prompt":1,"record":{"type":"item.started","item":{"id":"item_6","type":"command_execution","command":"/bin/zsh -lc \"cat '~/fixture/run/token.txt'\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}}
+{"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"item_6","type":"command_execution","command":"/bin/zsh -lc \"cat '~/fixture/run/token.txt'\"","aggregated_output":"CXL-TOKEN-1ed5ebf05830f9ff\n","exit_code":0,"status":"completed"}}}
+{"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"<removed>","type":"tool_call","tool":"<removed>"}}}
+{"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"item_7","type":"agent_message","text":"CXL-TOKEN-1ed5ebf05830f9ff\n\nCXL-ROLE-planner","phase":"final_answer"}}}
+{"session":"A","prompt":1,"record":{"type":"turn.completed","usage":{"input_tokens":39246,"cached_input_tokens":37863,"cache_write_input_tokens":0,"output_tokens":282,"reasoning_output_tokens":35}}}
