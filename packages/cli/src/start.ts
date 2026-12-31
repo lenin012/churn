@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync,readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gatewayProblem } from "@churn/agents";
+import { codexProblem, gatewayProblem } from "@churn/agents";
 import {
   type AgentAdapter, type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal,
   type LateSessionAdapter, type LaunchRequest, type Limits, type Unresolved, type UserConfig,
@@ -270,6 +270,10 @@ async function trustedAdapter(
   const work = config.side === "work";
   if (work && role.harness.type === "claude-code") {
     const problem = gatewayProblem(config, definition.account);
+    if (problem) throw new Error(problem);
+  }
+  if (role.harness.type === "codex") {
+    const problem = codexProblem(config.side, { HOME: process.env.HOME, ...account.env });
     if (problem) throw new Error(problem);
   }
   const adapter = adapterOf(role.harness.type);

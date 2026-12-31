@@ -365,7 +365,12 @@ const cases: Case[] = [
   ["another architecture", edit(runner, "arch: aarch64", `arch: ${process.arch === "arm64" ? "x86_64" : "aarch64"}`), "runners/mac.yaml", "/platform/arch"],
   ["computerUse", edit(runner, "description:", "capabilities: { computerUse: true }\ndescription:"), "runners/mac.yaml", "/capabilities/computerUse"],
   ["pi on a role that is not the foreman", edit(planner, "  model: opus\n", "  type: pi\n  model: a/b\n"), "workers/planner/worker.md", "/harness/type"],
-  ["another harness", edit(planner, "  model: opus\n", "  type: codex\n  model: gpt\n"), "workers/planner/worker.md", "/harness/type"],
+  ["another harness", edit(planner, "  model: opus\n", "  type: other\n  model: gpt\n"), "workers/planner/worker.md", "/harness/type"],
+  ["another model on a Codex role", edit(planner, "  model: opus\n", "  type: codex\n  model: gpt-6.1-terra\n"), "workers/planner/worker.md", "/harness/model"],
+  ["Codex on the foreman", edit(".factory/workers/foreman/worker.md", "workerRole: foreman\n", "workerRole: foreman\nharness:\n  type: codex\n  model: gpt-6.2-sol\n"), "workers/foreman/worker.md", "/harness/type"],
+  ["Codex on a custom role", add(".factory/workers/other/worker.md", "---\ndescription: Other.\nharness:\n  type: codex\n  model: gpt-6.2-sol\n---\nDo it.\n"), "workers/other/worker.md", "/harness/type"],
+  ["unlisted auto on a Codex role", (files) => replace(edit(planner, "  model: opus\n", "  type: codex\n  model: gpt-6.2-sol\n")(files), planner, "unlisted: deny", "unlisted: auto"), "workers/planner/worker.md", "/x-churn/permissions/unlisted"],
+  ["an MCP server on a Codex role", (files) => replace(edit(planner, "  model: opus\n", "  type: codex\n  model: gpt-6.2-sol\n")(files), planner, "x-churn:\n", "mcpServers: { docs: { command: docs } }\nx-churn:\n"), "workers/planner/worker.md", "/mcpServers"],
   ["a model router", edit(planner, "  model: opus\n", "  model: router:a/b\n"), "workers/planner/worker.md", "/harness/model"],
   ["harness auth from a secret", edit(planner, "  model: opus\n", "  model: opus\n  auth: { source: secret, secretName: k }\n"), "workers/planner/worker.md", "/harness/auth"],
   ...["2h", "5", "null", "5M"].map((value): Case => [
@@ -387,6 +392,19 @@ for (const [name, change, file, path] of cases) {
     );
   });
 }
+
+test("spec, implement, review and verify roles load on Codex with the model of their kind", async () => {
+  const codex = (model: string) => `  type: codex\n  model: ${model}\n`;
+  let files = replace(example, planner, "  model: opus\n", codex("gpt-6.2-sol"));
+  files = replace(files, ".factory/workers/reviewer/worker.md", "  model: opus\n", codex("gpt-6.2-sol"));
+  files = replace(files, ".factory/workers/implementer/worker.md", "workerRole: implement\n", `workerRole: implement\nharness:\n${codex("gpt-6.1-terra")}`);
+  files[".factory/workers/verifier/worker.md"] = `---\ndescription: Verifies.\nworkerRole: verify\nharness:\n${codex("gpt-6.1-terra")}---\nVerify.\n`;
+  const { roles } = await definitionOf(files);
+  assert.deepEqual(
+    ["planner", "reviewer", "implementer", "verifier"].map((name) => [roles[name]!.harness.type, roles[name]!.harness.model]),
+    [["codex", "gpt-6.2-sol"], ["codex", "gpt-6.2-sol"], ["codex", "gpt-6.1-terra"], ["codex", "gpt-6.1-terra"]],
+  );
+});
 
 test("a worker's hooks replace workerDefaults.hooks, and the factory's are added after", async () => {
   const at = (name: string) => `[{ format: claude-code, path: h/${name}, strict: false, onAsk: deny }]`;

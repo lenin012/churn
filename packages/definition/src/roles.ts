@@ -8,6 +8,13 @@ export type Report = (file: string, path: string, message: string) => void;
 const adapters = ["claude-code", "stub"];
 // `pi --thinking`.
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+// ADR 0118: the one model that a Codex role of each kind runs; no other kind runs on Codex.
+const codexModels: Partial<Record<Role["kind"], string>> = {
+  spec: "gpt-6.2-sol",
+  review: "gpt-6.2-sol",
+  implement: "gpt-6.1-terra",
+  verify: "gpt-6.1-terra",
+};
 
 /** Applies one level's `model` or `harness` over the inherited harness. */
 function inherit(base: any, layer: any): any {
@@ -23,6 +30,7 @@ export function toHarness(
   raw: any,
   report: (key: string, message: string) => void,
   piRole?: "foreman" | "curator" | "lead" | "driver",
+  codexModel?: string,
 ): Role["harness"] {
   if (!raw?.model) {
     report("model", piRole === "driver" ? "the driver's own worker.md must name the model" : "no model is named, here or in workerDefaults");
@@ -32,7 +40,9 @@ export function toHarness(
     else if (raw.reasoningLevel && !thinkingLevels.includes(raw.reasoningLevel))
       report("reasoningLevel", `pi's thinking levels are: ${thinkingLevels.join(", ")}`);
   } else if (piRole && piRole !== "foreman") report("type", `the ${piRole}'s harness type must be "pi"`);
-  else if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
+  else if (raw?.type === "codex" && codexModel) {
+    if (raw.model && raw.model !== codexModel) report("model", `a Codex role of this kind runs ${codexModel}`);
+  } else if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
   if (raw?.auth?.source === "secret") report("auth", "harness.auth with a secret is not supported; use x-churn.account");
   return {
     type: raw?.type ?? "claude-code",
@@ -101,6 +111,7 @@ export function buildRoles(
         inherit(inherited, data),
         (key, message) => report(file, data.model != null ? "/model" : pointer("harness", key), message),
         kind === "foreman" || kind === "curator" || kind === "lead" || kind === "driver" ? kind : undefined,
+        codexModels[kind],
       );
       const xchurn = { ...defaults["x-churn"], ...data["x-churn"] };
       const permissions: Permissions = {
@@ -130,6 +141,14 @@ export function buildRoles(
       // Another harness does not inherit the default (ADR 0102).
       const promptCacheTtl = harness.type === "claude-code" ? xchurn.promptCacheTtl : ownCacheTtl;
 
+      const mcpServers = toMcpServers({ ...factory.mcpServers, ...(data.mcpServers ?? defaults.mcpServers) });
+      // What the Codex adapter cannot hold a worker to.
+      if (harness.type === "codex" && codexModels[kind]) {
+        if (permissions.unlisted !== "deny")
+          report(file, "/x-churn/permissions/unlisted", 'harness type "codex" can only deny unlisted actions');
+        if (Object.keys(mcpServers).length) report(file, "/mcpServers", 'harness type "codex" takes no MCP servers');
+      }
+
       const own = skillsUnder(files, `workers/${name}/skills/`, report);
       const role: Role = {
         name,
@@ -143,7 +162,7 @@ export function buildRoles(
         secrets: data.secrets ?? defaults.secrets ?? [],
         permissions,
         limits: { minutes: 60, ...defaults["x-churn"]?.limits, ...data["x-churn"]?.limits },
-        mcpServers: toMcpServers({ ...factory.mcpServers, ...(data.mcpServers ?? defaults.mcpServers) }),
+        mcpServers,
         skills: [...own, ...sharedSkills.filter((s) => !own.some((o) => o.name === s.name))],
         // A source that could not be read has already been reported.
         hooks: hookSources.flatMap((h) => hooks.get(h.path) ?? []),

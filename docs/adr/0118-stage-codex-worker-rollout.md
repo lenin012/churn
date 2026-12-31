@@ -20,26 +20,40 @@ The groundwork therefore ships before any Codex turn. This ADR keeps apart what 
 
 **Unchanged.** The owner's driver and work installations keep their environments.
 
+**Codex adapter.** A role of kind `spec` or `review` can declare `type: codex` with `gpt-6.2-sol`, and one of kind `implement` or `verify` with `gpt-6.1-terra`. It must deny unlisted actions and have no MCP servers or Claude Code hooks. It runs as `codex exec --json` and is late-bound ([ADR 0119](0119-record-late-worker-sessions.md)). No role is switched.
+
+**Boundary.** Each launch has a sandbox profile that denies the factory's state and configuration files and the `.env` files, and our `PreToolUse` hook with the hook's trusted hash and `onFailure="block"`. The hook judges shell commands and patches, and refuses every other tool.
+
+**Two refusals.** Codex does not start on a work installation, which has no gateway route for it. Nor does it start if `AGENTS.md` or `.env` in its Codex home is a link that leads outside that home or cannot be followed. The wrapper checks both again before it starts the agent.
+
+**Closed stdin.** A late-bound agent gets no stdin. This replaces the inherited stdin of ADR 0119.
+
+**Session path.** The transcript is `sessions/YYYY/MM/DD/rollout-<local time>-<id>.jsonl` under the Codex home, where the time is that of the announced version 7 ID, cut to the second, or one second either side. Exactly one such file must exist, at that real path, and its `session_meta` must name the ID. Nothing lists a folder.
+
+**No resume.** Every Codex attempt starts a new session.
+
 **Launch records.** Each attempt records its configured launch settings. The column `attempts.harness` is reused. The new nullable columns are `launch_model`, `launch_effort` and `launch_account`, and `attempt.json` gains `model` and `effort`. They hold configured values, not what a provider resolved. `attempts.model` stays the model that usage reported. NULL means unset or not recorded, and nothing is backfilled. No account ID, credential or token is stored.
 
 ### Confirmed policy, not implemented
 
 - Only the owner switches, for a whole project, and only future starts are affected. Nothing running is interrupted. There is no cross-harness resume, no automatic switch and no per-order choice.
 - A role can switch only if the factory declares its alternate. The planner and the reviewer use `gpt-6.2-sol`; the implementer and the tester-fixer use `gpt-6.1-terra`. No luna or astra model is used. The spiker stays on Claude Code. pi is not a worker harness.
-- Codex is personal only, with the installation account's login. There is no factory-only home and no account for each role. A work installation must refuse Codex until it has a gateway route.
-- Before a Codex launch, the runtime must refuse if `AGENTS.md` or `.env` in the account's Codex home is a link that leads outside that home.
+- Codex is personal only, with the installation account's login. There is no factory-only home and no account for each role.
 - New Codex workers are held at 95 % used. The meter is treated as shared, so the rest is left to pi's foreman, curator and lead.
 
 ### Permitted later trial, not run here
 
 A live trial is allowed only after the `AGENTS.md` and `.env` links in the personal Codex home are replaced by files inside that home. It uses the personal subscription only, with US$0 of API credit, no API key or per-use route, and no work installation. It may refresh the stored login.
 
-### Future boundary, not implemented
+### Deferred, not implemented
 
-- A Codex worker runs as `codex exec --json`, with stdin closed and with `--cd` on every resume. Its session ID and transcript path are known only after the start.
-- The boundary is a sandbox profile plus our `PreToolUse` hook, with the hook's exact trusted hash and `onFailure="block"`.
-- Checks, deletion and setup need a route outside the sandbox.
-- The evidence is offline, with `gpt-5.5`. No `gpt-6.2-sol` command has run.
+- Switching a role, and declaring alternates.
+- Codex allowance, its rejection and its meters.
+- A gateway route for work installations.
+- Project memory through hooks.
+- Checks, deletion and setup, which need a route outside the sandbox. Until then a Codex implementer or tester-fixer cannot run `churn check`.
+
+The adapter rests on offline evidence and on the live trial, which ran `gpt-6.2-sol` and `gpt-6.1-terra` ([spike report](../../spikes/codex-workers/REPORT.md)).
 
 ### Partial replacements
 
@@ -48,10 +62,10 @@ Each takes effect only at the time in this table. Until then the earlier decisio
 | ADR | What is replaced | When |
 |---|---|---|
 | [0022](0022-launch-sets-the-login-and-marks-the-worker.md) | the variables that a launch removes from what it inherited | now |
-| [0019](0019-roles-render-to-isolated-launches.md) | the list of adapters, the session and the permissions | with the Codex adapter |
-| [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | the harness and the session | with the Codex adapter |
+| [0019](0019-roles-render-to-isolated-launches.md) | the list of adapters, the session and the permissions | now |
+| [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | the harness and the session | now |
 | [0059](0059-admit-workers-by-subscription-allowance.md), [0060](0060-allowance-ended-attempts-are-not-charged.md) | allowance and rejection | with Codex allowance |
-| [0071](0071-work-installations-use-the-model-gateway.md) | "other harnesses are unchanged" | with the work-side refusal |
+| [0071](0071-work-installations-use-the-model-gateway.md) | "other harnesses are unchanged" | now |
 
 Related additions: the launch columns add to [ADR 0064](0064-record-attempt-usage-for-timing.md) now, and the check scrub adds to [ADR 0095](0095-limit-check-environments-and-order-worktree-hooks.md) now. A Codex hook format will add to [ADR 0029](0029-workers-get-project-memory-through-hooks.md) later. ADR 0022's one account for all roles stays.
 
@@ -60,6 +74,7 @@ Related additions: the launch columns add to [ADR 0064](0064-record-attempt-usag
 - An inherited OpenAI or Codex variable no longer reaches a worker or its checks outside a work installation.
 - A check on the worker's side that needs `OPENAI_API_KEY` fails at the station.
 - The scrub does not stop Codex from loading the `.env` of its home. A file inside the home is still loaded, and its `AGENTS.md` still reaches the model.
+- The hook's trust hash is derived from Codex's source, not observed. A wrong hash makes Codex skip the hook, which leaves only the sandbox. Before the first switch, and after each Codex upgrade, one `hooks/list` must show the hook as trusted.
 - The schema version rises, so a rollback needs its backup ([ADR 0082](0082-installations-run-owner-selected-releases.md)).
 
 ## Alternatives considered

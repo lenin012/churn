@@ -1,14 +1,14 @@
 // Each attempt keeps the model, effort and account that were configured at its launch (ADR 0118). The stub agent stands
 // in for a model, the stand-in foreman talks to a fake one, and no Claude Code process is started.
 import {
-  agentRunning, CHURN_STATE_DIR, churn, finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, started,
-  TEST_LIMIT_MS, until, worker,
+  agentRunning, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo,
+  root, started, TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -16,7 +16,7 @@ import type { HcDriver, HcRunRequest, LateSessionAdapter } from "@churn/contract
 import { statePaths } from "@churn/journal";
 import { claimAttempt, markStopped, migrations, openDb } from "../../src/db.ts";
 import { chooseSession } from "../../src/session.ts";
-import { launchAttempt, loadFactory } from "../../src/start.ts";
+import { type Factory, launchAttempt, loadFactory } from "../../src/start.ts";
 import { fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { waking } from "../wait-state.ts";
@@ -27,6 +27,11 @@ files[".factory/workers/implementer/worker.md"] =
   worker("custom", "harness:\n  type: stub\n  model: configured\n  reasoningLevel: high\n");
 files[".factory/workers/effortful/worker.md"] = worker("custom", `${claude}  reasoningLevel: high\n`);
 files[".factory/workers/plain/worker.md"] = worker("custom", claude);
+files[".factory/workers/sol/worker.md"] = worker("spec", "harness:\n  type: codex\n  model: gpt-6.2-sol\n");
+files[".factory/workers/terra/worker.md"] = worker(
+  "implement",
+  "harness:\n  type: codex\n  model: gpt-6.1-terra\nx-churn:\n  permissions:\n    access: write\n",
+);
 makeRepo(files);
 writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
@@ -525,4 +530,176 @@ test("a late-bound agent that cannot be started says so", options, async (t) => 
 
   assert.equal(run.row().result, "not_started", wrapper.stderr());
   assert.equal(run.row().summary, "the agent could not be started: ENOENT");
+});
+
+// The Codex adapter and reader, run by the real wrapper with a fake `codex` for a model.
+const codexHome = join(root, "codex-home");
+const fakeBin = join(root, "fake-codex");
+const fake = (name: string) => join(fakeBin, name);
+mkdirSync(codexHome);
+mkdirSync(fakeBin);
+writeFileSync(
+  fake("codex"),
+  `#!${process.execPath}
+const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+const at = (name) => path.join(${JSON.stringify(fakeBin)}, name);
+const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+fs.writeFileSync(at("argv.json"), JSON.stringify(["codex", ...process.argv.slice(2)]));
+let input = "";
+process.stdin.on("data", (chunk) => (input += chunk));
+process.stdin.on("end", () => {
+  fs.writeFileSync(at("stdin"), input);
+  const two = (n) => String(n).padStart(2, "0");
+  const session = (ms, tokens, cwd) => {
+    const hex = ms.toString(16).padStart(12, "0");
+    const id = hex.slice(0, 8) + "-" + hex.slice(8) + "-7000-8000-" + crypto.randomBytes(6).toString("hex");
+    const time = new Date(Math.floor(ms / 1000) * 1000);
+    const day = [String(time.getFullYear()), two(time.getMonth() + 1), two(time.getDate())];
+    const clock = [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join("-");
+    const file = path.join(process.env.CODEX_HOME, "sessions", ...day, "rollout-" + day.join("-") + "T" + clock + "-" + id + ".jsonl");
+    const total = { input_tokens: tokens, cached_input_tokens: 40, cache_write_input_tokens: 0, output_tokens: 7 };
+    const records = [
+      { type: "session_meta", payload: { id, cwd } },
+      { type: "token_usage_record", payload: { response_id: "r", model: "gpt-stub" } },
+      { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: total } } },
+      { type: "event_msg", payload: { type: "task_complete", last_agent_message: "Done.\\nOUTCOME: done" } },
+    ];
+    const write = () => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, records.map((record) => JSON.stringify(record) + "\\n").join(""));
+    };
+    return { id, file, write };
+  };
+  const now = Date.now();
+  const own = session(now, 100, process.cwd());
+  session(now + 5000, 900, "/elsewhere").write();
+  session(now - 5000, 800, process.cwd()).write();
+  fs.writeFileSync(at("session.json"), JSON.stringify({ id: own.id, file: own.file }));
+  console.log(JSON.stringify({ type: "thread.started", thread_id: own.id }));
+  while (!fs.existsSync(at("go"))) wait();
+  own.write();
+  console.log(JSON.stringify({ type: "turn.started" }));
+});
+`,
+  { mode: 0o755 },
+);
+writeFileSync(
+  join(CHURN_CONFIG_DIR!, "config.yaml"),
+  `accounts:\n  personal: { env: { CODEX_HOME: ${codexHome} } }\n  work: {}\n`,
+);
+
+/** Launches a Codex role with the real adapter, and hands its terminal to nothing. */
+async function codexLaunch(role: string, slug: string, change?: (factory: Factory) => void) {
+  const paths = statePaths(process.env, "t");
+  mkdirSync(dirname(paths.db), { recursive: true });
+  const db = openDb(paths.db);
+  try {
+    const factory = await loadFactory(repo);
+    change?.(factory);
+    const claim = claimAttempt(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", definitionHash: factory.hash, role,
+      checks: [], minutes: 60, lastRunDir: 0, runDir: paths.attempt,
+    });
+    assert.ok("attemptId" in claim);
+    const { attemptId: id, runDir, startedAt } = claim;
+    const hc = { run: async () => ({ address: "t1" }), list: async () => [] } as unknown as HcDriver;
+    await launchAttempt({ db, hc, paths, factory }, {
+      id, order: slug, role, repo, title: slug, brief: "b", checks: [], runDir, startedAt,
+    });
+    return { id, runDir };
+  } finally {
+    db.close();
+  }
+}
+
+/** Runs `churn attempt` with its own stdin held open, and the fake first on its `PATH`. */
+function codexWrapper(t: TestContext, runDir: string) {
+  for (const name of ["argv.json", "stdin", "session.json", "go"]) rmSync(fake(name), { force: true });
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${fakeBin}${delimiter}${process.env.PATH}` };
+  delete env.HC_TERMINAL_ID;
+  const cwd = json(runDir, "attempt.json").worktree;
+  const child = spawn(process.execPath, [cli, "attempt", runDir], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+  t.after(() => void child.kill("SIGKILL"));
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  return { closed: once(child, "close"), stdout: () => stdout, stderr: () => stderr };
+}
+
+const rowOf = (slug: string, id: string) => attemptsOf(slug).find((row) => row.attempt_id === id);
+
+for (const [role, access, profile] of [["sol", "read", ":read-only"], ["terra", "write", ":workspace"]] as const) {
+  test(`a Codex ${access} role runs with stdin closed and binds its own session`, options, async (t) => {
+    const slug = `codex-${access}`;
+    const sessions: string[] = [];
+    for (let n = 0; n < 2; n++) {
+      const { id, runDir } = await codexLaunch(role, slug);
+      const wrapper = codexWrapper(t, runDir);
+      // Echoed, so the wrapper has looked for the file before there is one.
+      await until(() => wrapper.stdout().includes("thread.started"), "the announcement");
+      assert.equal(json(runDir, "attempt.json").sessionId, undefined);
+      writeFileSync(fake("go"), "");
+      const [code] = await wrapper.closed;
+      assert.equal(code, 0, wrapper.stderr());
+
+      const record = json(runDir, "attempt.json");
+      const argv = JSON.parse(readFileSync(fake("argv.json"), "utf8"));
+      assert.deepEqual(argv, record.argv);
+      assert.ok(argv.includes(`permissions.factory.extends="${profile}"`));
+      assert.ok(!argv.includes("resume"));
+      assert.equal(readFileSync(fake("stdin"), "utf8"), "");
+      const own = JSON.parse(readFileSync(fake("session.json"), "utf8"));
+      assert.deepEqual([record.sessionId, record.transcriptPath], [own.id, own.file]);
+      const row = rowOf(slug, id);
+      assert.deepEqual(pairOf(row), [own.id, own.file]);
+      assert.equal(row.result, "reported", wrapper.stderr());
+      assert.deepEqual(tokensOf(row), [60, 40, 0, 7]);
+      assert.equal(json(runDir, "attempt-result.json").outcome, "done");
+      sessions.push(own.id);
+    }
+    assert.notEqual(sessions[0], sessions[1]);
+  });
+}
+
+/** Runs `use` while a file of the Codex home is a link that leads out of it. */
+async function linkedOut(name: string, use: () => Promise<void>) {
+  const link = join(codexHome, name);
+  const outside = join(root, `outside-${name}`);
+  writeFileSync(outside, "kept");
+  symlinkSync(outside, link);
+  try {
+    await use();
+  } finally {
+    rmSync(link);
+  }
+}
+
+test("a Codex start is refused where its agent may not run", options, async () => {
+  const refused = async (slug: string, message: RegExp, change?: (factory: Factory) => void) => {
+    rmSync(fake("argv.json"), { force: true });
+    await assert.rejects(codexLaunch("sol", slug, change), message);
+    assert.equal(attemptsOf(slug)[0].result, "not_started");
+    assert.equal(existsSync(fake("argv.json")), false);
+  };
+  await refused("codex-work", /work installation/, (factory) => (factory.config.side = "work"));
+  await refused("codex-hooked", /takes no hooks/, (factory) => {
+    factory.definition.roles.sol!.hooks = [{ format: "claude-code", events: {} }] as never;
+  });
+  for (const [name, slug] of [["AGENTS.md", "codex-agents"], [".env", "codex-env"]] as const) {
+    await linkedOut(name, () => refused(slug, new RegExp(`${name.replace(".", "\\.")} in the Codex home links outside`)));
+  }
+});
+
+test("the wrapper refuses a Codex home that has changed since the start", options, async (t) => {
+  const { id, runDir } = await codexLaunch("sol", "codex-changed");
+  await linkedOut("AGENTS.md", async () => {
+    const wrapper = codexWrapper(t, runDir);
+    await wrapper.closed;
+
+    const row = rowOf("codex-changed", id);
+    assert.equal(row.result, "not_started", wrapper.stderr());
+    assert.match(row.summary, /AGENTS\.md in the Codex home links outside/);
+    assert.equal(existsSync(fake("argv.json")), false);
+  });
 });

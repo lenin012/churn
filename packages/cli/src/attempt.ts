@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkEnvironment, launchEnvironment } from "@churn/agents";
+import { checkEnvironment, codexProblem, launchEnvironment } from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
 import type { AnnouncedSession, HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
@@ -167,6 +167,11 @@ async function runAgent(
     else inherited.HC_SESSION = process.env.HC_SESSION;
   }
   const env = launchEnvironment(config, record, inherited);
+  if (record.harness === "codex") {
+    // The home may have changed since the start.
+    const problem = codexProblem(config.side, env);
+    if (problem) throw new Error(problem);
+  }
   // For the worker's `churn check`, which gets the wrapper's environment for its checks, not the agent's.
   env.PATH = [dirname(statePaths(process.env).churn), env.PATH].filter(Boolean).join(delimiter);
   env.CHURN_ATTEMPT = runDir;
@@ -325,7 +330,7 @@ async function runAgent(
     // Its own process group, so that the agent and what it starts can be ended together.
     const [program, ...args] = record.argv;
     spawned = true;
-    const agent = spawn(program!, args, { env, stdio: late ? ["inherit", "pipe", "inherit"] : "inherit", detached: true });
+    const agent = spawn(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : "inherit", detached: true });
     await once(agent, "spawn");
     grouped(agent.pid!);
     signalGroup = (signal) => {
