@@ -65,6 +65,9 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
     8. How far the wording change reaches: the prompts under `.factory/`, `AGENTS.md` and `docs/ONBOARDING.md` now; the 96 comments in source files that name an ADR later. The curator's draft field `needs_adr` is the one place where it changes a stored shape.
   - Until it lands, a test order of the lane `rules-testing` puts its map from each entry to its test only in the worker's report.
 
+- **Onboarding that the driver leads.** The owner found onboarding slow and opaque on two repositories (2026-12-31). `churn onboard` prints a summary and one order ID, and nothing more while the order "Adapt the factory to this repository" runs. To find out: what the driver can do faster than that order by reading the repository itself; which clarifying questions it must ask the owner first (the checks, the protected paths, the lanes); and what it shows while the work runs.
+- **A delegation toggle that the floor respects.** The owner hands the driver express delegation as owner in words today, and the floor does not know it: a draft still waits for Hand in, a blocked order for a reply and a protected path for the owner's merge. To find out: where the toggle is set and how it ends; which stops it covers and which stay the owner's alone (`churn home approve`, a push, spending API credit); and how the record shows that the driver acted, not the owner.
+
 ## Not verified yet
 
 These paths have run only in tests, or not at all. They are not a test plan: the owner does not try them one by one. Real work reaches each of them in time, and it is handled then.
