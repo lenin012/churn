@@ -16,6 +16,7 @@ import { clearRuntimeWaits, settleRuntimeWait } from "./pending-runtime-update.t
 import { afterLanding, scheduleDue, settleLandings } from "./periodic-full-checks.ts";
 import { loadFactory } from "./start.ts";
 import { lostReading, settleRejection } from "./rejection.ts";
+import { keepCodexMeter } from "./codex-meter.ts";
 import { endGroup, sweepLines } from "./test-line.ts";
 
 /**
@@ -189,6 +190,7 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
       // it is settled, which would end the chance.
       const { sessionId, transcriptPath } = first?.record ?? {};
       if (sessionId && transcriptPath) setLateSession(db, attemptId, { sessionId, transcriptPath });
+      if (first) await keepCodexMeter(paths.top, first.record);
       usage = first?.direction;
       if (first?.rejection) {
         // The agent may outlive its wrapper, and is stopped before what it wrote is taken as final.

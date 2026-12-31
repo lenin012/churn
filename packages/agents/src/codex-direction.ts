@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { Direction, SettlementReading, TokenCounts } from "@churn/contracts";
+import type { CodexWindow, Direction, SettlementReading, TokenCounts } from "@churn/contracts";
 
 /** What the factory's hook writes before a reason, which is how a denial is told from another failure. */
 export const HOOK_DENIAL = "CHURN-HOOK-DENY";
@@ -130,6 +130,66 @@ function parse(before: string, text: string): Parsed {
     ...(apiError && { apiError }),
   };
   return { direction, endsWithMessage: rested && !unfinished, partial: uncounted || unfinished };
+}
+
+/**
+ * The windows that two sets of readings give together, in either order. Each window's later reading wins, and one that
+ * the newest reading lacks stays until its reset has passed at that reading's time.
+ */
+export function mergeCodexWindows(a: CodexWindow[], b: CodexWindow[]): CodexWindow[] {
+  const all = [...a, ...b];
+  const newest = Math.max(...all.map((row) => Date.parse(row.observedAt)));
+  // Two readings of one instant are told apart by their values, so that the order of the inputs does not.
+  const later = (x: CodexWindow, y: CodexWindow) =>
+    Date.parse(x.observedAt) - Date.parse(y.observedAt) ||
+    x.usedPercent - y.usedPercent ||
+    Date.parse(x.resetsAt) - Date.parse(y.resetsAt) ||
+    x.windowMinutes - y.windowMinutes;
+  return (["primary", "secondary"] as const).flatMap((window) => {
+    const [last] = all.filter((row) => row.window === window).sort((x, y) => later(y, x));
+    const kept = last && (Date.parse(last.observedAt) === newest || Date.parse(last.resetsAt) > newest);
+    return kept ? [last] : [];
+  });
+}
+
+/** The windows of one `token_count` entry, or none if any of them is malformed. */
+function windowsOf(entry: any): CodexWindow[] {
+  if (entry?.type !== "event_msg" || entry.payload?.type !== "token_count") return [];
+  const observed = new Date(typeof entry.timestamp === "string" ? entry.timestamp : NaN);
+  if (!Number.isFinite(observed.getTime())) return [];
+  const windows: CodexWindow[] = [];
+  for (const window of ["primary", "secondary"] as const) {
+    const given = entry.payload.rate_limits?.[window];
+    if (given === null || given === undefined) continue;
+    const { used_percent: usedPercent, window_minutes: windowMinutes, resets_at: seconds } = given;
+    const reset = new Date(typeof seconds === "number" ? seconds * 1000 : NaN);
+    if (!(Number.isFinite(usedPercent) && usedPercent >= 0)) return [];
+    if (!(Number.isFinite(windowMinutes) && windowMinutes > 0) || !Number.isFinite(reset.getTime())) return [];
+    windows.push({ window, usedPercent, windowMinutes, resetsAt: reset.toISOString(), observedAt: observed.toISOString() });
+  }
+  return windows;
+}
+
+/** The allowance that a session file recorded, if any. Nothing else of an entry is kept. */
+export async function readCodexWindows(path: string): Promise<CodexWindow[] | undefined> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch {
+    return undefined;
+  }
+  let windows: CodexWindow[] = [];
+  for (const line of text.split("\n")) {
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue; // a killed session can end in half a line
+    }
+    const read = windowsOf(entry);
+    if (read.length) windows = mergeCodexWindows(windows, read);
+  }
+  return windows.length ? windows : undefined;
 }
 
 async function read(path: string, from: number, to?: number): Promise<Parsed & { size: number } | undefined> {

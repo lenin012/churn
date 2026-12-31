@@ -13,6 +13,7 @@ import { readReport, statePaths, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { definitionAt, passOrRun, pickFiles, readSelections, runCheck, shortEnvironment } from "./checks.ts";
+import { keepCodexMeter } from "./codex-meter.ts";
 import {
   approveHomePatch, attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder,
   isLastTask, isStopped, laneDefinitionOf, lock,
@@ -630,6 +631,8 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
   const direction = record.transcriptPath
     ? await transcriptReader(record.harness)?.settlement(record.transcriptPath, record.transcriptOffset)
     : undefined;
+  // Before the attempt is settled, so that the wake that follows sees the reading.
+  await keepCodexMeter(paths.top, record);
   let report: (ReturnType<typeof readReport> & { findings?: Finding[] }) | undefined =
     direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
   const format = record.review?.findings;

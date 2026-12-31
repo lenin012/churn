@@ -25,6 +25,18 @@ export type AccountAllowance = {
 /** `allowance.json`; `claude` is keyed by the account's name in the user config. */
 export type AllowanceFile = { version: 1; claude: Record<string, AccountAllowance> };
 
+/** One window of a Codex subscription, as a session file recorded it (ADR 0121). The times are ISO 8601. */
+export type CodexWindow = {
+  window: "primary" | "secondary";
+  usedPercent: number;
+  windowMinutes: number;
+  resetsAt: string;
+  observedAt: string;
+};
+
+/** `codex-meter.json`; `codex` is keyed by the account's name in the user config. */
+export type CodexMeterFile = { version: 1; codex: Record<string, CodexWindow[]> };
+
 export type AllowanceVerdict = {
   level: "open" | "slow" | "hold";
   window?: AllowanceWindow["window"];

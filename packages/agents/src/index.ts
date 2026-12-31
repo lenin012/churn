@@ -1,6 +1,8 @@
 export { createClaudeCodeAdapter, fileDiffCommand } from "./claude-code.ts";
 export { readClaudeUsage } from "./claude-usage.ts";
-export { readCodexDirection, readCodexSettlement, readCodexTranscript } from "./codex-direction.ts";
+export {
+  mergeCodexWindows, readCodexDirection, readCodexSettlement, readCodexTranscript, readCodexWindows,
+} from "./codex-direction.ts";
 export { actionTools, hookSettings, type HookRules, judge } from "./codex-hook.ts";
 export { confirmCodexHook } from "./codex-trust.ts";
 export { codexCheckEnvFile, codexProblem, createCodexAdapter } from "./codex.ts";

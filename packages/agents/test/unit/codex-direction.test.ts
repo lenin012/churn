@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { HOOK_DENIAL } from "../../src/codex-direction.ts";
-import { readCodexDirection, readCodexSettlement, readCodexTranscript } from "../../src/index.ts";
+import {
+  mergeCodexWindows, readCodexDirection, readCodexSettlement, readCodexTranscript, readCodexWindows,
+} from "../../src/index.ts";
 
 const fixture = (name: string) =>
   readFileSync(fileURLToPath(new URL(`../fixtures/codex/${name}.jsonl`, import.meta.url)), "utf8")
@@ -42,6 +44,82 @@ const total = (input: number, cached = 0, output = 0) =>
   });
 const completed = (message: string | null, error?: object) =>
   event({ type: "task_complete", last_agent_message: message, ...(error && { error }) });
+
+const reset = Date.parse("2027-01-06T01:43:21.000Z") / 1000;
+/** A `token_count` entry at a second of the hour, with these two windows. */
+const limits = (second: number, primary: unknown, secondary: unknown = null) => ({
+  timestamp: `2026-12-31T10:00:${String(second).padStart(2, "0")}.000Z`,
+  type: "event_msg",
+  payload: { type: "token_count", info: null, rate_limits: { limit_id: "secret-id", primary, secondary, plan_type: "plan" } },
+});
+const rate = (used_percent: unknown, window_minutes: unknown = 300, resets_at: unknown = reset) =>
+  ({ used_percent, window_minutes, resets_at });
+const seen = (window: "primary" | "secondary", usedPercent: number, second: number, windowMinutes = 300, resetsAt = reset) => ({
+  window,
+  usedPercent,
+  windowMinutes,
+  resetsAt: new Date(resetsAt * 1000).toISOString(),
+  observedAt: `2026-12-31T10:00:${String(second).padStart(2, "0")}.000Z`,
+});
+
+test("reads the allowance of the trial's sessions, and no ID", async () => {
+  for (const name of ["live-sessions", "live-continued-sessions"]) {
+    const path = transcript(jsonl(fixture(name).map((line) => line.record)));
+    const windows = await readCodexWindows(path);
+    assert.deepEqual(windows?.map(({ observedAt: _, ...rest }) => rest), [
+      { window: "primary", usedPercent: 23, windowMinutes: 10080, resetsAt: new Date(1799199801 * 1000).toISOString() },
+    ]);
+    assert.ok(Number.isFinite(Date.parse(windows![0]!.observedAt)));
+    assert.doesNotMatch(JSON.stringify(windows), /limit|plan|credit|removed/);
+  }
+});
+
+test("keeps the earlier reading of a window that later entries leave out, until its reset", async () => {
+  const path = transcript(jsonl([
+    limits(1, rate(10), rate(50, 10080)),
+    limits(2, rate(20)),
+    limits(3, null),
+  ]));
+  assert.deepEqual(await readCodexWindows(path), [seen("primary", 20, 2), seen("secondary", 50, 1, 10080)]);
+
+  // Its reset has passed when the newest reading is taken.
+  const passed = Date.parse("2026-12-31T10:00:02.000Z") / 1000;
+  const gone = transcript(jsonl([limits(1, rate(10), rate(50, 10080, passed)), limits(2, rate(20))]));
+  assert.deepEqual(await readCodexWindows(gone), [seen("primary", 20, 2)]);
+});
+
+test("skips a malformed entry whole, and a line that is cut", async () => {
+  const bad = [
+    rate(undefined), rate(-1), rate("5"), rate(5, null), rate(5, 0), rate(5, 300, null), rate(5, 300, 1e20), "none",
+  ];
+  const entries = [
+    limits(1, rate(10)),
+    ...bad.map((window) => limits(2, window)),
+    // The other window of a bad entry goes with it.
+    limits(2, rate(99), rate(-1)),
+    { ...limits(2, rate(99)), timestamp: "never" },
+  ];
+  const path = transcript(`${jsonl(entries)}not JSON\nnull\n${JSON.stringify(limits(3, rate(98))).slice(0, 80)}`);
+  assert.deepEqual(await readCodexWindows(path), [seen("primary", 10, 1)]);
+});
+
+test("gives nothing where no allowance was recorded", async () => {
+  for (const text of ["", jsonl([limits(1, null)]), jsonl([total(5)]), "not JSON\n"]) {
+    assert.equal(await readCodexWindows(transcript(text)), undefined, text);
+  }
+  assert.equal(await readCodexWindows(join(tmpdir(), "churn-no-such-session.jsonl")), undefined);
+});
+
+test("merges two sets of readings alike in either order", () => {
+  const cases = [
+    [[seen("primary", 10, 1), seen("secondary", 40, 1)], [seen("primary", 20, 2)]],
+    [[seen("primary", 10, 1)], [seen("primary", 20, 1)]],
+    [[], [seen("secondary", 5, 3)]],
+  ];
+  for (const [a, b] of cases) assert.deepEqual(mergeCodexWindows(a!, b!), mergeCodexWindows(b!, a!));
+  assert.deepEqual(mergeCodexWindows(...(cases[0] as [any, any])), [seen("primary", 20, 2), seen("secondary", 40, 1)]);
+  assert.deepEqual(mergeCodexWindows(...(cases[1] as [any, any])), [seen("primary", 20, 1)]);
+});
 
 test("reads a Sol session", async () => {
   const path = transcript(prompt(1));

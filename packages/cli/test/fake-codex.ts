@@ -107,7 +107,7 @@ function exec() {
   process.stdin.on("end", async () => {
     fs.writeFileSync(at("stdin"), input);
     const two = (n) => String(n).padStart(2, "0");
-    const session = (ms, tokens, cwd) => {
+    const session = (ms, tokens, cwd, rate_limits) => {
       const hex = ms.toString(16).padStart(12, "0");
       const id = hex.slice(0, 8) + "-" + hex.slice(8) + "-7000-8000-" + crypto.randomBytes(6).toString("hex");
       const time = new Date(Math.floor(ms / 1000) * 1000);
@@ -118,7 +118,11 @@ function exec() {
       const records = [
         { type: "session_meta", payload: { id, cwd } },
         { type: "token_usage_record", payload: { response_id: "r", model: "gpt-stub" } },
-        { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: total } } },
+        {
+          type: "event_msg",
+          timestamp: new Date(now - 1000).toISOString(),
+          payload: { type: "token_count", info: { total_token_usage: total }, rate_limits },
+        },
         { type: "event_msg", payload: { type: "task_complete", last_agent_message: "Done.\\nOUTCOME: done" } },
       ];
       const write = () => {
@@ -128,15 +132,19 @@ function exec() {
       return { id, file, write };
     };
     const now = Date.now();
-    const own = session(now, 100, process.cwd());
-    session(now + 5000, 900, "/elsewhere").write();
-    session(now - 5000, 800, process.cwd()).write();
+    // Its own session records what the file \`rate_limits\` holds, and the decoys a window that is full.
+    const own = session(now, 100, process.cwd(), JSON.parse(told("rate_limits", "null")));
+    const full = { primary: { used_percent: 99, window_minutes: 300, resets_at: Math.floor(now / 1000) + 3600 } };
+    session(now + 5000, 900, "/elsewhere", full).write();
+    session(now - 5000, 800, process.cwd(), full).write();
     fs.writeFileSync(at("session.json"), JSON.stringify({ id: own.id, file: own.file }));
     console.log(JSON.stringify({ type: "thread.started", thread_id: own.id }));
     if (fs.existsSync(at("calls.json"))) await useTools(JSON.parse(told("calls.json")));
     while (!fs.existsSync(at("go"))) wait();
     own.write();
     console.log(JSON.stringify({ type: "turn.started" }));
+    // The session is written, and the agent goes on while the file \`hold\` is there.
+    while (fs.existsSync(at("hold"))) wait();
   });
 }
 `;
