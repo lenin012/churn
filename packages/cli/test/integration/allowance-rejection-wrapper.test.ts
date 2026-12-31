@@ -2,10 +2,11 @@
 // cached reading of the allowance is fresh and open, and the stand-in foreman talks to a fake model.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { AllowanceHold } from "@churn/contracts";
+import { openDb, orderHistory } from "../../src/db.ts";
 import { confirmedRejection } from "../../src/rejection.ts";
 import type { AttemptRecord } from "../../src/start.ts";
 import {
@@ -13,6 +14,7 @@ import {
   TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import { fakeModel } from "../fake.ts";
+import { codexHome, fake, installFakeCodex } from "../fake-codex.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { waking } from "../wait-state.ts";
 
@@ -30,13 +32,17 @@ const rejected = JSON.stringify({
 const files = foremanFactory();
 files[".factory/workers/implementer/worker.md"] = worker("custom", "harness:\n  type: claude-code\n  model: sonnet\nx-churn:\n  promptCacheTtl: 5m\n");
 files[".factory/workers/stubbed/worker.md"] = worker("custom");
+files[".factory/workers/sol/worker.md"] = worker("spec", "harness:\n  type: codex\n  model: gpt-6.2-sol\n");
 makeRepo(files);
 writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
 const bin = join(root, "bin");
 mkdirSync(bin);
+installFakeCodex();
+writeFileSync(fake("go"), "");
+const path = `${bin}:${dirname(fake("codex"))}:${process.env.PATH}`;
 writeFileSync(
   join(CHURN_CONFIG_DIR!, "config.yaml"),
-  `accounts:\n  personal: { env: { PATH: ${JSON.stringify(`${bin}:${process.env.PATH}`)}, CLAUDE_CODE_PROMPT_CACHE_TTL: 1h } }\n`,
+  `accounts:\n  personal: { env: { PATH: ${JSON.stringify(path)}, CODEX_HOME: ${codexHome}, CLAUDE_CODE_PROMPT_CACHE_TTL: 1h } }\n`,
 );
 // The usage probe fails, so that only the cached reading counts.
 writeFileSync(
@@ -99,6 +105,8 @@ test("only an unreported Claude Code attempt has a confirmed rejection", () => {
   assert.equal(of("claude-code", "reported"), undefined);
   assert.equal(of("stub", "no_report"), undefined);
   assert.equal(of(undefined, "no_report"), undefined);
+  assert.equal(of("codex", "no_report"), undefined);
+  assert.equal(of("codex", "lost"), undefined);
   const gateway = { harness: "claude-code", gateway: true } as AttemptRecord;
   assert.equal(confirmedRejection(gateway, direction, "no_report"), undefined);
 });
@@ -158,4 +166,33 @@ test("the foreman's rejected attempt queues its retry, which the hold keeps back
   assert.equal((await terminalsOf("handed")).length, 1);
   assert.equal(launches(), `${before}launched\n`);
   assert.equal(model.prompts.handed!.length, 1);
+});
+
+// The full meter comes last, because its reading then holds Codex.
+test("no ending of a Codex turn is an allowance rejection, so each is charged", options, async () => {
+  const limit = "You've hit your usage limit.";
+  const failed = (error: object) => ({ last_agent_message: null, error: { message: limit, ...error } });
+  const full = { used_percent: 100, window_minutes: 300, resets_at: resetSeconds };
+  const cases = [
+    { slug: "codex-text", ending: failed({}) },
+    { slug: "codex-structured", ending: failed({ type: "usage_limit_reached", resets_at: resetSeconds }) },
+    { slug: "codex-full", ending: failed({}), rate_limits: { primary: full, secondary: full } },
+  ];
+  for (const { slug, ending, rate_limits } of cases) {
+    writeFileSync(fake("ending"), JSON.stringify(ending));
+    if (rate_limits) writeFileSync(fake("rate_limits"), JSON.stringify(rate_limits));
+    const { terminal, runDir } = started("sol", slug, "unused");
+    await finished(terminal);
+
+    const [attempt] = attemptsOf(slug);
+    assert.equal(attempt.result, "no_report", slug);
+    assert.equal(attempt.allowance, null, slug);
+    assert.equal("allowance" in json(runDir, "attempt-result.json"), false, slug);
+    const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+    try {
+      assert.equal(orderHistory(db, `t/${slug}`).tasks[0]!.used, 1, slug);
+    } finally {
+      db.close();
+    }
+  }
 });

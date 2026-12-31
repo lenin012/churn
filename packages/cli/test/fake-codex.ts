@@ -115,6 +115,9 @@ function exec() {
       const clock = [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join("-");
       const file = path.join(process.env.CODEX_HOME, "sessions", ...day, "rollout-" + day.join("-") + "T" + clock + "-" + id + ".jsonl");
       const total = { input_tokens: tokens, cached_input_tokens: 40, cache_write_input_tokens: 0, output_tokens: 7 };
+      // The file \`ending\` says how the turn ends, when not with a report.
+      const ending = JSON.parse(told("ending", "null")) ?? { last_agent_message: "Done.\\nOUTCOME: done" };
+      if (ending.error) process.exitCode = 1;
       const records = [
         { type: "session_meta", payload: { id, cwd } },
         { type: "token_usage_record", payload: { response_id: "r", model: "gpt-stub" } },
@@ -123,7 +126,7 @@ function exec() {
           timestamp: new Date(now - 1000).toISOString(),
           payload: { type: "token_count", info: { total_token_usage: total }, rate_limits },
         },
-        { type: "event_msg", payload: { type: "task_complete", last_agent_message: "Done.\\nOUTCOME: done" } },
+        { type: "event_msg", payload: { type: "task_complete", ...ending } },
       ];
       const write = () => {
         fs.mkdirSync(path.dirname(file), { recursive: true });

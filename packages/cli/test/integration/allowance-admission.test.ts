@@ -3,10 +3,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import type { CodexWindow } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
+import { evaluateCodexMeter } from "../../src/codex-meter.ts";
 import {
   addTask, claimAttempt, claimTask, createOrder, type Db, lock, markStopped, migrations, openDb, orderById, orderHistory,
   putBack, recheckClaim, rosterRows, setTerminal, type StartAllowance,
@@ -20,6 +22,7 @@ import {
   TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import { fakeModel } from "../fake.ts";
+import { codexHome, fake, installFakeCodex } from "../fake-codex.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { pending, waking } from "../wait-state.ts";
 
@@ -256,13 +259,18 @@ const onClaude = (model: string) => `harness:\n  type: claude-code\n  model: ${m
 files[".factory/workers/implementer/worker.md"] = worker("custom", onClaude("sonnet"));
 files[".factory/workers/planner/worker.md"] = worker("spec", onClaude("opus"));
 files[".factory/workers/stubbed/worker.md"] = worker("custom");
+files[".factory/workers/sol/worker.md"] = worker("spec", "harness:\n  type: codex\n  model: gpt-6.2-sol\n");
 makeRepo(files);
 writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
 const bin = join(root, "bin");
 mkdirSync(bin);
+// The Codex stand-in goes on by itself once its session is bound.
+installFakeCodex();
+writeFileSync(fake("go"), "");
+const path = `${bin}:${dirname(fake("codex"))}:${process.env.PATH}`;
 writeFileSync(
   join(CHURN_CONFIG_DIR!, "config.yaml"),
-  `accounts:\n  personal: { env: { PATH: ${JSON.stringify(`${bin}:${process.env.PATH}`)} } }\n`,
+  `accounts:\n  personal: { env: { PATH: ${JSON.stringify(path)}, CODEX_HOME: ${codexHome} } }\n`,
 );
 // `-p` is the usage probe, which reads its percentages from `usage.json`. Else it is a worker, which waits while
 // `gate-<slug>` exists, writes what the check wants, and reports in its transcript.
@@ -542,6 +550,110 @@ test("a place that a reconcile frees starts a queued order whose wake lock is he
     unlock();
   }
   await settled("locked");
+});
+
+const METER = join(CHURN_STATE_DIR!, "codex-meter.json");
+/** A recorded window, with its reset and its observation so many seconds from now. */
+const recorded = (window: "primary" | "secondary", usedPercent: number, reset = 3600, observed = 0): CodexWindow => ({
+  window,
+  usedPercent,
+  windowMinutes: window === "primary" ? 300 : 10080,
+  resetsAt: new Date(Date.now() + reset * 1000).toISOString(),
+  observedAt: new Date(Date.now() + observed * 1000).toISOString(),
+});
+const meter = (...rows: CodexWindow[]) =>
+  writeFileSync(METER, JSON.stringify({ version: 1, codex: { personal: rows } }));
+/** Keeps every Codex worker that starts from ending, until the returned call. */
+function holdCodex() {
+  writeFileSync(fake("hold"), "");
+  return () => rmSync(fake("hold"), { force: true });
+}
+
+test("only a fresh and complete reading below 95% is open for Codex", () => {
+  const level = (...rows: CodexWindow[]) => evaluateCodexMeter(rows, new Date()).level;
+  assert.equal(evaluateCodexMeter(undefined, new Date()).level, "slow");
+  assert.equal(level(), "slow");
+  assert.equal(level(recorded("primary", 94)), "open");
+  assert.equal(level(recorded("primary", 94), recorded("secondary", 10)), "open");
+  assert.equal(level(recorded("secondary", 10)), "slow");
+  assert.equal(level(recorded("primary", 94, 3600, -301)), "slow");
+  assert.equal(level(recorded("primary", 94, 3600, 60)), "slow");
+  assert.equal(level(recorded("primary", 94), recorded("secondary", 99, -1)), "slow");
+  assert.equal(level(recorded("primary", 10), recorded("secondary", 95, 3600, -86_400)), "hold");
+
+  const long = recorded("secondary", 95, 7200);
+  assert.deepEqual(evaluateCodexMeter([recorded("primary", 99), long], new Date()), {
+    level: "hold", windowMinutes: 10080, until: long.resetsAt,
+  });
+});
+
+test("at 95% a direct Codex start is refused and the foreman's is queued, until a newer reading", options, async (t) => {
+  const full = recorded("primary", 95);
+  meter(full);
+  const refused = start("sol", "codex-direct", "unused");
+  assert.notEqual(refused.status, 0);
+  assert.ok(
+    refused.stderr.includes(`the Codex allowance is on hold: the 300-minute window, which resets at ${full.resetsAt}`),
+    refused.stderr,
+  );
+  assert.equal(orderRow("codex-direct"), undefined);
+
+  await handIn("codex-held", "sol");
+  await assertQueued("codex-held");
+  assert.equal(queuedRow("codex-held").allowance_key, JSON.stringify(["codex", "personal"]));
+
+  meter(recorded("primary", 96, 3600, -3600));
+  run();
+  await assertQueued("codex-held");
+
+  meter(recorded("primary", 94));
+  run();
+  await settled("codex-held");
+
+  const release = holdCodex();
+  t.after(release);
+  const one = started("sol", "codex-one", "unused");
+  const two = started("sol", "codex-two", "unused");
+  release();
+  await finished(one.terminal);
+  await finished(two.terminal);
+});
+
+test("with no reading, one Codex worker starts and the second waits", options, async (t) => {
+  rmSync(METER, { force: true });
+  const release = holdCodex();
+  t.after(release);
+  const one = started("sol", "codex-alone", "unused");
+  const refused = start("sol", "codex-second", "unused");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /the Codex allowance is on slow: there is no fresh, complete reading of it, so only one/);
+  await handIn("codex-waits", "sol");
+  await assertQueued("codex-waits");
+  release();
+  await finished(one.terminal);
+  await settled("codex-waits");
+});
+
+test("after the reset, reconcile starts one queued Codex order, and the next when it ends", options, async (t) => {
+  meter(recorded("primary", 96));
+  await handIn("codex-first", "sol");
+  await handIn("codex-next", "sol");
+  await assertQueued("codex-first");
+  await assertQueued("codex-next");
+
+  const release = holdCodex();
+  t.after(release);
+  meter(recorded("primary", 96, -1, -60));
+  run();
+  await until(() => attemptsOf("codex-first").length === 1 && !waking("t/codex-first"), "codex-first to start");
+  await assertQueued("codex-next");
+  assert.equal(running(), 1);
+  release();
+  await settled("codex-first");
+  await settled("codex-next");
+  const [first] = attemptsOf("codex-first");
+  const [next] = attemptsOf("codex-next");
+  assert.ok(next.started_at >= first.ended_at, `${next.started_at} before ${first.ended_at}`);
 });
 
 // Last, and without the foreman, whose model a work side refuses.

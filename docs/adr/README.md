@@ -189,7 +189,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0056](0056-owner-holds-and-uncounted-stops.md) | An owner's stop ends an attempt without spending a retry | proposed |
 | [0057](0057-cancellation-releases-lead-waits.md) | Cancelling a standalone order releases the lead's waits and keeps the others | superseded by 0093 |
 | [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed |
-| [0059](0059-admit-workers-by-subscription-allowance.md) | Claude workers start according to the subscription's allowance | proposed |
+| [0059](0059-admit-workers-by-subscription-allowance.md) | Claude workers start according to the subscription's allowance (0121 supersedes in part, for Codex workers) | proposed |
 | [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |
 | [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `churn onboard` bootstraps a factory in a project home from a static starter | proposed |
 | [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |
@@ -251,3 +251,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0118](0118-stage-codex-worker-rollout.md) | Codex workers arrive in stages, by the owner's switch: a role can declare the adapter, with its sandbox, fail-closed hook and new session each time; workers stop inheriting OpenAI and Codex variables, and each attempt records its launch settings | proposed |
 | [0119](0119-record-late-worker-sessions.md) | A late-bound start records the session that its agent announces, in `attempt.json` and then in the attempt row | proposed |
 | [0120](0120-enforce-the-codex-worker-launch-boundary.md) | A Codex worker cannot reach the login file or another protected path through a link, a wildcard or a recursive read | proposed |
+| [0121](0121-gate-codex-workers-on-recorded-allowance.md) | Codex workers start according to the allowance that their sessions recorded, with a hold at 95 % | proposed |

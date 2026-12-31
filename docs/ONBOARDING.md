@@ -1048,6 +1048,8 @@ allowance:
     holdPercent: 95
 ```
 
+**Codex workers have their own meter**, which the two numbers do not change. It is read only from the session files of Codex workers that have ended, into `~/.local/state/churn/codex-meter.json`, and no login is read. From 95% used, no new Codex worker starts until the reset. Without a reading of the last five minutes that is complete and before its resets, one task of the factory runs at a time, so Codex workers mostly run one by one. The `pi` roles are not held. An attempt that ends on Codex's limit is charged as any failure ([ADR 0121](adr/0121-gate-codex-workers-on-recorded-allowance.md)).
+
 After a reset, held work starts at the next `churn` command, such as an open roster. No timer restarts it, and neither does the dashboard, which writes nothing. The foreman, curator and lead run on a `pi` sign-in, whose allowance the factory does not read. With a side, it is the sign-in in the account's `piSignInDir`. Without one, it is the sign-in in `~/.pi/agent`.
 
 ## 10. Where things are

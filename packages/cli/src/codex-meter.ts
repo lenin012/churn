@@ -8,6 +8,30 @@ import type { CodexMeterFile, CodexWindow } from "@churn/contracts";
 import { lock } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
 
+/** New Codex workers are held from this share used. The meter is shared, so the rest is pi's (ADR 0118). */
+const HOLD_PERCENT = 95;
+const FRESH_MS = 5 * 60_000;
+
+export type CodexVerdict =
+  | { level: "open" | "slow" }
+  | { level: "hold"; windowMinutes: number; until: string };
+
+/** What the recorded readings let a new Codex worker do at `now` (ADR 0121). A hold is named by its latest reset. */
+export function evaluateCodexMeter(windows: CodexWindow[] | undefined, now: Date): CodexVerdict {
+  const at = now.getTime();
+  const ahead = (row: CodexWindow) => Date.parse(row.resetsAt) > at;
+  const [last] = (windows ?? [])
+    .filter((row) => ahead(row) && row.usedPercent >= HOLD_PERCENT)
+    .sort((a, b) => Date.parse(b.resetsAt) - Date.parse(a.resetsAt));
+  if (last) return { level: "hold", windowMinutes: last.windowMinutes, until: last.resetsAt };
+  const fresh = (row: CodexWindow) => {
+    const age = at - Date.parse(row.observedAt);
+    return age >= 0 && age <= FRESH_MS;
+  };
+  const complete = windows?.some((row) => row.window === "primary") && windows.every((row) => ahead(row) && fresh(row));
+  return { level: complete ? "open" : "slow" };
+}
+
 /** The account's readings, or nothing if there are none that can be read. */
 export function codexMeter(top: string, account: string): CodexWindow[] | undefined {
   try {

@@ -1,10 +1,12 @@
-// The Claude allowance verdict of each worker role, which every start of a worker asks for (ADR 0059), and the queued
-// starts that these verdicts and the free workers allow.
+// The allowance verdict of each worker role, which every start of a worker asks for, and the queued starts that these
+// verdicts and the free workers allow. Claude's comes from the provider (ADR 0059), and Codex's from the readings that
+// its sessions recorded (ADR 0121).
 import { join } from "node:path";
 import type { AccountAllowance, AllowanceVerdict, FactoryDefinition } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import { evaluateAllowance, readAllowance, refreshAllowance } from "./allowance.ts";
+import { codexMeter, type CodexVerdict, evaluateCodexMeter } from "./codex-meter.ts";
 import {
   type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, runtimeWait, type StartAllowance,
 } from "./db.ts";
@@ -13,18 +15,22 @@ import { type Factory, loadFactory } from "./start.ts";
 export const workerRoles = ({ roles, foreman }: FactoryDefinition) =>
   Object.values(roles).filter((role) => role.name !== foreman && !["curator", "lead", "driver"].includes(role.kind));
 
-function reasonOf(verdict: AllowanceVerdict): string {
-  if (verdict.level === "open") return "the Claude allowance is open";
+function reasonOf(provider: "Claude" | "Codex", verdict: AllowanceVerdict | CodexVerdict): string {
+  if (verdict.level === "open") return `the ${provider} allowance is open`;
+  const state = `the ${provider} allowance is on ${verdict.level}`;
   const slow = verdict.level === "slow" ? ", so only one task of the factory runs at a time" : "";
-  if (!("window" in verdict)) return `the Claude allowance is on slow: there is no fresh, complete reading of it${slow}`;
-  const { level, window, model, until } = verdict;
+  if ("windowMinutes" in verdict) {
+    return `${state}: the ${verdict.windowMinutes}-minute window, which resets at ${verdict.until}`;
+  }
+  if (!("window" in verdict)) return `${state}: there is no fresh, complete reading of it${slow}`;
+  const { window, model, until } = verdict;
   const reset = until === null ? "whose reset time is unknown" : `which resets at ${until}`;
-  return `the Claude allowance is on ${level}: the ${window}${model === null ? "" : ` ${model}`} window, ${reset}${slow}`;
+  return `${state}: the ${window}${model === null ? "" : ` ${model}`} window, ${reset}${slow}`;
 }
 
 /**
- * The verdicts of those of `roles` that are workers. One that is not on Claude is open under the key 'none', and nothing
- * is asked for it. It may ask the provider, so it is called outside any transaction. A verdict holds nothing secret.
+ * The verdicts of those of `roles` that are workers. One that is on neither Claude nor Codex is open under the key
+ * 'none', and nothing is asked for it. It may ask the provider, so it is called outside any transaction. A verdict holds nothing secret.
  */
 export async function startAllowances(
   { definition, config }: Factory,
@@ -54,11 +60,16 @@ export async function startAllowances(
   const at = new Date();
   return Object.fromEntries(
     workers.map((role): [string, StartAllowance] => {
+      if (role.harness.type === "codex") {
+        const verdict = evaluateCodexMeter(codexMeter(top, account), at);
+        const key = JSON.stringify(["codex", account]);
+        return [role.name, { key, level: verdict.level, reason: reasonOf("Codex", verdict) }];
+      }
       if (role.harness.type !== "claude-code") return [role.name, { key: "none", level: "open", reason: "" }];
       const { model } = role.harness;
       const verdict = evaluateAllowance(entry, config.allowance.claude, model, at);
       const key = JSON.stringify(["claude", account, model]);
-      return [role.name, { key, level: verdict.level, reason: reasonOf(verdict) }];
+      return [role.name, { key, level: verdict.level, reason: reasonOf("Claude", verdict) }];
     }),
   );
 }

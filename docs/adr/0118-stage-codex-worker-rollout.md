@@ -39,7 +39,8 @@ The groundwork therefore ships before any Codex turn. This ADR keeps apart what 
 - Only the owner switches, for a whole project, and only future starts are affected. Nothing running is interrupted. There is no cross-harness resume, no automatic switch and no per-order choice.
 - A role can switch only if the factory declares its alternate. The planner and the reviewer use `gpt-6.2-sol`; the implementer and the tester-fixer use `gpt-6.1-terra`. No luna or astra model is used. The spiker stays on Claude Code. pi is not a worker harness.
 - Codex is personal only, with the installation account's login. There is no factory-only home and no account for each role.
-- New Codex workers are held at 95 % used. The meter is treated as shared, so the rest is left to pi's foreman, curator and lead.
+
+The hold of new Codex workers at 95 % used, with the rest of the shared meter left to pi's foreman, curator and lead, was confirmed here too. [ADR 0121](0121-gate-codex-workers-on-recorded-allowance.md) implements it.
 
 ### Permitted live trial
 
@@ -48,7 +49,7 @@ A live trial is allowed only after the `AGENTS.md` and `.env` links in the perso
 ### Deferred, not implemented
 
 - Switching a role, and declaring alternates.
-- Codex allowance, its rejection and its meters.
+- Codex rejection of the allowance.
 - A gateway route for work installations.
 - Project memory through hooks.
 
@@ -65,7 +66,8 @@ Each takes effect only at the time in this table. Until then the earlier decisio
 | [0022](0022-launch-sets-the-login-and-marks-the-worker.md) | the variables that a launch removes from what it inherited | now |
 | [0019](0019-roles-render-to-isolated-launches.md) | the list of adapters, the session and the permissions | now |
 | [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | the harness and the session | now |
-| [0059](0059-admit-workers-by-subscription-allowance.md), [0060](0060-allowance-ended-attempts-are-not-charged.md) | allowance and rejection | with Codex allowance |
+| [0059](0059-admit-workers-by-subscription-allowance.md) | allowance | now, by [0121](0121-gate-codex-workers-on-recorded-allowance.md) |
+| [0060](0060-allowance-ended-attempts-are-not-charged.md) | rejection | later, after a live trial has confirmed an observable terminal record |
 | [0071](0071-work-installations-use-the-model-gateway.md) | "other harnesses are unchanged" | now |
 
 Related additions: the launch columns add to [ADR 0064](0064-record-attempt-usage-for-timing.md) now, and the check scrub adds to [ADR 0095](0095-limit-check-environments-and-order-worktree-hooks.md) now. A Codex hook format will add to [ADR 0029](0029-workers-get-project-memory-through-hooks.md) later. ADR 0022's one account for all roles stays.

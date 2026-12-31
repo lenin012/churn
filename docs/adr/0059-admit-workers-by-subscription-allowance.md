@@ -2,6 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-26
+- Superseded in part by [0121](0121-gate-codex-workers-on-recorded-allowance.md) (proposed)
 
 ## Context
 
