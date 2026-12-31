@@ -2,7 +2,6 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readDirection } from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
 import { assertAdmitted } from "./admission.ts";
 import { hasRecords, openAsIs, openDb, setRestoredUsage, usageToRestore } from "./db.ts";
@@ -10,6 +9,7 @@ import { definitionFinder } from "./historical-definition.ts";
 import { pricingModel } from "./pricing-model.ts";
 import { type AttemptRecord, mainCheckout } from "./start.ts";
 import { dbDirs } from "./state.ts";
+import { transcriptReader } from "./worker-adapter.ts";
 
 type Row = ReturnType<typeof usageToRestore>[number];
 type Model = Parameters<typeof setRestoredUsage>[2]["model"];
@@ -28,13 +28,13 @@ const offsetOf = (record: Partial<AttemptRecord> | undefined) =>
   Number.isSafeInteger(record?.transcriptOffset) && record!.transcriptOffset! >= 0 ? record!.transcriptOffset : undefined;
 
 /** The model that the launch's own part of its transcript shows, if it shows one that can be trusted. */
-async function modelFrom(row: Row, record: Partial<AttemptRecord>, path: string): Promise<Model> {
+async function modelFrom(row: Row, record: Partial<AttemptRecord>, path: string, harness: string | null): Promise<Model> {
   const offset = offsetOf(record);
   const from = offset ?? 0;
   const later = await Promise.all(row.laterRunDirs.map(recordIn));
   const offsets = later.filter((next) => next?.transcriptPath === path).map(offsetOf)
     .filter((next) => next !== undefined && next > from) as number[];
-  const reading = await readDirection(path, from, offsets.length ? Math.min(...offsets) : undefined);
+  const reading = await transcriptReader(harness)?.direction(path, from, offsets.length ? Math.min(...offsets) : undefined);
   if (!reading?.model) return undefined;
   const { tokens } = reading;
   const agree = tokens !== undefined && tokens.input === row.inputTokens && tokens.cacheRead === row.cacheReadTokens &&
@@ -56,7 +56,7 @@ async function foundFor(row: Row, find: ReturnType<typeof definitionFinder>) {
   const path = record?.transcriptPath;
   const transcribed = !!path && existsSync(path);
   let harness = typeof record?.harness === "string" ? record.harness : undefined;
-  let model = row.legacy && transcribed ? await modelFrom(row, record!, path) : undefined;
+  let model = row.legacy && transcribed ? await modelFrom(row, record!, path, harness ?? row.harness) : undefined;
   // A transcript that exists never falls back to the role.
   const infer = row.legacy && !transcribed;
   if (record && (infer || !(harness ?? row.harness))) {

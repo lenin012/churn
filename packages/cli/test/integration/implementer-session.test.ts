@@ -115,6 +115,10 @@ test("a second step runs in the session of the first, as a new attempt", options
   assert.deepEqual(usageOf(second.record.id), used(5, 6, 7, 8, 0, 1));
   assert.equal(second.record.resumes, first.record.id);
   assert.equal(sessionOf(second.record.id), sessionOf(first.record.id));
+  for (const { record } of [first, second]) {
+    assert.equal(record.harness, "stub");
+    assert.deepEqual(rows(`SELECT harness FROM attempts WHERE attempt_id = '${record.id}'`), [{ harness: "stub" }]);
+  }
   assert.equal(second.record.worktree, first.record.worktree);
   assert.equal(second.record.transcriptPath, first.record.transcriptPath);
   assert.ok(second.record.transcriptOffset > 0);

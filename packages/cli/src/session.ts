@@ -2,12 +2,12 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readDirection } from "@churn/agents";
 import type { FactoryDefinition, Role } from "@churn/contracts";
 import type { BriefSections } from "@churn/journal";
 import { type Db, featureOf, isLanding, previousAttempt } from "./db.ts";
 import { orderGit } from "./order-git.ts";
 import type { AttemptRecord } from "./start.ts";
+import { transcriptReader } from "./worker-adapter.ts";
 
 /** A step starts cold when the one before used this share of its minutes, or its session holds this share of the window. */
 const HEADROOM = 0.8;
@@ -52,7 +52,7 @@ async function unfit(
   }
   // A new line would be written onto an unfinished one.
   if (transcript.at(-1) !== 10) return "left an unfinished transcript";
-  const context = (await readDirection(record.transcriptPath!, record.transcriptOffset))?.context;
+  const context = (await transcriptReader(record.harness)?.direction(record.transcriptPath!, record.transcriptOffset))?.context;
   if (!context) return "left a session of unknown size";
   if (!(context.used < HEADROOM * context.window)) {
     return `left a session that holds ${context.used} of ${context.window} tokens`;

@@ -40,7 +40,7 @@ interface Launch {
   role?: string;
   session?: string;
   /** Without it the launch left no record. */
-  record?: { transcriptPath?: string; transcriptOffset?: number; resumes?: string };
+  record?: { transcriptPath?: string; transcriptOffset?: number; resumes?: string; harness?: string };
   model?: string;
 }
 
@@ -357,6 +357,30 @@ test("without a transcript the model comes from the definition that has the reco
   const written = rows();
   assert.deepEqual(restore(), counts(repo, 0, 0, 5));
   assert.deepEqual(rows(), written);
+});
+
+test("a launch that recorded no harness is read as Claude Code's, and gets none", () => {
+  const { home, repo, database, restore, row, transcripts } = fixture("unrecorded");
+  for (const path of transcripts) rmSync(path);
+  rmSync(database);
+  const shared = [response("a", "claude-opus-5-6"), response("b", "claude-sonnet-5-6")];
+  const transcriptPath = join(home, "shared.jsonl");
+  writeFileSync(transcriptPath, shared.join(""));
+
+  const db = openDb(database);
+  // One order and one session, so that the second launch's offset ends the first one's part.
+  const add = (record: NonNullable<Launch["record"]>, role?: string) =>
+    launch(db, join(home, "unrecorded"), { slug: "two", repo, role, session: "s", record });
+  const first = add({ transcriptPath, harness: undefined });
+  const second = add(
+    { transcriptPath, transcriptOffset: Buffer.byteLength(shared[0]!), resumes: first, harness: undefined },
+    "tester-fixer",
+  );
+  db.close();
+
+  assert.deepEqual(restore(), counts(repo, 2, 0, 0));
+  assert.deepEqual(row(first), [null, "claude-opus-5-6", "restored", 1, 4, 6]);
+  assert.deepEqual(row(second), [null, "claude-sonnet-5-6", "restored", 1, 4, 6]);
 });
 
 test("a definition that only a merged branch had is found, and a broken history leaves only its own attempt", async () => {

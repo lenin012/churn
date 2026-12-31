@@ -1,12 +1,12 @@
 // An attempt that the Claude allowance ended (ADR 0060): how it is told apart, and how it is settled.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readSettlement } from "@churn/agents";
 import type { AllowanceRejection, Direction } from "@churn/contracts";
 import { writeFileAtomic } from "@churn/journal";
 import { recordHold } from "./allowance.ts";
 import { type Db, isStopped, settleRejected, type Usage } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
+import { transcriptReader } from "./worker-adapter.ts";
 
 /**
  * The rejection that ended an unreported attempt on Claude Code, if its transcript confirms one. A gateway's limit is
@@ -33,7 +33,7 @@ export async function lostReading(runDir: string) {
     return undefined;
   }
   const direction = record.transcriptPath
-    ? await readSettlement(record.transcriptPath, record.transcriptOffset)
+    ? await transcriptReader(record.harness)?.settlement(record.transcriptPath, record.transcriptOffset)
     : undefined;
   return { record, direction, rejection: confirmedRejection(record, direction, "lost") };
 }

@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync,readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createClaudeCodeAdapter, gatewayProblem, stubAdapter } from "@churn/agents";
+import { gatewayProblem } from "@churn/agents";
 import {
   type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
   type UserConfig,
@@ -37,6 +37,7 @@ import {
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
 import { pathsForNew, readDbs } from "./state.ts";
+import { workerAdapter } from "./worker-adapter.ts";
 import { startAllowances } from "./worker-allowance.ts";
 
 /** `attempt.json`: what `churn attempt` needs to run the agent and judge it. */
@@ -260,7 +261,7 @@ async function trustedAdapter({ definition, config }: Factory, roleName: string,
     const problem = gatewayProblem(config, definition.account);
     if (problem) throw new Error(problem);
   }
-  const adapter = [createClaudeCodeAdapter(), stubAdapter].find((a) => a.harness === role.harness.type)!;
+  const adapter = workerAdapter(role.harness.type);
   if ((await adapter.isTrusted(repo, account)) === false) {
     // On a work installation the other values are not printed: one of them is the gateway's address.
     const env = Object.entries(account.env)

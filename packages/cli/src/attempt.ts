@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkEnvironment, launchEnvironment, readSettlement, readTranscript } from "@churn/agents";
+import { checkEnvironment, launchEnvironment } from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
 import type { HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
@@ -29,6 +29,7 @@ import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
 import { takeTurn } from "./test-line.ts";
+import { transcriptReader } from "./worker-adapter.ts";
 
 // For the agent to finish writing its transcript, or to show that it is not done after all.
 // Only tests set the override.
@@ -226,7 +227,7 @@ async function runAgent(
       seen = size;
       if (size === undefined) continue;
       const before = statuses;
-      const read = await readTranscript(path, record.transcriptOffset);
+      const read = await transcriptReader(record.harness)?.transcript(path, record.transcriptOffset);
       if (!alive || kill) return;
       if (statuses !== before || !read?.endsWithMessage) continue;
       const said = read.direction.lastMessage;
@@ -475,7 +476,7 @@ export async function attempt(runDir: string): Promise<void> {
   }
 
   const direction = record.transcriptPath
-    ? await readSettlement(record.transcriptPath, record.transcriptOffset)
+    ? await transcriptReader(record.harness)?.settlement(record.transcriptPath, record.transcriptOffset)
     : undefined;
   let report: (ReturnType<typeof readReport> & { findings?: Finding[] }) | undefined =
     direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);

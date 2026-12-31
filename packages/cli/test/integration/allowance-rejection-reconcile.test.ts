@@ -154,12 +154,12 @@ test("an uncertain ending of a lost wrapper is charged and wakes the foreman", o
   }
 });
 
-test("a lost gateway attempt is charged, and its error holds no window", { timeout: TEST_LIMIT_MS }, async () => {
-  openAllowance();
+/** An attempt that lost its wrapper after a rejection, with these fields added to its launch record. */
+function lostAttempt(slug: string, fields: { harness?: string; gateway?: boolean }) {
   const db = openDb(statePaths(process.env, "t").db);
-  const runDir = join(PROJECT_STATE_DIR, "orders/gateway/attempts/implementer-1");
+  const runDir = join(PROJECT_STATE_DIR, `orders/${slug}/attempts/implementer-1`);
   const claim = claimAttempt(db, {
-    factory: "t", repo, slug: "gateway", title: "Gateway", goal: "g", definitionHash: "h", role: "implementer",
+    factory: "t", repo, slug, title: slug, goal: "g", definitionHash: "h", role: "implementer",
     checks: [], minutes: 5, lastRunDir: 0, runDir: () => runDir,
   });
   assert.ok("attemptId" in claim);
@@ -170,9 +170,13 @@ test("a lost gateway attempt is charged, and its error holds no window", { timeo
   const quota = { quotaLimits: { status: "rejected", rateLimitType: "five_hour", resetsAt: resetSeconds } };
   writeFileSync(transcriptPath, record(quota));
   writeFileSync(join(runDir, "attempt.json"), JSON.stringify({
-    id: claim.attemptId, role: "implementer", harness: "claude-code", gateway: true, account: "personal", repo,
-    worktree: repo, transcriptPath,
+    id: claim.attemptId, role: "implementer", account: "personal", repo, worktree: repo, transcriptPath, ...fields,
   }));
+}
+
+test("a lost gateway attempt is charged, and its error holds no window", { timeout: TEST_LIMIT_MS }, async () => {
+  openAllowance();
+  lostAttempt("gateway", { harness: "claude-code", gateway: true });
 
   reconcile();
 
@@ -182,6 +186,28 @@ test("a lost gateway attempt is charged, and its error holds no window", { timeo
   assert.deepEqual(holds(), [otherHold]);
   // A wake that reconcile started may not be at its lock yet.
   await drained("main.ts wake-run t/gateway$");
+});
+
+test("a lost attempt is read by its recorded harness, whatever its role is declared as", options, async () => {
+  openAllowance();
+  lostAttempt("unrecorded", {});
+  lostAttempt("unreadable", { harness: "other" });
+
+  reconcile();
+
+  const [unrecorded] = attemptsOf("unrecorded");
+  assert.equal(unrecorded.result, "lost");
+  assert.equal(unrecorded.allowance, null);
+  assert.equal(unrecorded.harness, null);
+  assert.deepEqual(countsOf(unrecorded), counted);
+  const [unreadable] = attemptsOf("unreadable");
+  assert.equal(unreadable.result, "lost");
+  assert.deepEqual(
+    [unreadable.input_tokens, unreadable.cache_read_tokens, unreadable.cache_creation_tokens, unreadable.output_tokens],
+    [null, null, null, null],
+  );
+  assert.deepEqual(holds(), [otherHold]);
+  for (const slug of ["unrecorded", "unreadable"]) await drained(`main.ts wake-run t/${slug}$`);
 });
 
 test("reconcile stops the agent of a lost wrapper and settles its rejection once", options, async () => {
