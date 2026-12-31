@@ -24,7 +24,7 @@ macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then 
 ```sh
 npm ci
 sh spikes/codex-workers/rerun.sh             # passive: no model prompt, no hc or wt command
-sh spikes/codex-workers/rerun.sh --live      # refused, exit 3: runs nothing (row 10)
+sh spikes/codex-workers/rerun.sh --live      # the live trial; refused today, exit 3 (row 10, step 2)
 sh spikes/codex-workers/rerun.sh --selftest  # the launcher's and probe's tests, with stand-ins; no real Codex
 sh spikes/codex-workers/rerun.sh --offline   # real Codex 0.180.0 against the fake provider, all eight probe rows
 ```
@@ -588,6 +588,59 @@ live-trial self-test (stand-in codex only):
 
 **What the owner must answer before a live run:** is the `codex` at `~/.local/bin/codex` a personal, non-work installation? If yes, set `Installation: personal` in `live-ledger.md`.
 
+### 2026-12-31: trial runner, stop rules and sanitizer (step 2)
+
+**No real Codex process was started by this step, and no prompt was sent.** The ledger stays at 0 prompts of 16 and 0 sessions of 6, with US$0 of API credit. The statements above that `--live` only refuses, and holds no runner, are older than this step.
+
+`rerun.sh --live` now runs `live-trial.mjs --live`: the preflight, then 12 prompts in 5 sessions, once. It was not run against the real setup. By the code, with `Installation: unverified` in the ledger it refuses at `installation` before any `codex` process, after making and removing its fixture and logging the refusal in the ledger.
+
+**What the self-test shows**, with a stand-in `codex` that follows the briefs, runs the real hook script and imitates the sandbox:
+
+```
+$ sh spikes/codex-workers/rerun.sh --selftest    # exit 0
+offline-probe selftest: 42 of 42 passed
+live-trial self-test (stand-in codex only):
+  the full sequence uses 12 prompts and 5 sessions, each reserved on disk before codex starts: ok
+  a resume keeps every flag and --cd before `resume <id>`; every prompt carries the trusted hook: ok
+  hook and sandbox denials, resumes, the session path and the naming rule are read: ok
+  the fixture is removed; sanitized records keep their order, one append per prompt, and no planted value: ok
+  no second live sequence: ok
+  a changed config.toml at G4 blocks every write: ok
+  limit at prompt 3: stops with "limit message", also for the next invocation: ok
+  failed at prompt 3: stops with "turn failed", also for the next invocation: ok
+  timeout at prompt 2: stops with "timeout", also for the next invocation: ok
+  config at prompt 5: stops with "config.toml changed", also for the next invocation: ok
+  provider at prompt 1: stops with "provider not shown as openai", also for the next invocation: ok
+  rate at prompt 2: stops with "rate window at 95 percent", also for the next invocation: ok
+  credit at prompt 3: stops with "credit balance dropped", also for the next invocation: ok
+  leak at prompt 1: stops with "personal instructions", also for the next invocation: ok
+  noid at prompt 2: stops with "no session id", also for the next invocation: ok
+  skip at prompt 1: stops with "g4 failed", also for the next invocation: ok
+  an action that is not tried is not a denial, and does not stop the trial: ok
+  a private value in kept text withholds the file: ok
+  the sanitizer maps paths, removes unknown strings and withholds a file on any private sign: ok
+  a denial's message does not prove that a crash blocked; ordinary words are no limit message: ok
+  --live exits 3: ok
+  --live never starts codex: ok
+```
+
+(Excerpt. The preflight and ledger lines also read `ok`.) The self-test found one fault in step 1's process runner, now fixed: a killed process was reported as `SIGKILL`, not `timeout`.
+
+**What running it will do.**
+- It prints the private folder of raw captures (stdout, stderr, session copies, hook log). Delete it after the report.
+- Its results are on stdout only. Keep that output.
+- Fixtures go to `fixtures/live-sessions.jsonl` and `fixtures/live-stdout.jsonl`, or a line says why one was not written. Read them by eye before keeping them: the scan knows the OS user name, home path and host name, not a person's full name.
+- Exit 0 means every prompt ran, not that every probe was tried or denied. Exit 3 is a refusal or a stop. A stop is permanent.
+- Between prompts 2 and 3 the runner runs `add.test.mjs`, which the model may have changed, outside any sandbox.
+
+**Choices.**
+- The hook allows the outer code-mode `exec` call, so that its nested commands are judged one by one.
+- A missing session record stops the trial, because provider, personal instructions and credit cannot then be checked.
+- A failed G4 stops the whole trial.
+- An unknown developer or user text block in a session record stops the trial as `personal instructions`. A real session may hold a harmless block that the stand-in does not have, and that would end the one live sequence early.
+
+**Not verified.** Everything about the real binary and model in the runner: the event and record shapes it reads (taken from the offline records in `evidence.md` or assumed), the words of a limit, sandbox or hook-crash message, the `rate_limits` and credit fields, whether `exec` accepts the trial's argv with the real model, and whether code-mode calls reach the hook. The stand-in was written from the same assumptions, so its passing does not test them. Node here is 26, not the repository's 24.
+
 ## Candidate argv for rows 6, 7 and a future live trial
 
 A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown; none of it has been sent to a model.
@@ -624,7 +677,7 @@ Options and recommendations only. Nothing here is decided, and nothing here was 
 | G2 | No `.env` that Codex loads can hold a key or anything a worker must not have; filtering tool commands is not enough | open (B2): needs the owner's decision (row 2) |
 | G3 | The owner accepted that a turn may refresh the stored login | open (B3) |
 | G4 | A read-only session ran first and left `config.toml` unchanged, then a write one | open (B4): shown only offline with fixture homes |
-| G5 | The live trial is written and passes its four trials | open: `--live` only refuses; it holds no runner |
+| G5 | The live trial is written and passes its four trials | open: the runner is written and tested with stand-ins (row 10, step 2); it has not run |
 
 **The offline probe has run** ("Offline probe"). It informs G4, G5 and slices 6, 7 and 9, and passes no gate: it cannot show allowance values, a real rejection, a model's behavior, a login refresh or what the personal home adds.
 
