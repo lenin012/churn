@@ -552,6 +552,7 @@ export async function launchAttempt(
       runId: id,
       role,
       worktree: worktree.path,
+      repo,
       runDir,
       briefPath,
       message: session?.resumes ? "next" : "start",

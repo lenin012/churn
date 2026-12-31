@@ -1,0 +1,209 @@
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, sep } from "node:path";
+import type { AnnouncedSession, LateSessionAdapter, Role, Side } from "@churn/contracts";
+import { fileDiffRules } from "./claude-code.ts";
+import { readCodexDirection } from "./codex-direction.ts";
+import { type HookRules, hookSettings, sandboxSettings, unknownRules } from "./codex-hook.ts";
+
+type Env = Record<string, string | undefined>;
+
+const featuresOff = [
+  "apps", "plugins", "remote_plugin", "shell_snapshot", "multi_agent", "image_generation", "browser_use",
+  "computer_use", "goals", "memories", "skill_mcp_dependency_install",
+];
+
+const settingsOff = [
+  'approval_policy="never"', 'web_search="disabled"', "agents.enabled=false", "project_doc_max_bytes=0",
+  "skills.include_instructions=false", "skills.bundled.enabled=false",
+];
+
+const codexHome = (env: Env) => env.CODEX_HOME || (env.HOME ? join(env.HOME, ".codex") : "");
+
+/** The real path, or the path itself of something that does not exist. */
+function real(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/** Why a Codex agent may not start on this installation with this environment. */
+export function codexProblem(side: Side | undefined, env: Env): string | undefined {
+  if (side === "work") return "Codex does not run on a work installation, which has no gateway route for it";
+  const given = codexHome(env);
+  let home: string;
+  try {
+    if (!isAbsolute(given)) throw new Error("relative");
+    home = realpathSync(given);
+    if (!statSync(home).isDirectory()) throw new Error("not a directory");
+  } catch {
+    return "the Codex home is not an existing folder with an absolute path; set CODEX_HOME to one, or create ~/.codex";
+  }
+  // Codex loads both, so a link must not bring in what is kept elsewhere.
+  for (const name of ["AGENTS.md", ".env"]) {
+    const fix = `replace it with a file inside the Codex home`;
+    try {
+      const path = join(home, name);
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+      if (!realpathSync(path).startsWith(home + sep)) return `${name} in the Codex home links outside it; ${fix}`;
+    } catch {
+      return `${name} in the Codex home cannot be followed; ${fix}`;
+    }
+  }
+  return undefined;
+}
+
+/** What a worker's shell and hook may not read, as concrete paths. */
+function protectedPaths(state: string, config: string, home: string): string[] {
+  const list = (path: string) => {
+    try {
+      return readdirSync(path);
+    } catch {
+      return [];
+    }
+  };
+  const databases = (root: string) =>
+    ["token", "churn.sqlite", "churn.sqlite-wal", "churn.sqlite-shm"].map((name) => join(root, name));
+  return [
+    ...databases(state),
+    ...list(join(state, "projects")).flatMap((project) => databases(join(state, "projects", project))),
+    ...list(state).filter((name) => name.startsWith("daemon.")).map((name) => join(state, name)),
+    join(state, "definitions"),
+    config,
+    join(home, ".env"),
+  ];
+}
+
+function instructions(role: Role, diffs: boolean, skills: string[]) {
+  const { access, allow, deny } = role.permissions;
+  const listed = (rules: string[]) => rules.map((rule) => `- \`${rule}\``).join("\n");
+  return [
+    ...role.guidance.map((g) => `# ${g.path}\n\n${g.text}`),
+    role.instructions,
+    "# Shell commands",
+    "These are this launch's shell rules. `*` stands for any text; type the rest of a rule exactly.",
+    allow.length ? `Allowed:\n\n${listed(allow)}` : "Allowed by the role: none.",
+    ...(diffs ? ["Also allowed: each one-file diff command, exactly as your brief gives it."] : []),
+    "Also allowed: commands that only read, such as `cat`, `ls`, `grep`, `rg`, `find` and `sed -n`.",
+    ...(deny.length ? [`Refused by the role, even where an allowed rule matches:\n\n${listed(deny)}`] : []),
+    "Always refused: `git commit`, `git push`, `git merge`, `wt`, `hc`, `.env` files, the factory's state and " +
+      "configuration, output redirected to a file, variable assignments and expansions, and any other command. " +
+      "A pipe or chain is judged part by part, and if one part may not run, none of it runs.",
+    ...(access === "write" ? ["Change files only with `apply_patch`."] : []),
+    "`churn check` and `churn rm` are not available here.",
+    ...(skills.length ? [`# Skills\n\nRead a skill's files when its task fits:\n\n${listed(skills)}`] : []),
+  ].join("\n\n");
+}
+
+/** A version 7 UUID, whose first 48 bits are the time that it was made. */
+const uuid7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Where Codex records the session of this ID, if exactly one file is there and says that it is that session's. */
+function sessionFile(env: Env, id: string): string | undefined {
+  const home = realpathSync(codexHome(env));
+  const second = Math.floor(parseInt(id.replace("-", "").slice(0, 12), 16) / 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  // The name holds the local time, which may be rounded otherwise than the ID's.
+  const found = [-1, 0, 1].flatMap((offset) => {
+    const time = new Date((second + offset) * 1000);
+    const [year, month, day] = [String(time.getFullYear()), two(time.getMonth() + 1), two(time.getDate())];
+    const clock = [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join("-");
+    const path = join(home, "sessions", year, month, day, `rollout-${year}-${month}-${day}T${clock}-${id}.jsonl`);
+    return lstatSync(path, { throwIfNoEntry: false }) ? [path] : [];
+  });
+  if (found.length !== 1 || realpathSync(found[0]) !== found[0]) return undefined;
+  const meta = JSON.parse(readFileSync(found[0], "utf8").split("\n", 1)[0]);
+  return meta.type === "session_meta" && meta.payload?.id === id ? found[0] : undefined;
+}
+
+export function createCodexAdapter(env: NodeJS.ProcessEnv = process.env): LateSessionAdapter {
+  const home = env.HOME || homedir();
+  const config = env.CHURN_CONFIG_DIR || join(home, ".config/churn");
+  let announced: string | undefined;
+
+  return {
+    harness: "codex",
+
+    async prepare(request) {
+      const { role } = request;
+      const { access, unlisted, allow, deny } = role.permissions;
+      if (role.hooks.length) throw new Error(`a Codex role takes no hooks, and ${role.name} has some`);
+      if (Object.keys(role.mcpServers).length) {
+        throw new Error(`a Codex role takes no MCP servers, and ${role.name} has some`);
+      }
+      if (unlisted !== "deny") throw new Error(`a Codex role must deny unlisted actions, and ${role.name} does not`);
+      const unknown = unknownRules(allow, deny);
+      if (unknown.length) throw new Error(`Codex cannot enforce these rules of ${role.name}: ${unknown.join(", ")}`);
+
+      mkdirSync(request.runDir, { recursive: true });
+      const runDir = realpathSync(request.runDir);
+      const brief = realpathSync(request.briefPath);
+      const worktree = realpathSync(request.worktree);
+      const diffs = fileDiffRules(request);
+      const rules: HookRules = {
+        access,
+        worktree,
+        protected: protectedPaths(
+          real(dirname(dirname(request.churnPath))),
+          real(config),
+          real(codexHome({ HOME: home, ...request.account.env })),
+        ),
+        allow: [...allow, ...diffs],
+        deny,
+      };
+      const rulesPath = join(runDir, "codex-rules.json");
+      writeFileSync(rulesPath, `${JSON.stringify(rules, null, 2)}\n`);
+      rmSync(join(runDir, "skills"), { recursive: true, force: true });
+      const skills = role.skills.flatMap((skill) =>
+        Object.entries(skill.files).map(([file, text]) => {
+          const path = join(runDir, "skills", skill.name, file);
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, text);
+          return path;
+        }),
+      );
+
+      const settings = [
+        ...settingsOff,
+        ...sandboxSettings(rules),
+        `projects={${JSON.stringify(real(request.repo))}={trust_level="untrusted"}}`,
+        `developer_instructions=${JSON.stringify(instructions(role, diffs.length > 0, skills))}`,
+        ...hookSettings(rulesPath),
+      ];
+      return {
+        argv: [
+          "codex", "exec", "--ignore-user-config", "--ignore-rules", "--json", "-o", join(runDir, "last-message.txt"),
+          "--model", role.harness.model,
+          ...(role.harness.effort ? ["--effort", role.harness.effort] : []),
+          "--cd", worktree,
+          ...featuresOff.flatMap((name) => ["--disable", name]),
+          ...settings.flatMap((setting) => ["-c", setting]),
+          `Read the brief at ${brief} and do what it says.`,
+        ],
+        env: {},
+      };
+    },
+
+    direction: readCodexDirection,
+
+    async isTrusted() {
+      return undefined;
+    },
+
+    announcedSession(line, agentEnv): AnnouncedSession | undefined {
+      try {
+        if (announced === undefined) {
+          const event = JSON.parse(line);
+          if (event.type !== "thread.started" || !uuid7.test(event.thread_id)) return undefined;
+          announced = event.thread_id as string;
+        }
+        const transcriptPath = sessionFile(agentEnv, announced);
+        return transcriptPath ? { sessionId: announced, transcriptPath } : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}

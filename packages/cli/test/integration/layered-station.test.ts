@@ -195,7 +195,7 @@ test("an implementer may name files only for its checks with files", async () =>
     const briefPath = join(runDir, "brief.md");
     writeFileSync(briefPath, "# Run\n");
     await createClaudeCodeAdapter(process.env).prepare({
-      runId: "t/adapter/coder/1", role: loaded.definition.roles.coder!, worktree: repo, runDir, briefPath,
+      runId: "t/adapter/coder/1", role: loaded.definition.roles.coder!, worktree: repo, repo, runDir, briefPath,
       sessionId: "11111111-2222-4333-8444-555555555555", message: "start", churnPath: join(root, "state/bin/churn"),
       account: { env: {}, secretEnv: {} }, namesFilesOf,
     });

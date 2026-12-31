@@ -25,6 +25,7 @@ export function sandbox(role: Role) {
     runId: "churn-1/implement/1",
     role,
     worktree,
+    repo: join(root, "repo"),
     runDir,
     briefPath,
     sessionId,

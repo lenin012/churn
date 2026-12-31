@@ -67,7 +67,7 @@ type AgentEnd = {
 
 /** What the wrapper of a late-bound start does with the agent's stdout. */
 type LateBinding = {
-  announced: (line: string) => AnnouncedSession | undefined;
+  announced: (line: string, env: NodeJS.ProcessEnv) => AnnouncedSession | undefined;
   keepSession: (session: AnnouncedSession) => Promise<void>;
 };
 
@@ -291,7 +291,7 @@ async function runAgent(
   let failure: string | undefined;
   /** Says whether this line ends the search for the agent's session. */
   const bind = async (line: string) => {
-    const session = late!.announced(line);
+    const session = late!.announced(line, env);
     if (!session) return false;
     try {
       await late!.keepSession(session);
@@ -537,8 +537,8 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
   const lateBinding = (): LateBinding => {
     const adapter = adapterOf(record.harness!);
     return {
-      announced: (line) => {
-        const session = "announcedSession" in adapter ? adapter.announcedSession(line) : undefined;
+      announced: (line, env) => {
+        const session = "announcedSession" in adapter ? adapter.announcedSession(line, env) : undefined;
         return session?.sessionId && isAbsolute(session.transcriptPath) ? session : undefined;
       },
       // The file first: it is what a reconcile completes the row from.

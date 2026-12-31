@@ -5,6 +5,7 @@ export interface LaunchRequest {
   runId: RunId;
   role: Role;
   worktree: string;
+  repo: string; // the main checkout
   runDir: string; // absolute; the adapter writes its generated files here
   briefPath: string; // absolute
   sessionId: string; // UUID; the adapter resumes the session if its transcript exists, else starts it
@@ -91,6 +92,9 @@ export interface AnnouncedSession {
 /** An adapter whose agent chooses its session only after it starts (ADR 0119). It always starts a new one. */
 export interface LateSessionAdapter extends Omit<AgentAdapter, "prepare"> {
   prepare(request: Omit<LaunchRequest, "sessionId">): Promise<Launch & { transcriptPath?: undefined }>;
-  /** The session that this whole line of stdout announces, if it does. Never throws, searches or guesses. */
-  announcedSession(line: string): AnnouncedSession | undefined;
+  /**
+   * The session that this whole line of stdout announces, if it does. `env` is the agent's effective environment.
+   * Never throws, searches or guesses.
+   */
+  announcedSession(line: string, env: Record<string, string | undefined>): AnnouncedSession | undefined;
 }

@@ -84,7 +84,7 @@ export function fileDiffCommand(from: string, to: string, path: string): string 
 }
 
 /** The exact rule of each one-file diff that the launch may run. */
-function fileDiffRules({ fileDiffs }: LaunchRequest): string[] {
+export function fileDiffRules({ fileDiffs }: Pick<LaunchRequest, "fileDiffs">): string[] {
   if (!fileDiffs) return [];
   const { from, to, paths } = fileDiffs;
   return paths.map((path) => {

@@ -78,6 +78,7 @@ test("a worker gets the home's guidance and hooks, and may not edit the home", a
     runId: "o/hooked/1",
     role: definition.roles.hooked!,
     worktree: repo,
+    repo,
     runDir,
     briefPath: join(runDir, "brief.md"),
     sessionId: "11111111-1111-4111-8111-111111111111",
