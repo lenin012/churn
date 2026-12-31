@@ -89,7 +89,8 @@ function instructions(role: Role, diffs: boolean, skills: string[]) {
     "Also allowed: commands that only read, such as `cat`, `ls`, `grep`, `rg`, `find` and `sed -n`.",
     ...(deny.length ? [`Refused by the role, even where an allowed rule matches:\n\n${listed(deny)}`] : []),
     "Always refused: `git commit`, `git push`, `git merge`, `wt`, `hc`, `.env` files, the factory's state and " +
-      "configuration, output redirected to a file, variable assignments and expansions, and any other command. " +
+      "configuration, output redirected to a file, variable assignments and expansions, `cd` before another command, " +
+      "and any other command. " +
       "A pipe or chain is judged part by part, and if one part may not run, none of it runs.",
     ...(access === "write" ? ["Change files only with `apply_patch`."] : []),
     "`churn check` and `churn rm` are not available here.",
@@ -142,14 +143,13 @@ export function createCodexAdapter(env: NodeJS.ProcessEnv = process.env): LateSe
       const brief = realpathSync(request.briefPath);
       const worktree = realpathSync(request.worktree);
       const diffs = fileDiffRules(request);
+      const roots = [dirname(dirname(request.churnPath)), config, codexHome({ HOME: home, ...request.account.env })] as const;
+      const [state, configDir, codex] = roots.map(real);
       const rules: HookRules = {
         access,
         worktree,
-        protected: protectedPaths(
-          real(dirname(dirname(request.churnPath))),
-          real(config),
-          real(codexHome({ HOME: home, ...request.account.env })),
-        ),
+        // The hook compares paths as they are typed, so it needs both spellings of a linked one.
+        protected: [...new Set([...protectedPaths(state, configDir, codex), ...protectedPaths(...roots)])],
         allow: [...allow, ...diffs],
         deny,
       };

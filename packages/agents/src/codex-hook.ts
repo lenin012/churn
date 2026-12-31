@@ -105,8 +105,8 @@ function split(command: string): Simple[] | string {
     redirects = false;
     return undefined;
   };
-  // What `$` expands, so that it is not the character itself.
-  const expands = (next: string | undefined) => next !== undefined && /[A-Za-z0-9_({[@*#?$!-]/.test(next);
+  // What `$` expands, so that it is not the character itself: also zsh's flags, and a name after a line continuation.
+  const expands = (next: string | undefined) => next !== undefined && /[A-Za-z0-9_({[@*#?$!=~^+\\-]/.test(next);
 
   for (let i = 0; i < command.length; i++) {
     const char = command[i];
@@ -161,6 +161,8 @@ function split(command: string): Simple[] | string {
       // A comment would hide what follows from this reading, or from the shell's.
       if ("`(){}".includes(char) || (word === undefined && (char === "=" || char === "#"))) return uncertain;
       if (char === "$" && (expands(next) || next === "'" || next === '"')) return uncertain;
+      // `~name`, `~+` and the like are folders that this reading does not know.
+      if (char === "~" && (word === undefined || word.endsWith("=")) && !/[\s/;&|<>]/.test(next ?? " ")) return uncertain;
       add(char, i);
     }
   }
@@ -174,7 +176,7 @@ const refused = new Set([
 ]);
 /** The options of each interpreter that take code, or read it from the terminal. */
 const interpreters: Record<string, RegExp> = {
-  node: /^(-[pei]+$|--eval|--print|--interactive)/,
+  node: /^(-[pei]+$|--eval|--print|--interactive|inspect$)/,
   bun: /^(-[pei]+$|--eval|--print|--interactive|repl$)/,
   deno: /^(-[pei]+$|--eval|--print|eval$|repl$)/,
   python: /^-[A-Za-z]*[ci]/,
@@ -200,7 +202,22 @@ function reads(name: string, args: string[]): boolean {
   return readers.has(name);
 }
 
-function judgeSimple(rules: HookRules, cwd: string, command: string, simple: Simple): string | undefined {
+/** The arguments of an interpreter up to its script: those after it are the script's own. */
+function interpreterArgs(name: string, args: string[]): string[] {
+  // Their first word may be a subcommand, with options after it.
+  if (name === "bun" || name === "deno") return args;
+  // A word right after an option may be that option's value.
+  const script = args.findIndex((arg, i) => !arg.startsWith("-") && !args[i - 1]?.startsWith("-"));
+  return script < 0 ? args : args.slice(0, script + 1);
+}
+
+function judgeSimple(
+  rules: HookRules,
+  cwd: string,
+  command: string,
+  simple: Simple,
+  last: boolean,
+): string | undefined {
   const { words, targets, end } = simple;
   const values = words.map((word) => word.value);
   for (const target of targets) {
@@ -217,15 +234,23 @@ function judgeSimple(rules: HookRules, cwd: string, command: string, simple: Sim
     if (args[0].startsWith("-") || args[0].includes("=")) {
       return "a wrapper may not take options or assignments";
     }
-    return judgeSimple(rules, cwd, command, { words: words.slice(1), targets, start: words[1].at, end });
+    return judgeSimple(rules, cwd, command, { words: words.slice(1), targets, start: words[1].at, end }, last);
   }
   if (shells.has(name)) {
     if (args.length !== 2 || (args[0] !== "-c" && args[0] !== "-lc")) return "a shell may only run one command string";
     return judgeCommand(rules, cwd, args[1]);
   }
   if (refused.has(name)) return "the program is never allowed";
+  // The paths of a later command would be read from another folder than the one they are judged in.
+  if (!last && ["cd", "chdir", "pushd", "popd"].includes(name)) return "no command may follow a change of folder";
+  // The shell may evaluate a number in these as arithmetic, which runs a substitution in it even when quoted.
+  if (["printf", "test", "["].includes(name) && args.some((arg) => /\$\(|`/.test(arg))) return uncertain;
   const inline = interpreters[name];
-  if (inline && (args.every((arg) => arg.startsWith("-")) || args.some((arg) => arg === "-" || inline.test(arg)))) {
+  if (
+    inline &&
+    (args.every((arg) => arg.startsWith("-")) ||
+      interpreterArgs(name, args).some((arg) => arg === "-" || inline.test(arg)))
+  ) {
     return "an interpreter may only run a script file";
   }
   if (name === "wt" || name === "hc" || name === "churn") return "the program belongs to the factory";
@@ -258,8 +283,8 @@ function judgeSimple(rules: HookRules, cwd: string, command: string, simple: Sim
 function judgeCommand(rules: HookRules, cwd: string, command: string): string | undefined {
   const commands = split(command);
   if (typeof commands === "string") return commands;
-  for (const simple of commands) {
-    const problem = judgeSimple(rules, cwd, command, simple);
+  for (const [i, simple] of commands.entries()) {
+    const problem = judgeSimple(rules, cwd, command, simple, i === commands.length - 1);
     if (problem) return problem;
   }
   return undefined;

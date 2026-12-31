@@ -148,6 +148,17 @@ test("writes the rules that the hook judges by", async () => {
   assert.ok(!rules.protected.some((path: string) => box.request.briefPath.startsWith(path)));
 });
 
+test("protects a linked folder under both of its paths", async () => {
+  const box = sandbox(reader);
+  const kept = join(temporary(), "config");
+  mkdirSync(kept);
+  symlinkSync(kept, join(box.root, "config"));
+  await box.adapter.prepare(box.request);
+  const rules = JSON.parse(readFileSync(join(box.runDir, "codex-rules.json"), "utf8"));
+  for (const path of [kept, join(box.root, "config")]) assert.ok(rules.protected.includes(path), path);
+  assert.equal(new Set(rules.protected).size, rules.protected.length);
+});
+
 test("refuses a role that Codex cannot hold to", async () => {
   const { permissions } = reader;
   const cases: [Partial<Role>, RegExp][] = [

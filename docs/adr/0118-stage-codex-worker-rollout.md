@@ -41,7 +41,7 @@ The groundwork therefore ships before any Codex turn. This ADR keeps apart what 
 - Codex is personal only, with the installation account's login. There is no factory-only home and no account for each role.
 - New Codex workers are held at 95 % used. The meter is treated as shared, so the rest is left to pi's foreman, curator and lead.
 
-### Permitted later trial, not run here
+### Permitted live trial
 
 A live trial is allowed only after the `AGENTS.md` and `.env` links in the personal Codex home are replaced by files inside that home. It uses the personal subscription only, with US$0 of API credit, no API key or per-use route, and no work installation. It may refresh the stored login.
 
