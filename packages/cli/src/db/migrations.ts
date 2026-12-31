@@ -722,4 +722,9 @@ export const migrations = [
    ALTER TABLE home_patches ADD COLUMN tree TEXT;`,
   // The finding records of a review, as JSON (ADR 0114). NULL is a report without records: no backfill.
   `ALTER TABLE attempts ADD COLUMN findings TEXT;`,
+  // The model, effort and account that were configured at the launch (ADR 0118), not what the provider resolved. NULL is
+  // unset or not recorded: no backfill.
+  `ALTER TABLE attempts ADD COLUMN launch_model TEXT;
+   ALTER TABLE attempts ADD COLUMN launch_effort TEXT;
+   ALTER TABLE attempts ADD COLUMN launch_account TEXT;`,
 ];

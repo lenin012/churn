@@ -46,6 +46,9 @@ export interface AttemptRecord {
   role: string;
   /** The role's harness type. Without it the attempt is charged, whatever ended it. */
   harness?: string;
+  /** The role's model and effort as configured at this launch (ADR 0118), not what the provider resolved. */
+  model?: string;
+  effort?: string;
   /** Set when the agent reaches its model through the account's gateway. It holds no secret. */
   gateway?: true;
   /** The prompt cache lifetime requested at this launch (ADR 0108). Only of Claude Code, and only where the role has one. */
@@ -557,6 +560,8 @@ export async function launchAttempt(
       id,
       role: role.name,
       harness: role.harness.type,
+      model: role.harness.model,
+      effort: role.harness.effort,
       gateway: (factory.config.side === "work" && role.harness.type === "claude-code") || undefined,
       promptCacheTtl: role.harness.type === "claude-code" ? role.promptCacheTtl : undefined,
       repo,
@@ -594,7 +599,9 @@ export async function launchAttempt(
       target: definition.merge.target,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
-    setSession(db, id, session.sessionId, record.resumes !== undefined, role.harness.type, record.promptCacheTtl);
+    setSession(db, id, session.sessionId, record.resumes !== undefined, role.harness.type, record.promptCacheTtl, {
+      model: role.harness.model, effort: role.harness.effort, account: definition.account,
+    });
     writeShim(paths.churn);
 
     const request: HcRunRequest = {

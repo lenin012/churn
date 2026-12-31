@@ -511,9 +511,15 @@ export function setLaunched(db: Db, attemptId: string): void {
 
 export function setSession(
   db: Db, attemptId: string, sessionId: string, resumed: boolean, harness: string, promptCacheTtl?: "5m" | "1h",
+  configured?: { model: string; effort?: string; account: string },
 ) {
-  db.prepare("UPDATE attempts SET session_id = ?, resumed = ?, harness = ?, prompt_cache_ttl = ? WHERE attempt_id = ?")
-    .run(sessionId, Number(resumed), harness, promptCacheTtl ?? null, attemptId);
+  db.prepare(
+    `UPDATE attempts SET session_id = ?, resumed = ?, harness = ?, prompt_cache_ttl = ?, launch_model = ?,
+       launch_effort = ?, launch_account = ? WHERE attempt_id = ?`,
+  ).run(
+    sessionId, Number(resumed), harness, promptCacheTtl ?? null, configured?.model ?? null, configured?.effort ?? null,
+    configured?.account ?? null, attemptId,
+  );
 }
 
 /** The attempt of the order that ran before this one, leaving out those that did not start. */
