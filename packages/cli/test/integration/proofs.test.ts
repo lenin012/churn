@@ -47,8 +47,8 @@ x-churn:
     failing: { run: "echo failing $(git branch --show-current) >> ${root}/ran; exit 1" }
     rewrite: { run: "echo rewrite $(git branch --show-current) >> ${root}/ran; echo changed > a.txt" }
     inherits:
-      run: "echo named=\${NAMED_VAR-unset} dropped=\${DROPPED_VAR-unset} other=\${OTHER_VAR-unset}"
-      inheritEnv: [NAMED_VAR, DROPPED_VAR]
+      run: "echo named=\${NAMED_VAR-unset} dropped=\${DROPPED_VAR-unset} other=\${OTHER_VAR-unset} openai=\${OPENAI_API_KEY-unset} codex=\${CODEX_HOME-unset}"
+      inheritEnv: [NAMED_VAR, DROPPED_VAR, OPENAI_API_KEY, CODEX_HOME]
 blueprint:
   worker: foreman
   start:
@@ -323,7 +323,7 @@ test("a worker's check is handed only declared variables, without what the accou
   writeFileSync(begin, "");
   const wrapper = spawn(process.execPath, [cli, "attempt", runDir], {
     cwd: json(runDir, "attempt.json").worktree,
-    env: { ...process.env, NAMED_VAR: "yes", DROPPED_VAR: "yes", OTHER_VAR: "yes" },
+    env: { ...process.env, NAMED_VAR: "yes", DROPPED_VAR: "yes", OTHER_VAR: "yes", OPENAI_API_KEY: "test-key", CODEX_HOME: "/test-codex" },
     stdio: "ignore",
   });
   const exited = once(wrapper, "exit");
@@ -333,7 +333,8 @@ test("a worker's check is handed only declared variables, without what the accou
       .map((pid) => spawnSync("ps", ["eww", "-o", "command=", "-p", pid], { encoding: "utf8" }).stdout)
       .find((shown) => shown.includes("CHURN_CHECK_ENV=")), "the agent's environment");
     assert.match(handed, /"NAMED_VAR":"yes"/);
-    assert.doesNotMatch(handed, /"(OTHER_VAR|DROPPED_VAR)":/);
+    assert.doesNotMatch(handed, /"(OTHER_VAR|DROPPED_VAR|OPENAI_API_KEY|CODEX_HOME)":/);
+    assert.doesNotMatch(handed, /OPENAI_API_KEY=/);
   } finally {
     writeFileSync(release, "");
     await exited;
@@ -341,7 +342,7 @@ test("a worker's check is handed only declared variables, without what the accou
   assert.equal(wrapper.exitCode, 0);
   const [proof] = proofs("heir");
   assert.equal(proof.log_path.startsWith(join(runDir, "checks")), true);
-  assert.equal(readFileSync(proof.log_path, "utf8"), "named=yes dropped=unset other=unset\n");
+  assert.equal(readFileSync(proof.log_path, "utf8"), "named=yes dropped=unset other=unset openai=unset codex=unset\n");
 });
 
 /** Holds the signing's process id from when it hangs. */

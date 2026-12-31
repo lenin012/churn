@@ -49,6 +49,9 @@ const CACHE_VARIABLES = [
 /** Variables of the model and its harness, which only the account may set. */
 const AGENT_VARIABLES = /^(ANTHROPIC_|CLAUDE)/;
 
+/** Outside a work installation, no worker or check of one inherits OpenAI's or Codex's variables (ADR 0118). */
+const isOpenAiVariable = (config: UserConfig, name: string) => config.side !== "work" && /^(OPENAI_|CODEX_)/.test(name);
+
 /** The gateway's credential, in the order in which it is chosen. */
 const GATEWAY_TOKENS = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] as const;
 
@@ -122,8 +125,8 @@ const dropsVariable = ({ dropEnv = [] }: UserConfig["accounts"][string], name: s
   dropEnv.some((entry) => (entry.endsWith("*") ? name.startsWith(entry.slice(0, -1)) : name === entry));
 
 /**
- * The environment of a check that a worker asks for: `inherited` without the agent's login, secrets, and mark, and
- * without what the account's `dropEnv` names.
+ * The environment of a check that a worker asks for: `inherited` without the agent's login, secrets, and mark,
+ * without what the account's `dropEnv` names, and outside a work installation without OpenAI's and Codex's variables.
  */
 export function checkEnvironment(config: UserConfig, options: LaunchOptions, inherited = process.env): NodeJS.ProcessEnv {
   const account = config.accounts[options.account]!;
@@ -137,7 +140,8 @@ export function checkEnvironment(config: UserConfig, options: LaunchOptions, inh
   if (config.side !== undefined) removed.delete("HC_SESSION");
   return Object.fromEntries(
     Object.entries(inherited).filter(
-      ([name]) => !AGENT_VARIABLES.test(name) && !removed.has(name) && !dropsVariable(account, name),
+      ([name]) =>
+        !AGENT_VARIABLES.test(name) && !isOpenAiVariable(config, name) && !removed.has(name) && !dropsVariable(account, name),
     ),
   );
 }
@@ -170,7 +174,11 @@ export function launchEnvironment(
   const withheld = driver ? [] : driverVariables(config);
   const env = Object.fromEntries(
     Object.entries(inherited).filter(
-      ([name]) => !AGENT_VARIABLES.test(name) && !withheld.includes(name) && !dropsVariable(account, name),
+      ([name]) =>
+        !AGENT_VARIABLES.test(name) &&
+        (driver || !isOpenAiVariable(config, name)) &&
+        !withheld.includes(name) &&
+        !dropsVariable(account, name),
     ),
   );
   Object.assign(env, account.env, driver ? config.driver?.env : undefined);

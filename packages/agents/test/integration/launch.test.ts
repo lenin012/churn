@@ -29,26 +29,27 @@ function setup() {
     allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
   };
   const inherited = { ANTHROPIC_API_KEY: "old-key", ANTHROPIC_BASE_URL: "x", CLAUDECODE: "1", CLAUDE_CODE_X: "y", KEPT: "yes" };
-  const run = (account: string, { cwd = root, secrets = [] as string[], program = "claude" } = {}) =>
+  const run = (account: string, { cwd = root, secrets = [] as string[], program = "claude", extra = {} as Record<string, string> } = {}) =>
     spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), main, JSON.stringify(config), account, JSON.stringify(secrets), program, "--model", "a b"], {
       cwd,
-      env: { ...inherited, PATH: [root, "/usr/bin"].join(delimiter) },
+      env: { ...inherited, ...extra, PATH: [root, "/usr/bin"].join(delimiter) },
       encoding: "utf8",
     });
   const started = () => (existsSync(join(root, "started")) ? JSON.parse(readFileSync(join(root, "started"), "utf8")) : undefined);
-  return { root, work, run, started };
+  return { root, work, config, run, started };
 }
 
 test("replaces itself with the agent on the account's variables only", () => {
-  const { run, started } = setup();
-  const result = run("personal", { secrets: ["DEPLOY"] });
+  const { config, run, started } = setup();
+  config.accounts.personal!.env.CODEX_HOME = "/codex";
+  const result = run("personal", { secrets: ["DEPLOY"], extra: { OPENAI_API_KEY: "paid", CODEX_HOME: "/other" } });
   assert.equal(result.status, 0, result.stderr);
   const { env, argv, pid } = started();
   assert.equal(pid, result.pid);
   assert.deepEqual(argv, ["--model", "a b"]);
-  const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|KEPT|DEPLOY|CHURN_WORKER)/.test(name)));
+  const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|OPENAI_|CODEX_|KEPT|DEPLOY|CHURN_WORKER)/.test(name)));
   // The token's source variable is read before it is removed.
-  assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", ANTHROPIC_AUTH_TOKEN: "old-key", DEPLOY: "from-command", KEPT: "yes", CHURN_WORKER: "1" });
+  assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", CODEX_HOME: "/codex", ANTHROPIC_AUTH_TOKEN: "old-key", DEPLOY: "from-command", KEPT: "yes", CHURN_WORKER: "1" });
 });
 
 test("a check gets the environment without the agent's login, secrets, and mark", () => {
@@ -292,6 +293,41 @@ test("a role secret cannot override the gateway, and only work Claude is gated",
   assert.match(refusal(() => launched({ secrets: ["ANTHROPIC_BASE_URL"] })), /role secret "ANTHROPIC_BASE_URL"/);
   const bare = gateway({ env: {}, secretEnv: {} });
   assert.equal(bare.launched({ harness: "stub" }).ANTHROPIC_AUTH_TOKEN, undefined);
+});
+
+test("outside a work installation, workers and checks inherit no OpenAI or Codex variable", () => {
+  const dir = realpathSync(tmpdir());
+  const scrubbed = { OPENAI_API_KEY: "paid", OPENAI_BASE_URL: "elsewhere", CODEX_HOME: "/other", CODEX_API_KEY: "paid" };
+  const kept = { OPENAI: "yes", CODEX: "yes", MY_CODEX_HOME: "yes", MY_OPENAI_API_KEY: "yes" };
+  const inherited = { ...scrubbed, ...kept };
+  const options = { account: "personal", secrets: [] as string[] };
+  const config: UserConfig = {
+    factories: [],
+    accounts: { personal: { env: {}, secretEnv: {} } },
+    trees: [{ path: dir, accounts: ["personal"] }],
+    secrets: { key: { command: ["/bin/echo", "declared"] }, OPENAI_API_KEY: { command: ["/bin/echo", "role"] } },
+    maxWorkers: 3,
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
+  };
+
+  for (const side of [undefined, "personal"] as const) {
+    const sided: UserConfig = side === undefined ? config : { ...config, side };
+    assert.deepEqual(launchEnvironment(sided, options, inherited, { dir }), { ...kept, CHURN_WORKER: "1" });
+    assert.deepEqual(checkEnvironment(sided, options, inherited), kept);
+    assert.deepEqual(launchEnvironment(sided, options, inherited, { dir, driver: true }), inherited);
+
+    const own = (account: UserConfig["accounts"][string], secrets: string[] = []) =>
+      launchEnvironment({ ...sided, accounts: { personal: account } }, { ...options, secrets }, inherited, { dir });
+    assert.equal(own({ env: { CODEX_HOME: "/codex" }, secretEnv: {} }).CODEX_HOME, "/codex");
+    assert.equal(own({ env: {}, secretEnv: { OPENAI_API_KEY: "key" } }).OPENAI_API_KEY, "declared");
+    assert.equal(own({ env: {}, secretEnv: {} }, ["OPENAI_API_KEY"]).OPENAI_API_KEY, "role");
+  }
+
+  const work = gateway().config;
+  const atWork = { account: "work", secrets: [] };
+  const worker = launchEnvironment(work, atWork, inherited, { dir });
+  assert.deepEqual(Object.fromEntries(Object.keys(inherited).map((name) => [name, worker[name]])), inherited);
+  assert.deepEqual(checkEnvironment(work, atWork, inherited), inherited);
 });
 
 test("starts nothing when it may not", () => {
