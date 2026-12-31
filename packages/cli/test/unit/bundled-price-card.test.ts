@@ -14,14 +14,23 @@ const rates = (input: number, output: number, fiveMinutes: number, oneHour: numb
   cache_read_input_token_cost: cacheRead,
 });
 
-test("the bundled card has the owner's rates for the factory models", () => {
+test("the bundled card has LiteLLM's rates for the factory models", () => {
   assert.deepEqual(bundledCard().models, {
     "claude-opus-5-6": rates(0.000004, 0.00002, 0.000005, 0.000008, 0.0000002),
     "claude-sonnet-5-6": rates(0.000002, 0.00001, 0.0000025, 0.000004, 0.0000001),
     "claude-fable-5-2": rates(0.000008, 0.00004, 0.00001, 0.000016, 0.0000002),
     "claude-haiku-5-5": rates(0.0000001, 0.0000005, 0.000000125, 0.0000002, 0.00000001),
-    "gpt-6.2-sol": rates(0.000002, 0.00001, 0.0000025, undefined, 0.0000001),
+    "gpt-5.6-luna": rates(0.0000002, 0.0000012, 0.00000025, undefined, 0.00000002),
+    "gpt-5.6-terra": rates(0.000002, 0.000012, 0.0000025, undefined, 0.0000002),
+    "gpt-5.6-sol": rates(0.000005, 0.00003, 0.00000625, undefined, 0.0000005),
     "gpt-6-luna": rates(0.0000001, 0.0000005, 0.000000125, undefined, 0.00000001),
+    "gpt-6-sol": rates(0.000002, 0.00001, 0.0000025, undefined, 0.0000002),
+    "gpt-6-astra": rates(0.00001, 0.00005, 0.0000125, undefined, 0.000001),
+    "gpt-6.1-terra": rates(0.000001, 0.000005, 0.00000125, undefined, 0.00000005),
+    "gpt-6.1-sol": rates(0.000002, 0.00001, 0.0000025, undefined, 0.0000001),
+    "gpt-6.2-sol": rates(0.000002, 0.00001, 0.0000025, undefined, 0.0000001),
+    "gpt-6.2-astra": rates(0.000008, 0.00004, 0.00001, undefined, 0.0000004),
+    "gpt-6.3-astra": rates(0.000008, 0.00004, 0.00001, undefined, 0.0000004),
   });
 });
 
@@ -44,13 +53,15 @@ test("every role of this repository and of the starter has a model on the bundle
 
 test("a declared name stands for a card model only under its own harness", () => {
   assert.equal(pricingModel({ type: "claude-code", model: "claude-haiku-5-5" }), "claude-haiku-5-5");
+  assert.equal(pricingModel({ type: "pi", model: "openai-codex/gpt-6.1-terra" }), "gpt-6.1-terra");
   for (const [type, model] of [
     ["claude-code", "haiku"],
     ["claude-code", "toString"],
     ["pi", "toString"],
     ["pi", "opus"],
     ["pi", "claude-opus-5-6"],
-    ["pi", "openai-codex/gpt-6.3-astra"],
+    ["pi", "openai-codex/gpt-6.3-astra-fast"],
+    ["pi", "gpt-6.3-astra"],
     ["toString", "opus"],
   ] as const) {
     assert.equal(pricingModel({ type, model }), undefined, `${type} ${model}`);
