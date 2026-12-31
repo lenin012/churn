@@ -7,7 +7,7 @@ import {
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
@@ -401,6 +401,82 @@ for (const between of [false, true]) {
     assert.deepEqual(tokensOf(run.row()), ownTokens);
   });
 }
+
+test("a second wrapper of a bound launch starts no agent", options, async (t) => {
+  const run = await lateAttempt(t, "twice");
+  const go = join(root, "twice.go");
+  const first = run.wrap([out(announced("own-session", join(root, "sessions", "twice.jsonl"))), { gate: go }]);
+  await until(() => first.stdout().length > 0, "the announcement to be echoed");
+  const before = [run.row(), run.record()];
+
+  // The first agent has read its plan already, so this one is for an agent that the second wrapper would start.
+  const spawned = join(root, "twice.spawned");
+  const second = run.wrap([{ write: [spawned, ""] }]);
+  const [code] = await second.closed;
+  assert.equal(code, 1, second.stderr());
+  assert.match(second.stderr(), /has been launched already/);
+  assert.equal(existsSync(spawned), false);
+  assert.deepEqual([run.row(), run.record()], before);
+
+  writeFileSync(go, "");
+  await first.closed;
+});
+
+test("an announcement that cannot be recorded ends the agent", options, async (t) => {
+  const run = await lateAttempt(t, "unkept");
+  const go = join(root, "unkept.go");
+  const announcement = announced("own-session", join(root, "sessions", "unkept.jsonl"));
+  // The agent ends only if the wrapper ends it.
+  const wrapper = run.wrap([{ gate: go }, out(announcement), { gate: join(root, "never") }]);
+  await until(agentRunning(run.runDir), "the agent");
+  // No file can be renamed onto a directory.
+  const path = join(run.runDir, "attempt.json");
+  renameSync(path, `${path}.kept`);
+  mkdirSync(path);
+  writeFileSync(go, "");
+  await wrapper.closed;
+  rmdirSync(path);
+  renameSync(`${path}.kept`, path);
+
+  const row = run.row();
+  assert.equal(row.result, "not_started", wrapper.stderr());
+  assert.match(row.summary, /^the announced session could not be recorded: E[A-Z]+$/);
+  assert.equal(json(run.runDir, "attempt-result.json").signal, "SIGTERM");
+  assert.deepEqual(pairOf(row), [null, null]);
+  assert.equal("sessionId" in run.record(), false);
+  assert.equal("transcriptPath" in run.record(), false);
+});
+
+test("a surviving wrapper repairs a row whose write failed", options, async (t) => {
+  const run = await lateAttempt(t, "repaired");
+  const transcript = join(root, "sessions", "repaired.jsonl");
+  const go = join(root, "repaired.go");
+  const exit = join(root, "repaired.exit");
+  const wrapper = run.wrap([
+    { write: [transcript, transcriptOf(own)], gate: go },
+    out(announced("own-session", transcript)),
+    { gate: exit },
+  ]);
+  await until(agentRunning(run.runDir), "the agent");
+
+  const lock = new DatabaseSync(statePaths(process.env, "t").db, { timeout: 5_000 });
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    writeFileSync(go, "");
+    // The echo follows the write of the row, so by then `openDb` has given up on the lock.
+    await until(() => wrapper.stdout().length > 0, "the announcement to be echoed");
+    lock.exec("ROLLBACK");
+  } finally {
+    lock.close();
+  }
+  assert.deepEqual(pairOf(run.row()), [null, null]);
+
+  writeFileSync(exit, "");
+  await wrapper.closed;
+  assert.equal(run.row().result, "reported", wrapper.stderr());
+  assert.deepEqual(pairOf(run.row()), [run.record().sessionId, run.record().transcriptPath]);
+  assert.deepEqual(pairOf(run.row()), ["own-session", transcript]);
+});
 
 for (const [name, announcement] of [
   ["relative", announced("own-session", "sessions/relative.jsonl")],
