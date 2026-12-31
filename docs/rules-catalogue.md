@@ -312,6 +312,7 @@ A declared check inherits only the baseline, the names in its `inheritEnv` and t
 - ADR: `docs/adr/0095-limit-check-environments-and-order-worktree-hooks.md` (proposed); `docs/adr/0022-launch-sets-the-login-and-marks-the-worker.md` says the opposite about the worker's mark.
 - Code: `packages/cli/src/checks.ts:265-287`, `packages/cli/src/checks.ts:318-340`, `packages/cli/src/attempt.ts:124-125`, `packages/agents/src/launch.ts:120-135`
 - Tests: `packages/cli/test/unit/check-environment.test.ts`, `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/agents/test/integration/launch.test.ts`
+- Since the audit: outside a work installation, a check that a worker asks for also lacks inherited `OPENAI_*` and `CODEX_*` variables, even when its `inheritEnv` names one ([ADR 0118](adr/0118-stage-codex-worker-rollout.md), proposed).
 - Defect: see [D-08](#defects).
 
 ### orders-50

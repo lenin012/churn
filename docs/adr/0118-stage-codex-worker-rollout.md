@@ -2,6 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-31
+- Supersedes in part [0022](0022-launch-sets-the-login-and-marks-the-worker.md): the variables that a launch removes from what it inherited. The later replacements are under [Partial replacements](#partial-replacements).
 
 ## Context
 
