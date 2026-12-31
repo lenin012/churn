@@ -247,3 +247,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0115](0115-scope-review-brief-diffs.md) | A repeat review and the tester-fixer get the changed files, and one-file diffs on demand (0117 supersedes in part that a first review of a work order's code keeps the whole diff) | proposed |
 | [0116](0116-ship-line-assembly.md) | Ship `line-assembly`, a lane for changes to a factory, with a runtime-supplied reference and definition check | proposed |
 | [0117](0117-unify-worker-briefs.md) | Every worker brief has one schema, and a first review lists generated and deleted files | proposed |
+| [0118](0118-stage-codex-worker-rollout.md) | Codex workers arrive in stages, by the owner's switch; workers stop inheriting OpenAI and Codex variables, and each attempt records its launch settings | proposed |
