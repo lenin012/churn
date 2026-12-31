@@ -81,3 +81,16 @@ export interface AgentAdapter {
   /** Whether the owner has trusted the main checkout; undefined when unknown or not needed. */
   isTrusted(repo: string, account: Account): Promise<boolean | undefined>;
 }
+
+/** The session that an agent says it started, and the absolute path of that session's transcript. */
+export interface AnnouncedSession {
+  sessionId: string;
+  transcriptPath: string;
+}
+
+/** An adapter whose agent chooses its session only after it starts (ADR 0119). It always starts a new one. */
+export interface LateSessionAdapter extends Omit<AgentAdapter, "prepare"> {
+  prepare(request: Omit<LaunchRequest, "sessionId">): Promise<Launch & { transcriptPath?: undefined }>;
+  /** The session that this whole line of stdout announces, if it does. Never throws, searches or guesses. */
+  announcedSession(line: string): AnnouncedSession | undefined;
+}

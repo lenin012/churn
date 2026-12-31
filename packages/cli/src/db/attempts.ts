@@ -1,5 +1,5 @@
 // The records of attempts: their state, usage and reports.
-import type { AllowanceRejection, SettlementReading } from "@churn/contracts";
+import type { AllowanceRejection, AnnouncedSession, SettlementReading } from "@churn/contracts";
 import { type Finding, reviewText } from "../review-findings.ts";
 import { type Db, now, transaction } from "./connection.ts";
 import { startTime } from "./locks.ts";
@@ -510,16 +510,24 @@ export function setLaunched(db: Db, attemptId: string): void {
 }
 
 export function setSession(
-  db: Db, attemptId: string, sessionId: string, resumed: boolean, harness: string, promptCacheTtl?: "5m" | "1h",
-  configured?: { model: string; effort?: string; account: string },
+  db: Db, attemptId: string, sessionId: string | undefined, resumed: boolean, harness: string,
+  promptCacheTtl?: "5m" | "1h", configured?: { model: string; effort?: string; account: string },
 ) {
   db.prepare(
     `UPDATE attempts SET session_id = ?, resumed = ?, harness = ?, prompt_cache_ttl = ?, launch_model = ?,
        launch_effort = ?, launch_account = ? WHERE attempt_id = ?`,
   ).run(
-    sessionId, Number(resumed), harness, promptCacheTtl ?? null, configured?.model ?? null, configured?.effort ?? null,
-    configured?.account ?? null, attemptId,
+    sessionId ?? null, Number(resumed), harness, promptCacheTtl ?? null, configured?.model ?? null,
+    configured?.effort ?? null, configured?.account ?? null, attemptId,
   );
+}
+
+/** Of a late-bound start. The first pair stays, and an attempt that was settled without its wrapper does not change. */
+export function setLateSession(db: Db, attemptId: string, { sessionId, transcriptPath }: AnnouncedSession) {
+  db.prepare(
+    `UPDATE attempts SET session_id = ?, transcript_path = ? WHERE attempt_id = ?
+       AND session_id IS NULL AND transcript_path IS NULL AND result NOT IN ('lost', 'not_started')`,
+  ).run(sessionId, transcriptPath, attemptId);
 }
 
 /** The attempt of the order that ran before this one, leaving out those that did not start. */

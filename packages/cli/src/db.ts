@@ -6,7 +6,7 @@ export {
   markStopped, newestAttempt, newestPassedReport, newestPassedRun, orderTitle, type PiRun, recordResult, setAttemptGroup,
   setBaseCommit, setHeadCommit, setLaunched, setNotStarted, setPreTurn, setStarter, setTerminal, settleLost,
   settleNotStarted, settleRejected, settleStopped, settleUnbegun, stageReports, type StopCause, type Usage,
-  pendingStops, unfinishedAttempts, earlierFindings, previousAttempt, reviewReport, setSession,
+  pendingStops, unfinishedAttempts, earlierFindings, previousAttempt, reviewReport, setLateSession, setSession,
 } from "./db/attempts.ts";
 export {
   type Db, openAsIs, openDb, openDbForReading, openDbToResolve, readSnapshot, SchemaMismatch, schemaVersion, transaction,

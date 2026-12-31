@@ -727,4 +727,7 @@ export const migrations = [
   `ALTER TABLE attempts ADD COLUMN launch_model TEXT;
    ALTER TABLE attempts ADD COLUMN launch_effort TEXT;
    ALTER TABLE attempts ADD COLUMN launch_account TEXT;`,
+  // The transcript that the agent of a late-bound start announced (ADR 0119); only such a start writes it. NULL is any
+  // other start, or no announcement: no backfill.
+  `ALTER TABLE attempts ADD COLUMN transcript_path TEXT;`,
 ];

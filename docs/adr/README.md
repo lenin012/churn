@@ -118,6 +118,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | merge target | The branch that final landings reach: the default branch. |
 | floor | One project's work in motion: its open requests and work orders and the workers on them. |
 | session | One conversation of an agent program. An attempt starts one or resumes one. |
+| late-bound start | A start whose session ID and transcript path are known only once its agent announces them (ADR 0119). |
 | terminal | An hc terminal: where a worker or the owner's program runs. |
 | worktree | A separate checkout for one work order's branch, made by `wt`. |
 | brief | The instructions that a task gives its worker. |
@@ -248,3 +249,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0116](0116-ship-line-assembly.md) | Ship `line-assembly`, a lane for changes to a factory, with a runtime-supplied reference and definition check | proposed |
 | [0117](0117-unify-worker-briefs.md) | Every worker brief has one schema, and a first review lists generated and deleted files | proposed |
 | [0118](0118-stage-codex-worker-rollout.md) | Codex workers arrive in stages, by the owner's switch; workers stop inheriting OpenAI and Codex variables, and each attempt records its launch settings | proposed |
+| [0119](0119-record-late-worker-sessions.md) | A late-bound start records the session that its agent announces, in `attempt.json` and then in the attempt row | proposed |

@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { HcDriver, HcRunRequest } from "@churn/contracts";
+import type { HcDriver, HcRunRequest, LateSessionAdapter } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
 import { claimAttempt, migrations, openDb } from "../../src/db.ts";
 import { launchAttempt, loadFactory } from "../../src/start.ts";
@@ -57,8 +57,15 @@ test("a database from before the columns keeps its rows and gets NULLs", () => {
 
   const db = openDb(path);
   assert.deepEqual(
-    { ...db.prepare("SELECT harness, model, input_tokens, launch_model, launch_effort, launch_account FROM attempts").get() },
-    { harness: "stub", model: "used", input_tokens: 7, launch_model: null, launch_effort: null, launch_account: null },
+    {
+      ...db.prepare(
+        "SELECT harness, model, input_tokens, launch_model, launch_effort, launch_account, transcript_path FROM attempts",
+      ).get(),
+    },
+    {
+      harness: "stub", model: "used", input_tokens: 7, launch_model: null, launch_effort: null, launch_account: null,
+      transcript_path: null,
+    },
   );
   db.close();
 });
@@ -106,10 +113,12 @@ test("a Claude Code launch stores its settings before the terminal is asked for"
       const { attemptId: id, runDir, startedAt } = claim;
       let request: HcRunRequest | undefined;
       let atHandOff: unknown[] | undefined;
+      let row: any;
       const hc = {
         run: async (asked: HcRunRequest) => {
           request = asked;
-          atHandOff = launched(attemptsOf(role)[0]);
+          row = attemptsOf(role)[0];
+          atHandOff = launched(row);
           return { address: "t1" };
         },
         list: async () => [],
@@ -128,8 +137,64 @@ test("a Claude Code launch stores its settings before the terminal is asked for"
       assert.equal(record.argv.includes("--effort"), effort !== undefined);
       assert.deepEqual(request!.command, { argv: [paths.churn, "attempt", runDir] });
       assert.deepEqual(request!.env, {});
+      const sessionId = record.argv[record.argv.indexOf("--session-id") + 1];
+      assert.deepEqual([row.session_id, row.transcript_path], [sessionId, null]);
+      assert.ok(record.transcriptPath.endsWith(`${sessionId}.jsonl`));
+      for (const key of ["transcriptOffset", "lateSession", "sessionId"]) assert.equal(key in record, false, key);
     }
   } finally {
     db.close();
   }
+});
+
+/** Launches an implementer with a late-bound adapter, and reads its row as it stands at the hand-off. */
+async function lateLaunch(slug: string, argv: string[]) {
+  const paths = statePaths(process.env, "t");
+  mkdirSync(dirname(paths.db), { recursive: true });
+  const db = openDb(paths.db);
+  try {
+    const factory = await loadFactory(repo);
+    const claim = claimAttempt(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", definitionHash: factory.hash, role: "implementer",
+      checks: [], minutes: 60, lastRunDir: 0, runDir: paths.attempt,
+    });
+    assert.ok("attemptId" in claim);
+    const { attemptId: id, runDir, startedAt } = claim;
+    let prepared: object | undefined;
+    const fake: LateSessionAdapter = {
+      harness: "stub",
+      prepare: async (request) => {
+        prepared = request;
+        return { argv, env: {} };
+      },
+      announcedSession: () => undefined,
+      direction: async () => undefined,
+      isTrusted: async () => undefined,
+    };
+    let row: any;
+    const hc = {
+      run: async () => {
+        row = attemptsOf(slug)[0];
+        return { address: "t1" };
+      },
+      list: async () => [],
+    } as unknown as HcDriver;
+    await launchAttempt({ db, hc, paths, factory, adapterOf: () => fake }, {
+      id, order: slug, role: "implementer", repo, title: slug, brief: "b", checks: [], runDir, startedAt,
+    });
+    return { id, runDir, row, prepared: prepared! };
+  } finally {
+    db.close();
+  }
+}
+
+test("a late-bound start hands off with no session", async () => {
+  const { runDir, row, prepared } = await lateLaunch("late", ["true"]);
+
+  assert.equal("sessionId" in prepared, false);
+  assert.deepEqual([row.session_id, row.transcript_path, row.resumed], [null, null, 0]);
+  assert.deepEqual(launched(row), stubbed);
+  const record = json(runDir, "attempt.json");
+  assert.equal(record.lateSession, true);
+  for (const key of ["sessionId", "transcriptPath", "transcriptOffset"]) assert.equal(key in record, false, key);
 });

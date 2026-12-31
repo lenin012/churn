@@ -6,8 +6,8 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gatewayProblem } from "@churn/agents";
 import {
-  type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
-  type UserConfig,
+  type AgentAdapter, type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal,
+  type LateSessionAdapter, type LaunchRequest, type Limits, type Unresolved, type UserConfig,
 } from "@churn/contracts";
 import { checkAccount, factoryId, laneDefinition, loadDefinition, loadUserConfig, resolveLane } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
@@ -67,6 +67,10 @@ export interface AttemptRecord {
   transcriptPath?: string;
   /** The transcript's length in bytes before this launch: what comes after it is this attempt's. */
   transcriptOffset?: number;
+  /** Only of a late-bound start (ADR 0119). */
+  lateSession?: true;
+  /** Only of a late-bound start: the announced session, written together with `transcriptPath`. */
+  sessionId?: string;
   /** The attempt whose session this launch resumed. */
   resumes?: string;
   startedAt: string;
@@ -248,8 +252,12 @@ export async function loadFactory(
   return { definition, hash, config, homeCommit, home: homeOf(config, repo)?.path, shared, assertAccount };
 }
 
+export type AdapterOf = (harness: string) => AgentAdapter | LateSessionAdapter;
+
 /** The adapter of the role, after checking that its agent may work in the repository. */
-async function trustedAdapter({ definition, config }: Factory, roleName: string, repo: string) {
+async function trustedAdapter(
+  { definition, config }: Factory, roleName: string, repo: string, adapterOf: AdapterOf = workerAdapter,
+) {
   const role = Object.hasOwn(definition.roles, roleName) ? definition.roles[roleName]! : undefined;
   if (!role) throw new Error(`unknown role "${roleName}"; the roles are: ${Object.keys(definition.roles).join(", ")}`);
   if (roleName === definition.foreman) {
@@ -264,7 +272,7 @@ async function trustedAdapter({ definition, config }: Factory, roleName: string,
     const problem = gatewayProblem(config, definition.account);
     if (problem) throw new Error(problem);
   }
-  const adapter = workerAdapter(role.harness.type);
+  const adapter = adapterOf(role.harness.type);
   if ((await adapter.isTrusted(repo, account)) === false) {
     // On a work installation the other values are not printed: one of them is the gateway's address.
     const env = Object.entries(account.env)
@@ -354,8 +362,8 @@ async function landingSource(repo: string, { target, base, slices }: NonNullable
  * `not_started` and is thrown. Returns the terminal, or null if the owner stopped the attempt meanwhile.
  */
 export async function launchAttempt(
-  { db, hc, paths, factory, bound = boundOf }:
-    { db: Db; hc: HcDriver; paths: StatePaths; factory: Factory; bound?: typeof boundOf },
+  { db, hc, paths, factory, bound = boundOf, adapterOf = workerAdapter }:
+    { db: Db; hc: HcDriver; paths: StatePaths; factory: Factory; bound?: typeof boundOf; adapterOf?: AdapterOf },
   attempt: ClaimedAttempt,
 ): Promise<string | null> {
   const { definition, hash, assertAccount } = factory;
@@ -372,7 +380,7 @@ export async function launchAttempt(
     if (wait) throw new RuntimeUpdatePending(waitMessage(wait));
   };
   try {
-    const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo);
+    const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo, adapterOf);
     const reviewing = role.name === reviewRole(definition);
     const current = orderOfAttempt(db, id);
     const { orderId, goal } = current;
@@ -518,13 +526,16 @@ export async function launchAttempt(
         findings: { version: 1, earlier },
       };
     }
-    const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
-    if (role.kind === "implement" && !session.resumes && !feature) {
+    // A late-bound agent chooses its session once it runs, so there is none to resume.
+    const session = "announcedSession" in adapter
+      ? undefined
+      : await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
+    if (role.kind === "implement" && !session?.resumes && !feature) {
       const plan = newestPlan(db, orderId, definition);
       const shown = plan && attempt.shown?.includes(plan.runDir);
       Object.assign(sections, workSoFar({ worktree: worktree.path, target, plan: shown ? undefined : plan?.summary }));
     }
-    if (session.why) console.error(`attempt ${id} ${session.why}`);
+    if (session?.why) console.error(`attempt ${id} ${session.why}`);
     // Every retry and step gets it again, from what Hand in stored.
     if (role.kind === "spec" || role.kind === "implement") sections.adrNumbers = adrNumbersSection(adrNumbersOf(db, orderId));
     const briefPath = await writeBrief(runDir, {
@@ -537,14 +548,13 @@ export async function launchAttempt(
       ? selected.filter((name) => checks.some((check) => check.name === name))
       : [];
     const fileDiffs = listed ?? omitted;
-    const launch = await adapter.prepare({
+    const asked: Omit<LaunchRequest, "sessionId"> = {
       runId: id,
       role,
       worktree: worktree.path,
       runDir,
       briefPath,
-      sessionId: session.sessionId,
-      message: session.resumes ? "next" : "start",
+      message: session?.resumes ? "next" : "start",
       churnPath: paths.churn,
       account,
       home: factory.home,
@@ -555,7 +565,10 @@ export async function launchAttempt(
         to: fileDiffs.to,
         paths: fileDiffs.files.filter((file) => file.diff === undefined).map((file) => file.path),
       },
-    });
+    };
+    const launch = "announcedSession" in adapter
+      ? await adapter.prepare(asked)
+      : await adapter.prepare({ ...asked, sessionId: session!.sessionId });
     const record: AttemptRecord = {
       id,
       role: role.name,
@@ -588,7 +601,8 @@ export async function launchAttempt(
       transcriptPath: launch.transcriptPath,
       // Nothing is launched yet, so this is where the session stood.
       transcriptOffset: launch.transcriptPath ? statSync(launch.transcriptPath, { throwIfNoEntry: false })?.size : undefined,
-      resumes: session.resumes,
+      lateSession: session ? undefined : true,
+      resumes: session?.resumes,
       startedAt,
       review,
       testLine: role.kind === "verify" || integrating || undefined,
@@ -599,7 +613,7 @@ export async function launchAttempt(
       target: definition.merge.target,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
-    setSession(db, id, session.sessionId, record.resumes !== undefined, role.harness.type, record.promptCacheTtl, {
+    setSession(db, id, session?.sessionId,record.resumes !== undefined, role.harness.type, record.promptCacheTtl, {
       model: role.harness.model, effort: role.harness.effort, account: definition.account,
     });
     writeShim(paths.churn);
