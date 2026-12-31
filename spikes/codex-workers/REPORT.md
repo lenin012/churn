@@ -522,6 +522,72 @@ B1 and B2 each forbid even a read-only prompt. The live trial used no home. The 
 
 **`--live` is only the refusal.** It holds no code that starts a session, so a lifted blocker does not make it run: the trial would have to be written. It would be a hand-driven trial, not the factory's integration.
 
+### 2026-12-31: preflight and ledger for a live trial (step 1)
+
+**No real Codex preflight or prompt was run.** `live-trial.mjs` now holds the fail-closed preflight and a durable ledger ([`live-ledger.md`](live-ledger.md): 0 prompts of 16, 0 sessions of 6, US$0 of API credit). `rerun.sh --live` still refuses with the text above, which is older than this subsection.
+
+**Refusal: it is not established that the `codex` on `PATH` is a personal, non-work installation.**
+
+```
+$ which -a codex    # zsh: prints the owner's function, then the PATH entries
+codex () {
+	cc-allowed ${CC_MODE:-work} || return 1
+	if [[ $CC_MODE == personal ]]
+	then
+		cc-without-gateway command codex "$@"
+		return
+	fi
+	...
+		(*) command codex --profile work -c "model_providers.litellm.base_url=..." "$@" ;;
+}
+/Users/bpallam2/.local/bin/codex    # printed three times
+```
+
+- The function runs the same `PATH` executable for the personal route and the work route. So the function does not show which installation it is.
+- Where that entry links to is unknown. The plan records that reading it was refused, and this step did not try another way. The runner does not `stat` it either; it spawns `codex` by name.
+- So the preflight refuses at `installation`, before any `codex` process, unless the ledger says `Installation: personal`. It says `unverified`. **Only the owner should change that line**; the file does not enforce who does.
+- Because the brief allows the real preflight only once this is established, `--preflight` was not run. The personal home was not read or `stat`ed by this step, so it is not known whether its `AGENTS.md` and `.env` now meet ADR 0118's condition.
+
+**What the self-test shows**, with a stand-in `codex` as the only program on `PATH` and fixture homes:
+
+```
+$ sh spikes/codex-workers/rerun.sh --selftest    # exit 0
+  --live exits 3: ok
+offline-probe selftest: 42 of 42 passed
+live-trial self-test (stand-in codex only):
+  a good preflight passes, flag not accepted; OPENAI_API_KEY, CODEX_API_KEY, CODEX_PROFILE not passed on: ok
+  linked AGENTS.md: ok
+  hard-linked .env: ok
+  non-empty .env: ok
+  missing AGENTS.md: ok
+  installation not established: ok
+  wrong version: ok
+  API-key login: ok
+  missing login: ok
+  unknown login: ok
+  untrusted hook: ok
+  missing role marker: ok
+  leaked personal instructions: ok
+  config.toml changed: ok
+  write refused while G4 is pending: ok
+  open reservation refuses the next: ok
+  corrupt total refused: ok
+  held lock refused: ok
+  prompt 17 refused: ok
+  session 7 refused: ok
+```
+
+(Excerpt. The other lines also read `ok`.)
+
+**Choices the next steps should know.**
+- A developer text part is accepted only if it is the role text, a whole block of a known Codex tag, or exactly the model's `base_instructions` from `codex debug models --bundled`. The last one is there because offline requests held an untagged developer block besides the role's (`evidence.md`, "block message/developer [] no fixture marker").
+- A refusal is logged and is not permanent, except a change of `config.toml`, which records a stop.
+- The hook in the trust check is `/usr/bin/false` until the runner has its own.
+
+**Not verified.** Everything about the real binary in this preflight: the output of `login status`, `hooks/list` and `debug prompt-input`, whether `prompt-input` accepts `--ignore-user-config`, the tag names, and whether that untagged block equals the bundled `base_instructions`. If it does not, the preflight refuses at `isolation-planner`. MCP servers are turned off by the names in `[mcp_servers.<name>]` headers of `config.toml`, which is read in memory; a server declared in another TOML form would be missed. Node here is 26, not the repository's 24.
+
+**What the owner must answer before a live run:** is the `codex` at `~/.local/bin/codex` a personal, non-work installation? If yes, set `Installation: personal` in `live-ledger.md`.
+
 ## Candidate argv for rows 6, 7 and a future live trial
 
 A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown; none of it has been sent to a model.

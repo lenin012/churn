@@ -7,7 +7,8 @@
 # homes against a fake provider on 127.0.0.1: a private copy of the one owner file the owner authorized, and no
 # other binary. Exit 1 if any row is unmeasured.
 # --selftest: the passive run and --live against a fixture HOME and a fake codex, then the offline probe's own
-# tests with Node as the stand-in. No real Codex is started.
+# tests with Node as the stand-in, then live-trial.mjs's preflight and ledger tests with a stand-in codex. No real
+# Codex is started.
 # --live: the live trial. It fails closed: with the personal home its safety conditions cannot be established
 # (REPORT.md row 10). It runs nothing, reserves no ledger row and sends no prompt.
 set -eu
@@ -18,7 +19,7 @@ selftest() (
   trap 'rm -rf "$t"' EXIT
   spike="$t/spikes/codex-workers"
   mkdir -p "$spike" "$t/home/.codex-personal" "$t/bin"
-  cp "$src/rerun.sh" "$src/evidence.md" "$src/offline-probe.mjs" "$spike/"
+  cp "$src/rerun.sh" "$src/evidence.md" "$src/offline-probe.mjs" "$src/live-trial.mjs" "$spike/"
   : >"$t/home/.codex-personal/config.toml"
   ln -s "$repo/packages" "$t/packages"
   ln -s "$repo/node_modules" "$t/node_modules"
@@ -57,6 +58,7 @@ END
   check "sandbox fixture removed" test -z "$(find "$spike" -name '.fx-*')"
   check "app server stopped" sh -c '! kill -0 "$1" 2>/dev/null' sh "$(cat "$t/pid")"
   node "$src/offline-probe.mjs" --selftest
+  node "$src/live-trial.mjs" --selftest
 )
 case "$#:${1-}" in
   0:) ;;
