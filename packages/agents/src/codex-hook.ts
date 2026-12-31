@@ -81,9 +81,16 @@ function isProtected(rules: HookRules, path: string): boolean {
   return rules.protected.some((entry) => holds(entry, path));
 }
 
-/** The path that a word names. */
-function named(cwd: string, word: string): string {
-  return word === "~" || word.startsWith("~/") ? join(homedir(), word.slice(1)) : resolve(cwd, word);
+/** The paths that a word may name: `..` read as text, and as the system does, leaving the folder that a link leads to. */
+function named(cwd: string, word: string): string[] {
+  const path = word === "~" || word.startsWith("~/") ? homedir() + word.slice(1) : word;
+  return [resolve(cwd, path), reached(cwd, path)];
+}
+
+/** The path that the system opens, resolved one segment at a time. */
+function reached(cwd: string, path: string): string {
+  const parts = (isAbsolute(path) ? path : `${cwd}/${path}`).split("/");
+  return parts.reduce((folder, part) => real(join(folder, part)), "/");
 }
 
 /** A word and what follows each `=` in it, any of which may be a path. */
@@ -114,9 +121,7 @@ function staysInside(rules: HookRules, cwd: string, pattern: string): boolean {
   const first = parts.findIndex((part) => wildcard.test(part));
   if (first < 0) return true;
   if (pattern.includes("***") || parts.slice(first).includes("..")) return false;
-  // One segment at a time, so that `..` leaves the folder that a link leads to.
-  let start = /^[/~]/.test(pattern) ? "/" : real(cwd);
-  for (const part of parts.slice(0, first)) start = real(join(start, part));
+  const start = reached(cwd, (/^[/~]/.test(pattern) ? "/" : "") + parts.slice(0, first).join("/"));
   if (!holds(rules.worktree, start)) return false;
 
   let count = 0;
@@ -161,14 +166,15 @@ interface Word {
   value: string;
   at: number;
   glob: boolean; // it has a wildcard that the shell expands
+  unclear: boolean; // it has a `[` that the shell expands, and quotes, which may change what the brackets match
 }
 
 /** Why a command may not name this word as a path. */
 function pathProblem(rules: HookRules, cwd: string, word: Word): string | undefined {
   for (const value of values(word.value)) {
     if (value.split("/").some((part) => envName.test(part) || /^\..*[*?[]/.test(part))) return "it names an env file";
-    if (word.glob && !staysInside(rules, cwd, value)) return "the pattern may lead out of the worktree";
-    if (isProtected(rules, named(cwd, value))) return "it names a protected path";
+    if (word.unclear || (word.glob && !staysInside(rules, cwd, value))) return "the pattern may lead out of the worktree";
+    if (named(cwd, value).some((path) => isProtected(rules, path))) return "it names a protected path";
   }
   return undefined;
 }
@@ -193,17 +199,18 @@ function split(command: string): Simple[] | string {
   let at = 0;
   let quoted = false;
   let glob = false;
+  let bracket = false;
   let redirect: "in" | "out" | "dup-in" | "dup-out" | undefined;
   let redirects = false;
 
   const add = (char: string, index: number) => {
-    if (word === undefined) [word, at, quoted, glob] = ["", index, false, false];
+    if (word === undefined) [word, at, quoted, glob, bracket] = ["", index, false, false, false];
     word += char;
   };
   const endWord = (): string | undefined => {
     if (word === undefined) return undefined;
     // A lone `[` is the test command.
-    const read = { value: word, at, glob: glob && word !== "[" };
+    const read = { value: word, at, glob: glob && word !== "[", unclear: bracket && quoted };
     if (redirect === undefined) words.push(read);
     else if (redirect === "in") targets.push(read);
     else if (redirect === "out" && word !== "/dev/null") return redirected;
@@ -281,6 +288,7 @@ function split(command: string): Simple[] | string {
       if (char === "~" && (word === undefined || word.endsWith("=")) && !/[\s/;&|<>]/.test(next ?? " ")) return uncertain;
       add(char, i);
       if (wildcard.test(char)) glob = true;
+      if (char === "[") bracket = true;
     }
   }
   return endCommand(command.length) ?? commands;
@@ -395,9 +403,10 @@ function judgeSimple(
   const recursive =
     /^(find|rg|[ef]?grep|diff)$/.test(name) ||
     (name === "ls" && args.some((arg) => /^(-[^-]*R|--rec)/.test(arg))) ||
-    (name === "git" && args.some((arg) => arg.startsWith("--no-i")));
+    // `git diff` implies `--no-index` for a path outside the working tree.
+    (name === "git" && (plain[1] === "diff" || args.some((arg) => arg.startsWith("--no-i"))));
   if (recursive) {
-    const folders = [cwd, ...words.flatMap((word) => values(word.value)).map((value) => named(cwd, value))];
+    const folders = [cwd, ...words.flatMap((word) => values(word.value)).flatMap((value) => named(cwd, value))];
     if (folders.some((folder) => rules.protected.some((entry) => holds(folder, entry)))) {
       return "it reads a folder that holds a protected path";
     }
@@ -430,7 +439,7 @@ function judgePatch(rules: HookRules, cwd: string, input: Record<string, unknown
     if (!inside || isAbsolute(inside) || parts[0] === "..") return "the file is outside the worktree";
     if (parts.some((part) => /^\.(git|codex)$/i.test(part))) return "the file belongs to git or Codex";
     if (parts.some((part) => envName.test(part))) return "it names an env file";
-    if (isProtected(rules, path)) return "it names a protected path";
+    if (isProtected(rules, path) || isProtected(rules, reached(cwd, named.trim()))) return "it names a protected path";
     if (denied.some((rule) => rule.test(inside) || rule.test(path))) return "a deny rule of the role matches";
   }
   return undefined;

@@ -15,7 +15,7 @@ const rules: HookRules = {
     `${homedir()}/.codex/auth.json`,
     `${homedir()}/secret`,
   ],
-  allow: ["Bash(npm ci)", "Bash(npm run *)", "Bash(node tool.js *)", "Bash(git log *)"],
+  allow: ["Bash(npm ci)", "Bash(npm run *)", "Bash(node tool.js *)", "Bash(git log *)", "Bash(git diff *)"],
   deny: ["Bash(npm run publish *)", "Bash(git log -p *)", "apply_patch(*.lock)"],
   actions: { check: false, rm: false },
 };
@@ -43,6 +43,7 @@ const allowed = [
   "npm ci",
   "npm run test",
   "git log --oneline",
+  "git diff main..HEAD -- src",
   "cd src",
   "ls && cd src",
   "sh -c 'cd src' && ls",
@@ -181,6 +182,8 @@ const refused: [string, string][] = [
   ["ls -lR ~", "holds a protected path"],
   ["ls --recursive ~", "holds a protected path"],
   ["git diff --no-index ~ a", "holds a protected path"],
+  ["git diff ~/.codex src", "holds a protected path"],
+  ["git --no-pager diff src ~/.codex", "holds a protected path"],
 ];
 
 test("allows the commands that the rules allow", () => {
@@ -217,7 +220,7 @@ function linked() {
   }
   const mine: HookRules = { ...rules, worktree, protected: [join(codex, "auth.json")] };
   const run = (command: string) => judge(mine, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
-  return { root, worktree, codex, run };
+  return { root, worktree, codex, run, mine };
 }
 
 test("follows links to a protected file", () => {
@@ -230,6 +233,34 @@ test("follows links to a protected file", () => {
   }
   assert.ok(run("cat *")?.includes("pattern"));
   assert.ok(run("rg x codex")?.includes("holds a protected path"));
+});
+
+test("reads `..` after a link as the system does", () => {
+  const { worktree, codex, run, mine } = linked();
+  mkdirSync(join(codex, "sessions"));
+  symlinkSync(join(codex, "sessions"), join(worktree, "codex"));
+  const reads = [
+    "cat codex/../auth.json",
+    `cat ${worktree}/codex/../auth.json`,
+    "cat < codex/../auth.json",
+    "grep x --file=codex/../auth.json",
+  ];
+  for (const command of reads) assert.ok(run(command)?.includes("names a protected"), `${command}: ${run(command)}`);
+  for (const command of ["rg x codex/..", "git diff codex/.. src"]) {
+    assert.ok(run(command)?.includes("holds a protected path"), `${command}: ${run(command)}`);
+  }
+  const command = "*** Begin Patch\n*** Update File: codex/../auth.json\n+x\n*** End Patch";
+  const reason = judge(mine, { tool_name: "apply_patch", tool_input: { command }, cwd: worktree });
+  assert.ok(reason?.includes("names a protected"), reason);
+  assert.equal(run("cat src/../src/a.ts"), undefined);
+});
+
+test("refuses a bracket expression in a word with quotes", () => {
+  const { root, worktree, run } = linked();
+  symlinkSync(join(root, "outside"), join(worktree, "b"));
+  for (const command of ["cat [a']'b]/secret.txt", "cat [a\\]b]/secret.txt", 'wc -l < [a"]"b]/secret.txt']) {
+    assert.ok(run(command)?.includes("pattern"), `${command}: ${run(command)}`);
+  }
 });
 
 test("allows a pattern that stays inside the worktree", () => {
