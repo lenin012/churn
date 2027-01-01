@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClaudeCodeAdapter, readDirection, readSettlement, readTranscript } from "../../src/index.ts";
+import { createClaudeCodeAdapter, readDirection, readSettlement, readTimedUsage, readTranscript } from "../../src/index.ts";
 
 const sample = fileURLToPath(new URL("../fixtures/session.jsonl", import.meta.url));
 const { direction } = createClaudeCodeAdapter({});
@@ -338,6 +338,33 @@ const costState = (models: Record<string, number[]>) => ({
 });
 const counts = (input: number, cacheRead: number, cacheCreation: number, output: number) =>
   ({ input, cacheRead, cacheCreation, output });
+
+test("reads timed usage from the last complete snapshot of each real response", () => {
+  const later = "2026-11-27T11:00:00.000Z";
+  const first = spent("a", 10, 7);
+  const last = response("a", "claude-opus-9", split(4, 6), { timestamp: later });
+  const unknown = response("unknown", "", undefined, { timestamp: later });
+  const untimed = response("untimed", "claude-sonnet-9", undefined, { timestamp: undefined });
+  const removed = response("removed", "claude-sonnet-9", undefined, { timestamp: "invalid" });
+  const lines = jsonl(
+    first, response("removed"), last, unknown, untimed, removed,
+    response("side", "claude-sonnet-9", undefined, { isSidechain: true }),
+    response("error", "claude-sonnet-9", undefined, { isApiErrorMessage: true }),
+    response("synthetic", "<synthetic>"), costState({ "claude-sonnet-9": [100, 0, 0, 100] }),
+  );
+  const unfinished = JSON.stringify(response("a", "claude-haiku-9"));
+  assert.deepEqual(readTimedUsage(transcript(lines + unfinished)), [
+    { timestamp: later, model: "claude-opus-9", tokens: counts(1, 0, 10, 1), cacheLifetimes: { fiveMinutes: 4, oneHour: 6 } },
+    { timestamp: later, model: null, tokens: counts(1, 0, 10, 1) },
+  ]);
+});
+
+test("distinguishes empty timed usage from an unreadable transcript", () => {
+  assert.deepEqual(readTimedUsage(transcript("")), []);
+  assert.deepEqual(readTimedUsage(transcript(jsonl(said("no usage")))), []);
+  assert.equal(readTimedUsage(transcript("not json\n")), undefined);
+  assert.equal(readTimedUsage("/nonexistent/session.jsonl"), undefined);
+});
 
 test("settles on the session's totals, helpers included", async () => {
   const path = transcript(jsonl(

@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import type { AllowanceRejection, Direction, ModelPart, SettlementReading, TokenCounts } from "@churn/contracts";
 
 const summaryKeys = ["command", "file_path", "pattern", "query", "url", "subject", "description"];
@@ -58,6 +59,36 @@ function readLifetimes(usage: any, total: number): Direction["cacheLifetimes"] {
   const oneHour = usage?.cache_creation?.ephemeral_1h_input_tokens;
   if (!Number.isFinite(fiveMinutes) || !Number.isFinite(oneHour) || fiveMinutes + oneHour > total) return undefined;
   return { fiveMinutes, oneHour };
+}
+
+export interface TimedUsage extends ModelPart {
+  timestamp: string;
+}
+
+/** Read the last complete usage snapshot of each main-conversation response. */
+export function readTimedUsage(transcriptPath: string): TimedUsage[] | undefined {
+  try {
+    const lines = readFileSync(transcriptPath, "utf8").split("\n");
+    lines.pop();
+    const responses = new Map<string, { timestamp: unknown; part: ModelPart }>();
+    for (const line of lines) {
+      const entry = JSON.parse(line);
+      if (entry.type !== "assistant" || entry.isSidechain || entry.isApiErrorMessage === true ||
+          entry.message?.model === "<synthetic>") continue;
+      const { id, model, usage } = entry.message ?? {};
+      const tokens = readTokens(usage);
+      if (typeof id !== "string" || !tokens) continue;
+      const cacheLifetimes = readLifetimes(usage, tokens.cacheCreation);
+      responses.set(id, {
+        timestamp: entry.timestamp,
+        part: { model: typeof model === "string" && model ? model : null, tokens, ...(cacheLifetimes && { cacheLifetimes }) },
+      });
+    }
+    return [...responses.values()].flatMap(({ timestamp, part }) =>
+      typeof timestamp === "string" && Number.isFinite(Date.parse(timestamp)) ? [{ timestamp, ...part }] : []);
+  } catch {
+    return undefined;
+  }
 }
 
 function parse(text: string): { direction: Direction; endsWithMessage: boolean } {
