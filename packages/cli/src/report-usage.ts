@@ -1,6 +1,7 @@
 // The `usage` section of `churn report`: what the runs of the project used, and its list price (ADR 0101).
 import { partRuns, type PriceCard } from "./list-price.ts";
 import { type Run, summarize, usdText, wrongLifetime } from "./run-usage.ts";
+import { minutes } from "./timing.ts";
 
 const BASIS = "API list-price equivalents, not a bill. An attempt counts every request in its session record, helpers " +
   "and subagents included; `lowerBoundRuns` counts those known only from the transcript, whose tokens are a lower " +
@@ -166,6 +167,8 @@ export function usageWindow(
   const summaryOf = (some: Run[]) => summarize(some, card);
   // By model, a split run counts once in each model that it used, with that part's tokens and price.
   const parts = ended.flatMap(partRuns);
+  // Only an attempt has a result, and a harness of its own.
+  const attempts = ended.filter((run) => run.result !== null);
   return {
     ...summary,
     ordersLanded,
@@ -174,12 +177,20 @@ export function usageWindow(
     byRole: byName(ended, (run) => run.role, (some) => roleOf(some, card)),
     byModel: byName(parts.filter((run) => run.model !== null), (run) => run.model!, summaryOf),
     withoutModel: summaryOf(parts.filter((run) => run.model === null)),
-    // Only an attempt has a result.
-    failedAttempts: summaryOf(ended.filter((run) =>
-      run.result !== null && (run.result !== "reported" || run.outcome === "failed"))),
+    failedAttempts: summaryOf(attempts.filter((run) => run.result !== "reported" || run.outcome === "failed")),
     // A curator run has no order, so it is never rework.
     rework: summaryOf(ended.filter((run) =>
       run.orderId !== null && Date.parse(run.startedAt) > (starts.get(run.orderId) ?? Infinity))),
+    // Only with Codex, so that the report of Claude alone stays as it was.
+    ...(attempts.some((run) => run.harness === "codex") && {
+      byHarness: byName(attempts, (run) => run.harness ?? "unclassified", (some) => ({
+        ...summaryOf(some),
+        minutes: minutes(some.reduce((sum, run) => sum + Date.parse(run.endedAt!) - Date.parse(run.startedAt), 0)),
+        coldRuns: some.filter((run) => run.resumed === 0).length,
+        resumedRuns: some.filter((run) => run.resumed === 1).length,
+        unclassifiedRuns: some.filter((run) => run.resumed !== 0 && run.resumed !== 1).length,
+      })),
+    }),
   };
 }
 

@@ -10,7 +10,7 @@ type Orders = Records["orders"];
 type Attempts = Records["attempts"];
 export type Interval = [start: number, end: number];
 
-const minutes = (ms: number) => Math.round(ms / 6_000) / 10;
+export const minutes = (ms: number) => Math.round(ms / 6_000) / 10;
 
 /** The length of what the intervals cover together. */
 export function covered(intervals: Interval[]): number {
@@ -112,6 +112,14 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
     minutes: minutes(intervals(some).reduce((total, [from, to]) => total + to - from, 0)),
     usage: usageOf(some),
   });
+  const unfinished = (some: Attempts) => ({
+    running: some.filter(running).length,
+    unmeasured: some.length - intervals(some).length,
+  });
+  const byStart = (some: Attempts) => ({
+    cold: group(some.filter((a) => a.resumed === 0)),
+    resumed: group(some.filter((a) => a.resumed === 1)),
+  });
   const roles = Object.fromEntries([...Map.groupBy(attempts, (a) => a.role)].map(([name, some]) => {
     const sessions = some.map((a) => a.sessionId);
     return [name, {
@@ -119,14 +127,20 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
       ...wrongLifetime(some),
       // Null sessions: some attempt ran before its session was recorded.
       sessions: sessions.includes(null) ? null : new Set(sessions).size,
-      running: some.filter(running).length,
-      unmeasured: some.length - intervals(some).length,
+      ...unfinished(some),
       // The database stores a role's name but not its kind, so the split goes by the name.
-      ...(name === "implementer"
-        ? { cold: group(some.filter((a) => a.resumed === 0)), resumed: group(some.filter((a) => a.resumed === 1)) }
-        : {}),
+      ...(name === "implementer" ? byStart(some) : {}),
     }];
   }));
+  // Only with Codex, so that the timing of Claude alone stays as it was.
+  const harnesses = attempts.some((a) => a.harness === "codex")
+    ? Object.fromEntries([...Map.groupBy(attempts, (a) => a.harness ?? "unclassified")].map(([name, some]) => [name, {
+      ...group(some),
+      ...unfinished(some),
+      ...byStart(some),
+      unclassifiedRuns: some.filter((a) => a.resumed !== 0 && a.resumed !== 1).length,
+    }]))
+    : undefined;
   const workers = intervals(attempts);
   const usage = usageOf(attempts);
 
@@ -143,6 +157,7 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
     state,
     floorMinutes: minutes(ended - started),
     roles,
+    ...(harnesses && { harnesses }),
     handoffMinutes: minutes(Math.max(0, ended - started - covered(busy.filter(([from, to]) => to > from)))),
     // Null is "not recorded" of what has merged, and "none yet" of the rest.
     gateMinutes: gates.length ? minutes(covered(gates)) : null,
@@ -223,32 +238,38 @@ function text(t: Timing): string {
   const merged = t.state === "merged";
   const soFar = t.state === "open" || t.state === "blocked" ? " so far" : "";
   const row = (name: string, value: string) => `  ${name.padEnd(16)}${value}`;
+  const sub = (label: string, value: string) => `    ${label.padEnd(14)}${value}`;
+  type Role = Timing["roles"][string];
+  type Part = NonNullable<Role["cold"]>;
+  const runsText = (some: Pick<Role, "minutes" | "runs" | "running" | "unmeasured">, sessions: number | null = null) => [
+    `${some.minutes} min in ${count(some.runs, "run")}`,
+    ...(sessions === null ? [] : [count(sessions, "session")]),
+    ...(some.running ? [`${some.running} still running`] : []),
+    ...(some.unmeasured ? [`${some.unmeasured} of unknown length`] : []),
+  ].join(", ");
+  const startLines = (runs: number, cold: Part, resumed: Part) => {
+    const lines = ([["cold", cold], ["resumed", resumed]] as const).map(([label, some]) => sub(label, some.runs
+      ? `${some.minutes} min in ${count(some.runs, "run")}; ${usageText(some.usage)}`
+      : "no runs"));
+    const unclassified = runs - cold.runs - resumed.runs;
+    if (unclassified) lines.push(sub("unclassified", `${count(unclassified, "run")}, cold or resumed not recorded`));
+    return lines;
+  };
   return [
     `${t.title}  (${t.kind === "feature" ? "feature" : "work order"} ${t.id}), ${t.state}`,
     row("floor time", `${t.floorMinutes} min${soFar}`),
-    ...Object.entries(t.roles).flatMap(([name, role]) => {
-      const sub = (label: string, value: string) => `    ${label.padEnd(14)}${value}`;
-      const lines = [
-        row(name, [
-          `${role.minutes} min in ${count(role.runs, "run")}`,
-          ...(role.sessions === null ? [] : [count(role.sessions, "session")]),
-          ...(role.running ? [`${role.running} still running`] : []),
-          ...(role.unmeasured ? [`${role.unmeasured} of unknown length`] : []),
-        ].join(", ")),
-        sub("usage", usageText(role.usage)),
-        sub("cache writes",
-          `${count(role.wrongLifetimeRuns, "run")} with ${count(role.wrongLifetimeTokens, "token")} at the wrong lifetime`),
-      ];
-      if (!role.cold || !role.resumed) return lines;
-      for (const [label, some] of [["cold", role.cold], ["resumed", role.resumed]] as const) {
-        lines.push(sub(label, some.runs
-          ? `${some.minutes} min in ${count(some.runs, "run")}; ${usageText(some.usage)}`
-          : "no runs"));
-      }
-      const unclassified = role.runs - role.cold.runs - role.resumed.runs;
-      if (unclassified) lines.push(sub("unclassified", `${count(unclassified, "run")}, cold or resumed not recorded`));
-      return lines;
-    }),
+    ...Object.entries(t.roles).flatMap(([name, role]) => [
+      row(name, runsText(role, role.sessions)),
+      sub("usage", usageText(role.usage)),
+      sub("cache writes",
+        `${count(role.wrongLifetimeRuns, "run")} with ${count(role.wrongLifetimeTokens, "token")} at the wrong lifetime`),
+      ...(role.cold && role.resumed ? startLines(role.runs, role.cold, role.resumed) : []),
+    ]),
+    ...Object.entries(t.harnesses ?? {}).flatMap(([name, harness]) => [
+      row(`on ${name}`, runsText(harness)),
+      sub("usage", usageText(harness.usage)),
+      ...startLines(harness.runs, harness.cold, harness.resumed),
+    ]),
     row("handoffs", `${t.handoffMinutes} min${soFar}${merged && t.gateMinutes === null ? ", final gate included" : ""}`),
     row("final gate", t.gateMinutes !== null ? `${t.gateMinutes} min` : merged ? "unavailable: not recorded" : "none yet"),
     row("peak workers", String(t.peakWorkers)),

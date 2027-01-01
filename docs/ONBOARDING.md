@@ -729,6 +729,8 @@ A restored time is an estimate: the commit was made before its checks ran and it
 
 `usage`, printed first, is for the project only. It prices the recorded tokens of worker, curator and foreman runs at API list prices. It is **not a bill**: it says nothing about what you paid. A worker's attempt counts every request in its session record, helpers and subagents included. Lead runs are not counted, and neither is a run whose own Churn process was killed; the count of a killed curator or foreman run may be too low.
 
+Where a Codex attempt is in the window, `usage.window` also has `byHarness`, over worker attempts only: each harness's usage and list price, minutes, and its `coldRuns`, `resumedRuns` and `unclassifiedRuns`. `churn timing` then splits that feature or order by harness too. An attempt with no recorded harness is under `unclassified`.
+
 Where the session record cannot be trusted, an attempt's tokens are those of its transcript alone, which leave requests out. `lowerBoundRuns` counts these attempts: their tokens and price are in the figures, but are at least what was used, and they do not make a figure `partial`. A run in `missingTokenRuns` has no tokens at all. Of an attempt from before Churn recorded this, whether its tokens are a lower bound is unknown, and it is counted in neither way.
 
 An attempt that used several models is priced part by part, and has no price if one part has none. A price card must therefore also list the helper models that Claude Code uses. Under `byModel`, the attempt counts once in each of its models, so those run counts may add up to more than `runs`.

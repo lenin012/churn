@@ -362,3 +362,62 @@ test("an unknown id is refused", () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /no feature or work order t\/none/);
 });
+
+function report(...args: string[]) {
+  const result = spawnSync(process.execPath, [cli, "report", "--days", "100000", ...args],
+    { cwd: repo, env, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+// Last, so that the orders that it adds are in no earlier listing.
+test("with a Codex attempt, timing and the report split the runs by their recorded harness", () => {
+  const before = JSON.parse(report("--json")).usage.window;
+  assert.ok(!("byHarness" in before));
+
+  const db = openDb(database);
+  order(db, "harness", 100, [two, 111]);
+  attempt(db, "t/harness", "implementer", 1, 100, 102, undefined, [0, 10, 20, 30, 40, 0]);
+  attempt(db, "t/harness", "implementer", 2, 102, 105, undefined, [1, 1, 2, 0, 4, 0]);
+  attempt(db, "t/harness", "reviewer", 1, 105, 106);
+  attempt(db, "t/harness", "tester-fixer", 1, 106, 110, undefined, [0, 5, 0, 0, 5, 0]);
+  order(db, "bare", 112);
+  attempt(db, "t/bare", "reviewer", 1, 112, 113);
+  db.exec(`UPDATE attempts SET harness = 'claude-code' WHERE attempt_id = 'harness/implementer/1';
+    UPDATE attempts SET harness = 'codex' WHERE attempt_id IN
+      ('harness/implementer/2', 'harness/reviewer/1', 'bare/reviewer/1')`);
+  db.close();
+  const bytes = readFileSync(database);
+
+  const [{ harnesses, usage: total }] = timingsOf(churn("t/harness", "--json"));
+  assert.deepEqual(Object.keys(harnesses), ["claude-code", "codex", "unclassified"]);
+  const none = { runs: 0, minutes: 0, usage: usage(null, null) };
+  assert.deepEqual(harnesses.codex, {
+    runs: 2, minutes: 4, usage: usage(tokens(1, 2, 0, 4), 0, 1, 1), running: 0, unmeasured: 0,
+    cold: none, resumed: { runs: 1, minutes: 3, usage: usage(tokens(1, 2, 0, 4), 0) }, unclassifiedRuns: 1,
+  });
+  assert.deepEqual([harnesses["claude-code"].cold.runs, harnesses.unclassified.cold.runs], [1, 1]);
+  assert.equal(Object.values<any>(harnesses).reduce((sum, harness) => sum + harness.runs, 0), 4);
+  assert.deepEqual([total.tokens, total.missingTokenRuns], [tokens(16, 22, 30, 49), 1]);
+  const printed = churn("t/harness");
+  assert.match(printed, /\n  on codex +4 min in 2 runs\n    usage +1 fresh input .*\n    cold +no runs\n    resumed +3 min in 1 run;.*\n    unclassified +1 run,/);
+  assert.match(printed, /\n  on claude-code +2 min in 1 run\n/);
+  assert.match(printed, /\n  on unclassified +4 min in 1 run\n/);
+  assert.equal(timingsOf(churn("t/bare", "--json"))[0].harnesses.codex.usage.tokens, null);
+  assert.match(churn("t/bare"), /\n  on codex +1 min in 1 run\n    usage +tokens unavailable/);
+  assert.ok(!("harnesses" in timingsOf(churn("t/split", "--json"))[0]));
+
+  const { byHarness, byRole, runs } = JSON.parse(report("--json")).usage.window;
+  assert.equal(runs, before.runs + 5);
+  // The curator and foreman runs are no attempts.
+  assert.equal(Object.values<any>(byHarness).reduce((sum, harness) => sum + harness.runs, 0),
+    runs - byRole.curator.runs - byRole.foreman.runs);
+  const { codex } = byHarness;
+  assert.deepEqual(
+    [codex.runs, codex.minutes, codex.coldRuns, codex.resumedRuns, codex.unclassifiedRuns, codex.missingTokenRuns],
+    [3, 5, 0, 1, 2, 2],
+  );
+  assert.deepEqual(codex.tokens, tokens(1, 2, 0, 4));
+  assert.match(report(), /\n +byHarness:\n[\s\S]+\n +codex:\n +runs: 3\n/);
+  assert.deepEqual(readFileSync(database), bytes);
+});

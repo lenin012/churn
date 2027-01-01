@@ -16,6 +16,8 @@ export type Run = RunTokens & {
   /** Of an attempt; NULL for a curator or foreman run. */
   result: string | null;
   outcome: string | null;
+  /** Of an attempt: 1 where it resumed a session, 0 where it started cold. */
+  resumed?: number | null;
   /** 1 where an attempt's tokens are the transcript's alone, so at least what it used (ADR 0103). */
   tokensLowerBound?: number | null;
   /** The cache lifetime that an attempt's launch asked for (ADR 0108). A curator or foreman run has none. */
