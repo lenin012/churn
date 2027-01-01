@@ -108,9 +108,10 @@ test("update candidates pin reachable stable tags and explicit commits", async (
 test("same-commit version is recorded once on the exact copy", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "release-version-"));
   const top = join(dir, "state");
-  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION, CHURN_CHECK: process.env.CHURN_CHECK };
+  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION, CHURN_CHECK: process.env.CHURN_CHECK, CHURN_DRIVER: process.env.CHURN_DRIVER };
   Object.assign(process.env, { CHURN_STATE_DIR: top, CHURN_CONFIG_DIR: join(dir, "config"), HC_SESSION: "release-version-test" });
   delete process.env.CHURN_CHECK;
+  delete process.env.CHURN_DRIVER;
   t.after(() => { for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(dir, { recursive: true, force: true }); });
   const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -156,9 +157,10 @@ test("same-commit version is recorded once on the exact copy", async (t) => {
 
 test("plain update refuses older and diverged highest tags without fallback", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "release-ancestry-")); const top = join(dir, "state");
-  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION, CHURN_CHECK: process.env.CHURN_CHECK };
+  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION, CHURN_CHECK: process.env.CHURN_CHECK, CHURN_DRIVER: process.env.CHURN_DRIVER };
   Object.assign(process.env, { CHURN_STATE_DIR: top, CHURN_CONFIG_DIR: join(dir, "config"), HC_SESSION: "release-ancestry-test" });
   delete process.env.CHURN_CHECK;
+  delete process.env.CHURN_DRIVER;
   t.after(() => { for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(dir, { recursive: true, force: true }); });
   const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main"); git("config", "user.name", "Test"); git("config", "user.email", "test@example.com");
