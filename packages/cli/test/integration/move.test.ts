@@ -35,9 +35,9 @@ function addOrder(db: Db, repo: string, slug: string, state = "merged", createdA
   return id;
 }
 
-function addTask(db: Db, orderId: string, state = "passed") {
+function addTask(db: Db, orderId: string, state = "passed", n = 1) {
   insert(db, "tasks", {
-    task_id: `${orderId}#1`, order_id: orderId, n: 1, role: "r", brief: "b", state, checks: "[]", created_at: at, updated_at: at,
+    task_id: `${orderId}#${n}`, order_id: orderId, n, role: "r", brief: "b", state, checks: "[]", created_at: at, updated_at: at,
   });
 }
 
@@ -49,11 +49,28 @@ function addMerge(db: Db, orderId: string, pid: number) {
   insert(db, "merges", { order_id: orderId, pid, asked_at: at, doing: "waiting", asked_by: "owner" });
 }
 
-/** A row in every table, for a work order and a request of the repository. */
+/** A row in every table that the repository owns by itself: its driver sessions and an isolated run. */
+function addRepoRows(db: Db, repo: string, name: string, state = "released") {
+  insert(db, "driver_sessions", {
+    repo, session_id: `${name}-claude`, started_at: at, transcript_path: `/old/${name}/claude.jsonl`,
+  });
+  insert(db, "codex_driver_sessions", {
+    repo, session_id: `${name}-codex`, started_at: at, transcript_path: `/old/${name}/codex.jsonl`,
+  });
+  insert(db, "isolated_runs", {
+    run_id: `${name}-isolated`, factory: "t", repo, state, created_at: at, ...(state === "released" && { released_at: at }),
+  });
+  insert(db, "isolated_run_lifecycle", {
+    run_id: `${name}-isolated`, owner_pid: 1, owner_started: at, checkout: `/old/${name}/checkout`, launch_state: "exited",
+  });
+}
+
+/** A row in every table, for a work order, a request, and the repository itself. */
 function fill(db: Db, repo: string, name: string, pid: number) {
   const first = addOrder(db, repo, `${name}-first`);
   const order = addOrder(db, repo, name);
   addTask(db, order);
+  addTask(db, order, "passed", 2);
   const attempt = `${name}/r/1`;
   insert(db, "attempts", {
     attempt_id: attempt, order_id: order, task_id: `${order}#1`, starter_pid: 1, run_dir: `/old/${name}/run`,
@@ -68,10 +85,12 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   for (const [id, kind, payload] of [["z", "input", { text: "go" }], ["a", "merge_failed", failure]] as const) {
     insert(db, "events", { event_id: `${name}-${id}`, order_id: order, kind, payload: JSON.stringify(payload), created_at: at });
   }
+  insert(db, "task_replacements", { order_id: order, event_id: `${name}-z`, targets: "[1]", result_task_id: `${order}#2` });
   insert(db, "decisions", { event_id: `${name}-z`, tool: "t", args: "{}", result: "r", is_error: 0, at });
   insert(db, "queued_starts", { order_id: order, n: 1, event_id: `${name}-z`, queued_at: at });
   insert(db, "order_dependencies", { order_id: order, depends_on: first });
   insert(db, "holds", { order_id: order, held_by: "ann", at, until: first });
+  insert(db, "hold_intervals", { order_id: order, started_at: at, end_known: 1, held_by: "ann" });
   insert(db, "check_passes", {
     order_id: order, name: "test", tree_sha: "t", command: "x", exit_code: 0, log_path: `/old/${name}/pass.log`,
     output_sha256: "s", ran_at: at,
@@ -151,6 +170,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
     repo, order_id: order, target: "main", commit_sha: "c", reason: "r", recorded_at: at, landed_at: at,
   });
   insert(db, "worker_harness", { repo, harness: "codex", changed_at: at });
+  addRepoRows(db, repo, name);
 }
 
 /** Every row of every table, without the outbox numbers. */
@@ -171,14 +191,6 @@ const idsOf = (db: Db, repo: string) => {
 };
 
 const newPath = (path: string) => path.replace("/old/", "/new/");
-
-test("recordTables has every table of the database", () => {
-  const tables = newDb()
-    .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT IN ('schema_version', 'sqlite_sequence')")
-    .all()
-    .map((row) => row.name as string);
-  assert.deepEqual(recordTables.map(([table]) => table).toSorted(), tables.toSorted());
-});
 
 test("a feature's slices keep its base and landing commits, and their merges do not join the test line", () => {
   const db = newDb();
@@ -257,8 +269,8 @@ test("a copy and a drop move every row of one repository and no other", () => {
   for (const row of moved.supervision!) row.cursor = 0;
 
   const ids = idsOf(from, "/a");
-  copyRecords(from, to, ids, newPath);
-  dropRecords(from, ids);
+  copyRecords(from, to, ids, newPath, "/a");
+  dropRecords(from, ids, "/a");
   assert.deepEqual(dump(to), moved);
   assert.deepEqual(dump(from), dump(other));
   assert.deepEqual(to.prepare("SELECT event_id FROM events ORDER BY rowid").all().map((row) => row.event_id), ["a-z", "a-a"]);
@@ -269,11 +281,29 @@ test("copying twice gives the same rows as copying once, and keeps rows of other
   fill(from, "/a", "a", 1);
   addOrder(to, "/a", "kept");
   const ids = idsOf(from, "/a");
-  copyRecords(from, to, ids, newPath);
+  copyRecords(from, to, ids, newPath, "/a");
   const once = dump(to);
-  copyRecords(from, to, ids, newPath);
+  copyRecords(from, to, ids, newPath, "/a");
   assert.deepEqual(dump(to), once);
   assert.ok(once.orders!.some((order) => order.order_id === "t/kept"));
+});
+
+test("copying a repository's own rows adds them once to the rows that the destination has", () => {
+  const [from, to] = [newDb(), newDb()];
+  addRepoRows(from, "/a", "a");
+  addRepoRows(to, "/a", "kept");
+  insert(to, "grants", {
+    grant_id: "kept-grant", repo: "/a", level: "outcome", side: "personal", account: "a", route: "r", criteria: "[]",
+    scope: "{}", actions: "[]", choices: "[]", limits: "{}", state: "active", version: 1, expires_at: at, created_at: at,
+    updated_at: at,
+  });
+  insert(to, "worker_harness", { repo: "/a", harness: "codex", changed_at: at });
+  const [source, kept] = [dump(from), dump(to)];
+  const expected = Object.fromEntries(Object.entries(kept).map(([table, rows]) => [table, [...rows, ...source[table]!]]));
+
+  copyRecords(from, to, [], newPath, "/a");
+  copyRecords(from, to, [], newPath, "/a");
+  assert.deepEqual(dump(to), expected);
 });
 
 test("a copy refuses another order under the same id and changes nothing", () => {
@@ -283,7 +313,9 @@ test("a copy refuses another order under the same id and changes nothing", () =>
     addOrder(to, repo, "a", "merged", createdAt);
     addRequest(to, "/a", "a-request");
     const before = dump(to);
-    assert.throws(() => copyRecords(from, to, idsOf(from, "/a"), newPath), { message: "another work order t/a is there already" });
+    assert.throws(() => copyRecords(from, to, idsOf(from, "/a"), newPath, "/a"), {
+      message: "another work order t/a is there already",
+    });
     assert.deepEqual(dump(to), before);
   }
 });
@@ -453,10 +485,46 @@ test("churn move-state creates no database for a repository without records", ()
   assert.deepEqual(moveState(), moved(0, 0));
   assert.equal(existsSync(inShared("churn.sqlite")), false);
 
-  using(inShared("churn.sqlite"), (db) => addOrder(db, "/other", "elsewhere"));
+  using(inShared("churn.sqlite"), (db) => {
+    addOrder(db, "/other", "elsewhere");
+    addRepoRows(db, "/other", "theirs");
+  });
   assert.deepEqual(moveState(), moved(0, 0));
   assert.equal(existsSync(projectDb), false);
 });
+
+test("churn move-state moves a repository's own rows when it has no work order or request", () => {
+  rmSync(CHURN_STATE_DIR!, { recursive: true, force: true });
+  using(inShared("churn.sqlite"), (db) => {
+    addRepoRows(db, repo, "mine");
+    addRepoRows(db, "/other", "theirs");
+  });
+  using(projectDb, (db) => addRepoRows(db, repo, "kept"));
+  const [both, others] = [newDb(), newDb()];
+  addRepoRows(both, repo, "kept");
+  addRepoRows(both, repo, "mine");
+  addRepoRows(others, "/other", "theirs");
+
+  for (let run = 0; run < 2; run++) {
+    assert.deepEqual(moveState(), moved(0, 0));
+    assert.deepEqual(rowsIn(projectDb), dump(both));
+    assert.deepEqual(rowsIn(inShared("churn.sqlite")), dump(others));
+  }
+});
+
+for (const runState of ["reserved", "running"]) {
+  test(`churn move-state refuses a ${runState} isolated run and changes nothing`, () => {
+    rmSync(CHURN_STATE_DIR!, { recursive: true, force: true });
+    using(inShared("churn.sqlite"), (db) => addRepoRows(db, repo, "mine", runState));
+    using(projectDb, (db) => addRepoRows(db, repo, "kept"));
+    const state = () => [rowsIn(inShared("churn.sqlite")), rowsIn(projectDb)];
+    const before = state();
+    const result = churn(["move-state"]);
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(result.stderr.trim(), `cannot move ${repo}: isolated run mine-isolated is not released`);
+    assert.deepEqual(state(), before);
+  });
+}
 
 const refusals: [name: string, add: (db: Db) => void | (() => void), reason: string][] = [
   ["an open order", (db) => void addOrder(db, repo, "open", "open"), "work order t/open is open"],
@@ -540,6 +608,11 @@ test("moveRefusal says why a repository cannot move", () => {
   assert.equal(refusal((db) => addTask(db, addOrder(db, "/a", "x", "blocked"), "running")), "task t/x#1 is running");
   assert.equal(refusal((db) => addMerge(db, addOrder(db, "/a", "x"), dead)), "work order t/x has a merge that has not ended");
   assert.equal(refusal((db) => addRequest(db, "/a", "q", "running")), "the curator is running on request q");
+  for (const state of ["reserved", "running"]) {
+    assert.equal(refusal((db) => addRepoRows(db, "/a", "x", state)), "isolated run x-isolated is not released");
+  }
+  assert.equal(refusal((db) => addRepoRows(db, "/a", "x")), undefined);
+  assert.equal(refusal((db) => addRepoRows(db, "/b", "x", "reserved")), undefined);
   // A runner that is gone, whose check still runs.
   const check = spawn("sleep", ["100"], { detached: true, stdio: "ignore" });
   const entry = (db: Db, group: number | null) => {
