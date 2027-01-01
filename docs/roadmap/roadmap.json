@@ -165,22 +165,6 @@
           "path": "../plan/BACKLOG.md"
         }
       ]
-    },
-    {
-      "id": "task-chosen-skills",
-      "title": "A worker gets the skills chosen for its task",
-      "stage": "later",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "3 to 5 h, after the first skill evaluations",
-      "summary": "Estimate: 3 to 5 h, after the first skill evaluations. The owner's idea of 2027-01-01. A catalogue in `.factory/` names each skill, its roles and when to use it; the planner names at most two for a build step and a rule names them for a role without a plan; the brief tells the worker to use them; the attempt records the choice and `churn report` compares outcomes with and without each skill.",
-      "detail": "Why it is here: A named skill in the brief is reliable where matching by description is not, and the record turns a one-off evaluation into a running measure on real work. Why this estimate: One field in the plan, one line in the brief, the catalogue in the definition and the record. The launch already delivers skills.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
     }
   ]
 }
