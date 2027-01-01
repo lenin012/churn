@@ -12,14 +12,11 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
 
 ## Product
 
-### One to two hours each
-
-1. **A foreman can see that another order has landed.** Estimate: about 1 h. A plan may say that a step waits for another order's landing. The foreman has no tool to read that, so it blocks the order and asks the owner.
-   - Why: On 2027-01-01 the driver's grant order blocked after its plan, though the order it named had landed two hours before. One owner's reply for a fact that the record holds.
-   - Why this estimate: One line of the foreman's prompt for each order that the plan or the lead's wait names, from the orders table, and a unit test.
-
 ### Two to six hours each
 
+1. **A skill is evaluated before a factory takes it.** Estimate: 2 to 4 h. Sent on 2027-01-01. `churn skill-eval <skill folder> --repo <path>` shows how each harness would deliver the skill, runs scenarios for the chosen role with and without it in throwaway worktrees, and gives an assessment from the measured runs: tokens, list price, minutes, outcome, checks and a blind reviewer's findings. Nothing runs without `--write-scenarios` or `--yes`. The first live evaluation is the owner's, after an update.
+   - Why: The owner asked for it on 2027-01-01: a user who is not sure whether a skill improves their setup gets an assessment backed by numbers. A skill is added on judgement today, and each one costs tokens on every launch of the roles that take it.
+   - Why this estimate: Five slices: the scenario files and the offline preview, a role run outside a work order, the paired measures, the assessment, and the command. Its run machinery serves the role benchmark later.
 2. **The curator drafts a wide mechanical change.** Estimate: 2 to 3 h. It names every file, at most ten for a slice. A change that one command makes and the checks prove needs a route that names a pattern and a proof.
    - Why: The rename to Churn on 2026-12-27 touched 98 files and could not be drafted, so the owner made it outside the factory. Work repositories have renames and migrations of this kind.
    - Why this estimate: A new route in the curator and an ADR.
