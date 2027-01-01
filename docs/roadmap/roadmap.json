@@ -100,22 +100,6 @@
       ]
     },
     {
-      "id": "cost-implementer-context-limit",
-      "title": "An implementer starts a fresh session at 120,000 context tokens",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "2 to 3 h",
-      "summary": "Running as `churn/start-claude-code-implementers-fresh-at`. A later step costs US$0.94 resumed against US$0.72 fresh; at today's 34 resumed steps in 70 hours the saving is a few dollars a week.",
-      "detail": "Why it is here: the cost of implementing dominates large orders. Why this estimate: a limit in the launch decision; first measure what a fresh step re-reads.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "cost-plan-names-failure-tests",
       "title": "The plan names a test for each new refusal or failure path",
       "stage": "running",
