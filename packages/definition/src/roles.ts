@@ -15,6 +15,20 @@ const codexModels: Partial<Record<Role["kind"], string>> = {
   implement: "gpt-6.1-terra",
   verify: "gpt-6.1-terra",
 };
+// The efforts that both Codex models listed (spikes/codex-workers/evidence.md); Codex itself accepts any word.
+const codexEfforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+/** The roles that can declare an alternate harness (ADR 0122), by name and kind. */
+export const switchableRoles: readonly Pick<Role, "name" | "kind">[] = [
+  { name: "planner", kind: "spec" },
+  { name: "reviewer", kind: "review" },
+  { name: "implementer", kind: "implement" },
+  { name: "integration", kind: "implement" },
+  { name: "tester-fixer", kind: "verify" },
+];
+
+export const isSwitchable = ({ name, kind }: Pick<Role, "name" | "kind">): boolean =>
+  switchableRoles.some((role) => role.name === name && role.kind === kind);
 
 /** Applies one level's `model` or `harness` over the inherited harness. */
 function inherit(base: any, layer: any): any {
@@ -95,6 +109,8 @@ export function buildRoles(
   warn: Report,
 ): Record<string, Role> {
   const defaults = factory.workerDefaults ?? {};
+  if (defaults["x-churn"]?.alternateHarness !== undefined)
+    report("factory.yaml", "/workerDefaults/x-churn/alternateHarness", "each role declares its own alternateHarness");
   const runners = new Map(documents.filter((d) => d.kind === "runner").map((d) => [d.name, d.data]));
   const sharedSkills = skillsUnder(files, "skills/", report);
   const roles = documents
@@ -149,6 +165,20 @@ export function buildRoles(
         if (Object.keys(mcpServers).length) report(file, "/mcpServers", 'harness type "codex" takes no MCP servers');
       }
 
+      const alternate: Role["alternateHarness"] = data["x-churn"]?.alternateHarness;
+      if (alternate) {
+        const at = "/x-churn/alternateHarness";
+        if (!isSwitchable({ name, kind }) || harness.type !== "claude-code")
+          report(file, at, `only ${switchableRoles.map((r) => r.name).join(", ")} on claude-code take an alternateHarness`);
+        if (alternate.type !== "codex") report(file, `${at}/type`, 'the alternate harness type must be "codex"');
+        if (alternate.model !== codexModels[kind])
+          report(file, `${at}/model`, `a Codex role of this kind runs ${codexModels[kind]}`);
+        if (alternate.effort !== undefined && !codexEfforts.includes(alternate.effort))
+          report(file, `${at}/effort`, `Codex's efforts are: ${codexEfforts.join(", ")}`);
+        if (hookSources.length > 0 || Object.keys(mcpServers).length > 0 || permissions.unlisted !== "deny")
+          report(file, at, "a role with an alternateHarness has no hooks or MCP servers and denies unlisted actions");
+      }
+
       const own = skillsUnder(files, `workers/${name}/skills/`, report);
       const role: Role = {
         name,
@@ -157,6 +187,7 @@ export function buildRoles(
         harness,
         // Only when set, so that the hash of a definition without it does not change.
         ...(promptCacheTtl && { promptCacheTtl }),
+        ...(alternate && { alternateHarness: alternate }),
         // A name that could not be read has already been reported.
         guidance: (xchurn.guidance ?? []).flatMap((g: string) => guidance.get(g) ?? []),
         secrets: data.secrets ?? defaults.secrets ?? [],

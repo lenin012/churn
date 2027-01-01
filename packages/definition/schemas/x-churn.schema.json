@@ -79,6 +79,16 @@
       "properties": {
         "guidance": { "$ref": "#/$defs/texts", "uniqueItems": true },
         "promptCacheTtl": { "enum": ["5m", "1h"] },
+        "alternateHarness": {
+          "type": "object",
+          "required": ["type", "model"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "$ref": "#/$defs/text" },
+            "model": { "$ref": "#/$defs/text" },
+            "effort": { "$ref": "#/$defs/text" }
+          }
+        },
         "limits": {
           "type": "object",
           "additionalProperties": false,

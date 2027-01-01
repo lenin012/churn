@@ -406,6 +406,70 @@ test("spec, implement, review and verify roles load on Codex with the model of t
   );
 });
 
+const alternate = (model: string, effort = "") =>
+  `x-churn:\n  alternateHarness: { type: codex, model: ${model}${effort && `, effort: ${effort}`} }\n`;
+const workerFile = (name: string) => `.factory/workers/${name}/worker.md`;
+const addWorker = (name: string, kind: string, keys: string) =>
+  add(workerFile(name), `---\ndescription: ${name}.\nworkerRole: ${kind}\n${keys}---\nDo it.\n`);
+const alternatePlanner = edit(planner, "x-churn:\n", alternate("gpt-6.2-sol", "high"));
+const plannerAt = "/x-churn/alternateHarness";
+
+test("the five switchable roles load their alternate harness with its model and effort", async () => {
+  let files = alternatePlanner(example);
+  files = replace(files, workerFile("reviewer"), "x-churn:\n", alternate("gpt-6.2-sol", "ultra"));
+  files = replace(files, workerFile("implementer"), "x-churn:\n", alternate("gpt-6.1-terra", "low"));
+  files = addWorker("integration", "implement", alternate("gpt-6.1-terra", "max"))(files);
+  files = addWorker("tester-fixer", "verify", alternate("gpt-6.1-terra"))(files);
+  const { roles } = await definitionOf(files);
+  assert.deepEqual(
+    ["planner", "reviewer", "implementer", "integration", "tester-fixer"].map((name) => roles[name]!.alternateHarness),
+    [
+      { type: "codex", model: "gpt-6.2-sol", effort: "high" },
+      { type: "codex", model: "gpt-6.2-sol", effort: "ultra" },
+      { type: "codex", model: "gpt-6.1-terra", effort: "low" },
+      { type: "codex", model: "gpt-6.1-terra", effort: "max" },
+      { type: "codex", model: "gpt-6.1-terra" },
+    ],
+  );
+  assert.equal(roles.planner!.harness.type, "claude-code");
+});
+
+test("an alternate harness changes the hash, and a role without one gains no key", async () => {
+  const unset = await load(example);
+  const opted = await load(alternatePlanner(example));
+  const other = await load(edit(planner, "x-churn:\n", alternate("gpt-6.2-sol", "low"))(example));
+  assert.ok(unset.ok && opted.ok && other.ok);
+  assert.notEqual(opted.hash, unset.hash);
+  assert.notEqual(other.hash, opted.hash);
+  assert.equal(Object.hasOwn(unset.definition.roles.planner!, "alternateHarness"), false);
+  assert.equal(Object.hasOwn(opted.definition.roles.reviewer!, "alternateHarness"), false);
+});
+
+const alternateCases: Case[] = [
+  ["an architect", addWorker("architect", "spec", alternate("gpt-6.2-sol")), "workers/architect/worker.md", plannerAt],
+  ["a planner of another kind", (files) => edit(planner, "workerRole: spec", "workerRole: review")(alternatePlanner(files)), "workers/planner/worker.md", plannerAt],
+  ["a primary on Codex", (files) => edit(planner, "  model: opus\n", "  type: codex\n  model: gpt-6.2-sol\n")(alternatePlanner(files)), "workers/planner/worker.md", plannerAt],
+  ["another type", (files) => edit(planner, "type: codex", "type: claude-code")(alternatePlanner(files)), "workers/planner/worker.md", `${plannerAt}/type`],
+  ["another model", edit(planner, "x-churn:\n", alternate("gpt-6.1-terra")), "workers/planner/worker.md", `${plannerAt}/model`],
+  ["another effort", edit(planner, "x-churn:\n", alternate("gpt-6.2-sol", "minimal")), "workers/planner/worker.md", `${plannerAt}/effort`],
+  ["another key", (files) => edit(planner, "type: codex", "auth: x, type: codex")(alternatePlanner(files)), "workers/planner/worker.md", `${plannerAt}/auth`],
+  ["hooks", (files) => withSource(source)(alternatePlanner(files)), "workers/planner/worker.md", plannerAt],
+  ["an MCP server", (files) => edit(planner, "x-churn:\n", "mcpServers: { docs: { command: docs } }\nx-churn:\n")(alternatePlanner(files)), "workers/planner/worker.md", plannerAt],
+  ["unlisted auto", (files) => edit(planner, "unlisted: deny", "unlisted: auto")(alternatePlanner(files)), "workers/planner/worker.md", plannerAt],
+  ["workerDefaults", inFactory("  runner: mac\n", "  runner: mac\n  x-churn:\n    alternateHarness: { type: codex, model: gpt-6.2-sol }\n"), "factory.yaml", "/workerDefaults/x-churn/alternateHarness"],
+];
+
+for (const [name, change, file, path] of alternateCases) {
+  test(`fails: an alternate harness with ${name}`, async () => {
+    const result = await load(change(example));
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.problems.some((p) => p.level === "error" && p.file === file && p.path === path),
+      `no error at ${file} ${path}: ${JSON.stringify(result.problems, null, 2)}`,
+    );
+  });
+}
+
 test("a worker's hooks replace workerDefaults.hooks, and the factory's are added after", async () => {
   const at = (name: string) => `[{ format: claude-code, path: h/${name}, strict: false, onAsk: deny }]`;
   let files = replace(example, factory, "workerDefaults:\n", `hooks: ${at("factory")}\nworkerDefaults:\n`);

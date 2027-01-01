@@ -27,6 +27,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | approved commit | The commit of a project home that the user config names, as the owner approved it (ADR 0070). |
 | home pin | The approved commit that a work order was made with, which its workers read (ADR 0069). |
 | role | What a worker is declared to be: the content of `workers/<name>/worker.md`. The spec calls the file a worker. |
+| alternate harness | The harness, model and effort that a role declares beside its own, which the owner can switch a project to (ADR 0122). |
 | worker | A live agent session in an hc terminal, started from a role. |
 | foreman | The role with `workerRole: foreman`. pi runs it once per event, and it acts only through our tools. |
 | event | An owner's input, the end of an attempt, or a failed merge that a worker can fix. Each has an id, and each starts one run of the foreman. |
@@ -248,7 +249,8 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0115](0115-scope-review-brief-diffs.md) | A repeat review and the tester-fixer get the changed files, and one-file diffs on demand (0117 supersedes in part that a first review of a work order's code keeps the whole diff) | proposed |
 | [0116](0116-ship-line-assembly.md) | Ship `line-assembly`, a lane for changes to a factory, with a runtime-supplied reference and definition check | proposed |
 | [0117](0117-unify-worker-briefs.md) | Every worker brief has one schema, and a first review lists generated and deleted files | proposed |
-| [0118](0118-stage-codex-worker-rollout.md) | Codex workers arrive in stages, by the owner's switch: a role can declare the adapter, with its sandbox, fail-closed hook and new session each time; workers stop inheriting OpenAI and Codex variables, and each attempt records its launch settings | proposed |
+| [0118](0118-stage-codex-worker-rollout.md) | Codex workers arrive in stages, by the owner's switch: a role can declare the adapter, with its sandbox, fail-closed hook and new session each time; workers stop inheriting OpenAI and Codex variables, and each attempt records its launch settings (0122 supersedes in part, shipping the switch and the declared alternates) | proposed |
 | [0119](0119-record-late-worker-sessions.md) | A late-bound start records the session that its agent announces, in `attempt.json` and then in the attempt row | proposed |
 | [0120](0120-enforce-the-codex-worker-launch-boundary.md) | A Codex worker starts only with a hook that Codex trusts and after the runner's setup, cannot reach the login file or another protected path through a link, a wildcard or a recursive read, and has only `churn_check` and `churn_rm` outside the sandbox | proposed |
-| [0121](0121-gate-codex-workers-on-recorded-allowance.md) | Codex workers start according to the allowance that their sessions recorded, with a hold at 95 % | proposed |
+| [0121](0121-gate-codex-workers-on-recorded-allowance.md) | Codex workers start according to the allowance that their sessions recorded, with a hold at 95 % (0122 supersedes in part, that the roster and dashboard show no Codex hold) | proposed |
+| [0122](0122-switch-project-worker-harness.md) | Only the owner switches a whole project's future worker starts between each role's declared harness and its alternate harness on Codex | proposed |

@@ -66,6 +66,7 @@ export interface Role {
   kind: "foreman" | "curator" | "lead" | "driver" | "triage" | "spec" | "implement" | "review" | "verify" | "custom";
   instructions: string; // Markdown body of worker.md
   harness: { type: string; model: string; effort?: string };
+  alternateHarness?: Role["harness"]; // what the owner may switch the role to; absent when not declared
   promptCacheTtl?: "5m" | "1h"; // the requested prompt cache lifetime; absent when neither declared nor inherited
   guidance: { path: string; text: string }[]; // repository files put before the instructions
   secrets: string[]; // each is also the variable the agent gets
