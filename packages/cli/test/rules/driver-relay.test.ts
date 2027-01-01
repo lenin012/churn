@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision } from "../../src/db.ts";
+import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision, storeTakenDefaults } from "../../src/db.ts";
 import { driverAuthority, issueDriverGrant, revokeDriverGrant } from "../../src/driver-grant.ts";
 import { answerDriver, handInDriver, holdDriver, releaseDriver, replyDriver, retireTaskDriver } from "../../src/driver-relay.ts";
 import { eventPrompt } from "../../src/prompt.ts";
@@ -265,6 +265,47 @@ test("driver Hand in records its orders before wake and replays without another 
   await assert.rejects(handInDriver(l.paths, l.db, authority, { ...input, lane: "other" }, wake), /key/);
   revokeDriverGrant(l.db, authority.repo);
   await assert.rejects(handInDriver(l.paths, l.db, authority, input, wake), /live driver grant/);
+});
+
+test("driver Hand in stays on the draft's own lane and refuses what waits for the owner", async (t) => {
+  const l = await granted(t, { lanes: true });
+  const authority = driverAuthority(l.authority);
+  const grant = issueDriverGrant(l.db, authority, "2099-01-01T00:00:00Z");
+  const draft = { lane: "docs", lane_reason: "So." };
+  const row = (id: string) => requestRows(l.db).find((request) => request.requestId === id)!;
+  const orders = () => l.db.prepare("SELECT count(*) AS n FROM orders").get()!.n;
+  let wakes = 0;
+  const wake = () => { wakes++; return undefined; };
+
+  const own = l.drafted(draft);
+  const defaulted = l.drafted(draft);
+  storeTakenDefaults(l.db, defaulted, [{} as Parameters<typeof storeTakenDefaults>[2][number]]);
+  const asked = createRequest(l.db, { repo: l.repo, text: "Name the error.", origin: "external" });
+  finishRequest(l.db, asked, { kind: "questions", questions: [{ question: "Behavior?", kind: "behavior" }] } as never);
+
+  for (const [id, lane, refusal] of [
+    [own, "docs", /only on its own lane/],
+    [own, "ui", /only on its own lane/],
+    [defaulted, undefined, /default that the owner has not seen/],
+    [l.drafted({}, "owner"), undefined, /external requests only/],
+    [asked, undefined, /not drafted/],
+  ] as const) {
+    const before = row(id);
+    const count = orders();
+    const audit = grantOperations(l.db, grant.grantId);
+    const input = { id, key: `refused-${id}-${lane}`, revision: requestRevision(before)!, lane };
+    await assert.rejects(handInDriver(l.paths, l.db, authority, input, wake), refusal);
+    assert.deepEqual(row(id), before);
+    assert.equal(orders(), count);
+    assert.deepEqual(grantOperations(l.db, grant.grantId), audit);
+    assert.equal(wakes, 0);
+  }
+
+  const result = await handInDriver(l.paths, l.db, authority,
+    { id: own, key: "own-lane", revision: requestRevision(row(own))! }, wake);
+  assert.equal(result.orders.length, 1);
+  assert.equal(l.db.prepare("SELECT lane FROM orders WHERE order_id = ?").get(result.orders[0]!.order)!.lane, "docs");
+  assert.equal(wakes, 1);
 });
 
 test("driver Hand in leaves a stale lane removal preview and audit unchanged", async (t) => {

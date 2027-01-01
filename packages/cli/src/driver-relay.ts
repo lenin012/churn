@@ -1,6 +1,7 @@
 import { type Authority, digest } from "./admission.ts";
 import type { StatePaths } from "@churn/journal";
 import { assertGuard, handInDraft, type HandedIn } from "./curate.ts";
+import { assertGrantHandIn } from "./delegated-hand-in.ts";
 import { addAnswer, addInput, type Db, holdOrder, insertOperation, operationById, orderById, orderRevision, ownerHold, releaseOrder, requestRows, retireTask, transaction } from "./db.ts";
 import { authorizeDriverGrant, driverGrant } from "./driver-grant.ts";
 import type { wakeDetached } from "./detach.ts";
@@ -110,12 +111,13 @@ export async function handInDriver(
 ): Promise<HandedIn> {
   let result!: HandedIn;
   await handInDraft(paths, db, input.id, {
-    lane: input.lane, by: "grant_hand_in", refreshStale: false, wake,
+    by: "grant_hand_in", refreshStale: false, wake,
     commit: (hand) => {
       result = guardedDriverEffect(db, authority, input, "hand_in", digest([input.lane ?? null]), () => {
         const row = requestRows(db).find((request) => request.requestId === input.id)!;
         if (row.state !== "drafted") throw new Error("request is not drafted");
-        if (row.origin !== "external") throw new Error("a grant hands in external requests only");
+        assertGrantHandIn(db, input.id, input.lane === undefined
+          ? undefined : "The driver hands in a draft only on its own lane; the owner chooses another.");
         return hand();
       }, () => {}) as HandedIn;
       return result;

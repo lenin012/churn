@@ -168,6 +168,19 @@ const refuse = (verdict: Verdict) => {
   throw new DelegationError("ineligible", why.join(" "));
 };
 
+/** What no grant hands in, whatever the draft says. `laneRefusal` is why the grant may not settle its lane. */
+export function assertGrantHandIn(db: Db, requestId: string, laneRefusal?: string): void {
+  // ADR 0046 still holds for the owner's own request.
+  if (requestById(db, requestId).origin !== "external") {
+    throw new DelegationError("ineligible", "a grant hands in external requests only");
+  }
+  if (laneRefusal) throw new DelegationError("ineligible", laneRefusal);
+  if (takenDefaults(db, requestId).length) {
+    throw new DelegationError("ineligible",
+      "The draft rests on a default that the owner has not seen. The owner hands it in.");
+  }
+}
+
 /**
  * Hands in the draft at `revision`: under a grant only one that fits it, and its orders are linked to the grant; with a
  * confirmation the one that the owner saw. Nothing is woken before that has committed, and a repeat wakes nothing.
@@ -189,15 +202,7 @@ export async function handInDelegated(
       ({ result, repeated } = act(db, operation, authority, () => {
         if (!grantId) return hand();
         const grant = liveGrant(db, grantId, authority, { session });
-        // ADR 0046 still holds for the owner's own request.
-        if (requestById(db, requestId).origin !== "external") {
-          throw new DelegationError("ineligible", "a grant hands in external requests only");
-        }
-        if (lanes) throw new DelegationError("ineligible", laneIsTheOwners);
-        if (takenDefaults(db, requestId).length) {
-          throw new DelegationError("ineligible",
-            "The draft rests on a default that the owner has not seen. The owner hands it in.");
-        }
+        assertGrantHandIn(db, requestId, lanes ? laneIsTheOwners : undefined);
         const draft = currentDraft(requestEntries(db, requestId));
         const room = grant.limits.concurrent - unfinishedWork(db, grantId, requestId);
         const bound = { ...grant, limits: { ...grant.limits, concurrent: room } };
