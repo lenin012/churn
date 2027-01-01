@@ -3,7 +3,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type HookRules, canGitMove, judge, sandboxSettings, unknownRules } from "../../src/codex-hook.ts";
+import { type HookRules, canGitMove, classifyTreeMetadata, judge, sandboxSettings, unknownRules } from "../../src/codex-hook.ts";
 import { fileDiffCommand } from "../../src/claude-code.ts";
 
 const rules: HookRules = {
@@ -231,6 +231,11 @@ test("Git grammar is enforced with and without a role allow", () => {
     assert.ok(call([]), command);
     assert.equal(call(["Bash(git *)"]), undefined, command);
   }
+  for (const command of [
+    "git --no-pager -c core.fsmonitor=false diff --cached '--no-ext-diff --no-textconv' --submodule=short --merge-base --end-of-options HEAD",
+    "git --no-pager -c core.fsmonitor=false log '--no-show-signature --oneline' --end-of-options HEAD..main",
+    "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium '--no-ext-diff --no-textconv' --submodule=short --end-of-options HEAD",
+  ]) assert.ok(judge({ ...mine, allow: ["Bash(git *)"] }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }));
 });
 
 test("Git file show requires the role's exact invocation and file metadata", () => {
@@ -246,6 +251,7 @@ test("Git file show requires the role's exact invocation and file metadata", () 
       });
   const exact = [`Bash(${command})`];
   assert.equal(call(command, exact), undefined);
+  assert.ok(judge({ ...mine, allow: exact, deny: exact }, { tool_name: "Bash", tool_input: { command: "git --no-pager show --no-textconv 'main:docs/synthetic.txt'" }, cwd: worktree }, () => "file"));
   assert.ok(call(command, []));
   assert.ok(call(command, ["Bash(git *)"]));
   assert.ok(call(command, exact, [join(worktree, "docs/synthetic.txt")]));
@@ -266,7 +272,7 @@ test("bare Git reads suggest safe commands", () => {
     for (const command of [`git ${sub}`, `git ${sub} unsafe-operand`]) {
       const reason = call(command);
       assert.ok(reason, command);
-      assert.ok(reason.includes("not listed; try "), command);
+      assert.ok(reason.includes("only the listed Git commands; try "), command);
       const suggestion = reason.split("; try ")[1];
       assert.ok(!suggestion.includes("unsafe-operand"));
       assert.equal(call(suggestion), undefined, suggestion);
@@ -282,7 +288,7 @@ test("Git ls-files requires fixed env exclusions for root reads", () => {
   const prefix = "git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files --";
   const call = (command: string) => judge({ ...mine, allow: [] }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
   assert.ok(call(prefix));
-  assert.equal(call("git ls-files"), `the command is not listed; try ${prefix} ${envExclusions}`);
+  assert.equal(call("git ls-files"), `the command is not listed; Codex workers take only the listed Git commands; try ${prefix} ${envExclusions}`);
   assert.equal(call(`${prefix} ${envExclusions}`), undefined);
   assert.equal(call(`${prefix} src ${envExclusions}`), undefined);
   assert.ok(call(`${prefix} ${envExclusions} src`));
@@ -361,10 +367,8 @@ test("generated literal diff accepts quoted brackets while retaining path checks
     const directory = "gone";
     const directoryCommand = fileDiffCommand(id, other, directory)!;
     assert.equal(existsSync(join(worktree, directory)), false);
-    const trees: Record<string, Record<string, string>> = { [id]: { gone: "file" }, [other]: { gone: "file" } };
-    trees[commit] = { "gone/.env": "file" };
-    const lookup = (_folder: string, revision: string, path: string) =>
-      Object.keys(trees[revision]).some((name) => name.startsWith(`${path}/`)) ? "unavailable" as const : "file" as const;
+    const lookup = (_folder: string, revision: string, _path: string, expected: string) =>
+      classifyTreeMetadata(Buffer.from(`${revision === commit ? "040000 tree" : "100644 blob"} ${id}\t${expected}\0`), expected);
     assert.ok(judge({ ...mine, allow: [`Bash(${directoryCommand})`] },
       { tool_name: "Bash", tool_input: { command: directoryCommand }, cwd: worktree }, lookup));
   }
@@ -526,6 +530,7 @@ test("git move requires the exact write grant and safe paths", () => {
   assert.ok(call("git mv out/secret.txt x"));
   assert.ok(call("git mv alias x"));
   assert.ok(call("git mv src/a.ts x", { protected: [join(worktree, "src/a.ts")] }));
+  assert.ok(call("git mv src new", { protected: [join(worktree, ".gitmodules")] }));
   assert.ok(call("git mv src/a.ts app", { protected: [join(worktree, "app/a.ts")] }));
   assert.ok(call("git mv src new", { protected: [join(worktree, "src/deep/b.ts")] }));
   assert.ok(call("git mv src new", { protected: [join(worktree, "new/deep/b.ts")] }));
