@@ -496,7 +496,7 @@ The third review that asks for changes since the owner's last input blocks the o
 A review of a one-order feature whose findings do not fit one task blocks the order at once.
 - ADR: `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`
 - Code: `packages/cli/src/db/tasks.ts` (`blockRejected`)
-- Tests: `packages/cli/test/integration/feature-whole-review.test.ts`
+- Tests: `packages/cli/test/rules/retries-01-12.test.ts`, `packages/cli/test/unit/feature-coverage.test.ts`
 
 ### retries-05
 A one-order feature has one review, whose report goes to one tester-fixer whether it approves or not, and nothing is reviewed again unless the owner's input asks for it; a change that the owner sends back from the merge stop gets one more tester-fixer task and no review.
@@ -613,7 +613,7 @@ A rebase that fails because of local changes that Git names is logged with what 
 - Code: `packages/wt/src/index.ts:267-280`, `packages/wt/src/index.ts:341-386`
 - Tests: `packages/wt/test/integration/wt.test.ts`
 
-**Counts:** 23 entries. Covered by unit or rules tests: 11. Covered only by integration tests: 12. Gaps: 0.
+**Counts:** 23 entries. Covered by unit or rules tests: 12. Covered only by integration tests: 11. Gaps: 0.
 
 ## Landing
 
@@ -730,7 +730,7 @@ The whole feature passes the full gate when it lands on the default branch.
 When a merge killed after its fast-forward runs again, it records the order as merged at the commit that landed: a slice from its own record while its branch and the feature branch allow, and an order that lands on the default branch from the record made just before the fast-forward, however far the target has advanced, if the order is not cancelled, the recorded attempt is still its newest, its branch is still at the recorded commit and the target still exists and holds that commit. That second recovery runs no rebase or check and asks for no approval, because it finishes a landing and authorizes none.
 - ADR: `docs/adr/0052-slices-land-on-a-feature-branch.md:31` for a slice; `docs/adr/0089-record-default-branch-merge-recovery.md` (proposed) for the default branch; `docs/adr/0040-a-dead-merge-is-started-again.md:26` for finishing without the owner.
 - Code: `packages/cli/src/merge.ts:450-456` and `packages/cli/src/merge.ts:553-554` for a slice; `packages/cli/src/merge.ts:555-559`, `packages/cli/src/merge.ts:580-593`, `packages/cli/src/merge.ts:632-633` and `packages/cli/src/db/metrics.ts` (`setDefaultLanding`, `defaultLanding`) for the default branch
-- Tests: `packages/cli/test/integration/feature-branch.test.ts` for a slice. `packages/cli/test/integration/feature-whole-review.test.ts` for the default branch: "a standalone merge killed after main moves is finished by reconcile, target unmoved", the same with "target advanced", "a one-order feature merge killed after main moves is finished by reconcile, target unmoved", the same with "target advanced", "a fast-forward that fails after main moved keeps its record for the next merge", the control "a merge killed before main moves takes the guarded path again", and the same with ", also when the recorded target is gone". Owner-gated orders, legacy landing orders and layered checks share this path but have no direct crash test.
+- Tests: `packages/cli/test/rules/landing-16-30.test.ts` for recovery and the ordinary merge before fast-forward. `packages/cli/test/integration/feature-branch.test.ts` for a slice. `packages/cli/test/integration/feature-whole-review.test.ts` for the default branch: "a standalone merge killed after main moves is finished by reconcile, target unmoved", "a one-order feature merge killed after main moves is finished by reconcile, target advanced", "a fast-forward that fails after main moved keeps its record for the next merge", and "a merge killed before main moves takes the guarded path again, also when the recorded target is gone". Owner-gated orders, legacy landing orders and layered checks share this path but have no direct crash test.
 - Defect: see [D-10](#defects).
 
 ### landing-20
@@ -767,7 +767,7 @@ With the merge policy `manual`, a finished order waits for the owner to merge it
 In a genuinely empty merge, one with no recorded landing to finish, an order whose rebased head is the target runs no check at a full gate, and ends as merged only if every approval of the exact change that it needs, by its review or at its owner gate, was of an empty change.
 - ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`, `docs/adr/0049-a-review-approves-each-change.md:26` for the approval; none states the case of an empty change. The order that lands a feature and a one-order feature need no review of the exact change.
 - Code: `packages/cli/src/merge.ts:181`, `packages/cli/src/merge.ts:429-442`, `packages/cli/src/merge.ts:519-528`, `packages/cli/src/merge.ts:555-559`, `packages/cli/src/review.ts:57-63`
-- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`, all for an order that needs no review. `packages/cli/test/integration/feature-whole-review.test.ts` for a reviewed standalone order with no record of a landing: the control "a branch that main already holds, with no landing of its merge, is refused on review". An empty merge at an owner gate has no test.
+- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`, all for an order that needs no review. `packages/cli/test/rules/landing-16-30.test.ts`, "landing-25 without a recorded landing, a branch that main already holds needs the approval of an empty change", covers a reviewed standalone order with no landing record.
 - Defect: see [D-10](#defects), for an order whose own commit had already landed.
 
 ### landing-26
@@ -879,7 +879,7 @@ Without a project home, the order of a lane definition lands only the edit that 
 - Code: `packages/cli/src/merge.ts:371-396`, `packages/cli/src/merge.ts:474-480`
 - Tests: `packages/cli/test/unit/lane-edit.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
-**Counts:** 43 entries. Covered by unit or rules tests: 4. Covered only by integration tests: 36. Gaps: 3 (landing-06, landing-16, landing-28).
+**Counts:** 43 entries. Covered by unit or rules tests: 6. Covered only by integration tests: 34. Gaps: 3 (landing-06, landing-16, landing-28).
 
 ## Allowance
 
@@ -1285,12 +1285,12 @@ While a restore is unfinished, every command but `churn update` is refused, and 
 |---|---|---|---|---|
 | Orders and tasks | 59 | 15 | 44 | 0 |
 | Holds and waits | 15 | 15 | 0 | 0 |
-| Retries and review limits | 23 | 11 | 12 | 0 |
-| Landing | 43 | 4 | 36 | 3 |
+| Retries and review limits | 23 | 12 | 11 | 0 |
+| Landing | 43 | 6 | 34 | 3 |
 | Allowance | 20 | 2 | 18 | 0 |
 | Lanes | 25 | 6 | 19 | 0 |
 | Releases | 19 | 0 | 17 | 2 |
-| **Total** | **204** | **53** | **146** | **5** |
+| **Total** | **204** | **56** | **143** | **5** |
 
 ## Defects
 

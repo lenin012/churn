@@ -6,14 +6,10 @@ import { git, repo, root, churn, until } from "../env.ts";
 import { interruptPush } from "../git-fault.ts";
 import { pending, waking } from "../wait-state.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import {
-  createOrder, createRequest, defaultLanding, migrations, openDb, orderById, setDefaultLanding, setOneOrderFeature,
-} from "../../src/db.ts";
+import { createOrder, createRequest, setOneOrderFeature } from "../../src/db.ts";
 import type { Call } from "../fake.ts";
 
 /** A one-order feature as hand-in makes it, or a standalone order, which the foreman's script then runs. */
@@ -110,22 +106,6 @@ test("one cold review of the whole change goes to a cold tester-fixer, and the f
   assert.deepEqual(gate.map((line) => line.check), ["install", "typecheck", "test"]);
 });
 
-test("findings that do not fit one task block the order for the owner", options, async () => {
-  seed("large", foreman(["b1"], "too_large"));
-  await blocked("large");
-  assert.match(orderOf("large").reason!, /do not fit one task[\s\S]+Finding: b1 is wrong\./);
-  assert.deepEqual(rolesOf("large"), ["planner", "implementer", "reviewer"]);
-  assert.notEqual(churn(["merge", "t/large"]).status, 0);
-});
-
-test("an approval goes to the tester-fixer too", options, async () => {
-  seed("full", foreman(["c1"], "approve"));
-  await merged("full");
-  assert.deepEqual(rolesOf("full"), ["planner", "implementer", "reviewer", "tester-fixer"]);
-  assert.equal(record("full/tester-fixer/1").resumes, undefined);
-  assert.match(briefOf("full/tester-fixer/1"), /The reviewer approved the change\./);
-});
-
 test("a protected path is asked of the owner once, at the final landing", options, async () => {
   seed("guarded", foreman(["guard-d", "d2"], "approve"));
   await blocked("guarded");
@@ -218,51 +198,49 @@ const storedFirstPass = (slug: string) =>
 const branchHead = (slug: string) => git(repo, "rev-parse", `churn/${slug}`);
 const starts = () => ledgerLines().filter((line) => line.edge === "start");
 
-for (const [kind, name] of [["standalone", "alone"], ["one-order feature", "whole"]] as const) {
-  for (const advanced of [false, true]) {
-    const target = advanced ? "advanced" : "unmoved";
-    test(`a ${kind} merge killed after main moves is finished by reconcile, target ${target}`, options, async () => {
-      const slug = `${name}-${target}`;
-      await approved(slug, kind);
-      const base = mainHead();
-      await interruptPush(slug, { moment: "after" });
-      const tip = branchHead(slug);
-      assert.equal(mainHead(), tip);
-      assert.equal(orderOf(slug).state, "open");
-      // Only the record can give this to the order.
-      const home = kind === "standalone" && !advanced ? "recorded-home" : null;
-      if (home) withDb((db) => db.prepare("UPDATE default_landings SET home_commit = ?").run(home));
-      assert.equal(storedFirstPass(slug), 1);
-      // A recovery that measured again would put 1 back.
-      if (home) {
-        withDb((db) => db.prepare("UPDATE default_landings SET first_pass = 0 WHERE order_id = ?").run(`t/${slug}`));
-      }
+for (const [kind, name, advanced] of [["standalone", "alone", false], ["one-order feature", "whole", true]] as const) {
+  const target = advanced ? "advanced" : "unmoved";
+  test(`a ${kind} merge killed after main moves is finished by reconcile, target ${target}`, options, async () => {
+    const slug = `${name}-${target}`;
+    await approved(slug, kind);
+    const base = mainHead();
+    await interruptPush(slug, { moment: "after" });
+    const tip = branchHead(slug);
+    assert.equal(mainHead(), tip);
+    assert.equal(orderOf(slug).state, "open");
+    // Only the record can give this to the order.
+    const home = kind === "standalone" && !advanced ? "recorded-home" : null;
+    if (home) withDb((db) => db.prepare("UPDATE default_landings SET home_commit = ?").run(home));
+    assert.equal(storedFirstPass(slug), 1);
+    // A recovery that measured again would put 1 back.
+    if (home) {
+      withDb((db) => db.prepare("UPDATE default_landings SET first_pass = 0 WHERE order_id = ?").run(`t/${slug}`));
+    }
 
-      if (advanced) commitOnMain(`past-${slug}`);
-      const main = mainHead();
-      const checked = starts().length;
-      await reconciled(slug);
+    if (advanced) commitOnMain(`past-${slug}`);
+    const main = mainHead();
+    const checked = starts().length;
+    await reconciled(slug);
 
-      assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
-      assert.equal(orderOf(slug).merged_commit, tip);
-      assert.ok(numstat(base, tip) > 0);
-      assert.equal(storedLines(slug), numstat(base, tip));
-      assert.equal(storedFirstPass(slug), home ? 0 : 1);
-      assert.equal(rows(`SELECT landed_home_commit FROM orders WHERE order_id = 't/${slug}'`)[0]!.landed_home_commit, home);
-      assert.equal(mainHead(), main);
-      assert.equal(git(repo, "log", "--format=%H", "main").split("\n").filter((commit) => commit === tip).length, 1);
-      assert.deepEqual(
-        rows(`SELECT name FROM outbox WHERE name IN ('order.merged', 'order.blocked')
-          AND json_extract(data, '$.id') = 't/${slug}'`),
-        [{ name: "order.merged" }],
-      );
-      assert.deepEqual(mergeFailures(slug), []);
-      assert.equal(starts().length, checked);
-      // The clean-up follows the record of the merge, and the merge row outlives neither.
-      assert.equal(existsSync(`${repo}.churn-${slug}`), false);
-      assert.equal(git(repo, "branch", "--list", `churn/${slug}`), "");
-    });
-  }
+    assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
+    assert.equal(orderOf(slug).merged_commit, tip);
+    assert.ok(numstat(base, tip) > 0);
+    assert.equal(storedLines(slug), numstat(base, tip));
+    assert.equal(storedFirstPass(slug), home ? 0 : 1);
+    assert.equal(rows(`SELECT landed_home_commit FROM orders WHERE order_id = 't/${slug}'`)[0]!.landed_home_commit, home);
+    assert.equal(mainHead(), main);
+    assert.equal(git(repo, "log", "--format=%H", "main").split("\n").filter((commit) => commit === tip).length, 1);
+    assert.deepEqual(
+      rows(`SELECT name FROM outbox WHERE name IN ('order.merged', 'order.blocked')
+        AND json_extract(data, '$.id') = 't/${slug}'`),
+      [{ name: "order.merged" }],
+    );
+    assert.deepEqual(mergeFailures(slug), []);
+    assert.equal(starts().length, checked);
+    // The clean-up follows the record of the merge, and the merge row outlives neither.
+    assert.equal(existsSync(`${repo}.churn-${slug}`), false);
+    assert.equal(git(repo, "branch", "--list", `churn/${slug}`), "");
+  });
 }
 
 test("a fast-forward that fails after main moved keeps its record for the next merge", options, async () => {
@@ -287,87 +265,27 @@ test("a fast-forward that fails after main moved keeps its record for the next m
   assert.equal(starts().length, checked);
 });
 
-for (const [slug, gone] of [["aborted", false], ["renamed", true]] as const) {
-  const since = gone ? ", also when the recorded target is gone" : "";
-  test(`a merge killed before main moves takes the guarded path again${since}`, options, async () => {
-    await approved(slug, "standalone");
-    const main = mainHead();
-    await interruptPush(slug, { moment: "before" });
-    const tip = branchHead(slug);
-    assert.equal(mainHead(), main);
-    assert.equal(orderOf(slug).state, "open");
-    // As after the owner renamed the target that the merge had recorded.
-    if (gone) withDb((db) => db.prepare("UPDATE default_landings SET target = 'gone' WHERE order_id = ?").run(`t/${slug}`));
-
-    commitOnMain(`past-${slug}`);
-    const base = mainHead();
-    await reconciled(slug);
-
-    assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
-    const landed = orderOf(slug).merged_commit!;
-    assert.notEqual(landed, tip);
-    assert.equal(mainHead(), landed);
-    assert.equal(storedLines(slug), numstat(base, landed));
-    const checked = starts().filter((line) => line.commit === landed).map((line) => line.check);
-    assert.deepEqual(checked, ["install", "typecheck", "test"]);
-  });
-}
-
-test("a database from before the landing records keeps its orders and gains the table", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "churn-")), "factory.db");
-  const before = migrations.findIndex((migration) => migration.includes("CREATE TABLE default_landings"));
-  const old = new DatabaseSync(path);
-  old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL)");
-  for (const migration of migrations.slice(0, before)) old.exec(migration);
-  old.prepare("INSERT INTO schema_version VALUES (?)").run(before);
-  old.prepare(
-    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, branch, state, definition_hash, created_at, updated_at)
-     VALUES ('t/old', 't', '/r', 'old', 'old', 'g', 'churn/old', 'open', '', 'at', 'at')`,
-  ).run();
-  old.close();
-
-  const db = openDb(path);
-  try {
-    assert.equal(orderById(db, "t/old").state, "open");
-    assert.equal(defaultLanding(db, "t/old"), undefined);
-    const landing = { attemptId: "t/old/reviewer/1", target: "main", commit: "c", homeCommit: "h", changedLines: 7, firstPass: null };
-    setDefaultLanding(db, "t/old", landing);
-    assert.deepEqual(defaultLanding(db, "t/old"), landing);
-  } finally {
-    db.close();
-  }
-});
-
-test("a landing recorded before changed lines were counted has none", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "churn-")), "factory.db");
-  const before = migrations.findIndex((migration) =>
-    migration.includes("ALTER TABLE default_landings ADD COLUMN changed_lines"));
-  const old = new DatabaseSync(path);
-  old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL)");
-  for (const migration of migrations.slice(0, before)) old.exec(migration);
-  old.prepare("INSERT INTO schema_version VALUES (?)").run(before);
-  old.exec(`INSERT INTO orders (order_id, factory, repo, slug, title, goal, branch, state, definition_hash, created_at, updated_at)
-      VALUES ('t/old', 't', '/r', 'old', 'old', 'g', 'churn/old', 'open', '', 'at', 'at');
-    INSERT INTO default_landings (order_id, attempt_id, target, commit_sha) VALUES ('t/old', 'a', 'main', 'c');`);
-  old.close();
-
-  const db = openDb(path);
-  try {
-    assert.equal(defaultLanding(db, "t/old")!.changedLines, null);
-    assert.equal(defaultLanding(db, "t/old")!.firstPass, null);
-  } finally {
-    db.close();
-  }
-});
-
-test("a branch that main already holds, with no landing of its merge, is refused on review", options, async () => {
-  const slug = "by-hand";
+test("a merge killed before main moves takes the guarded path again, also when the recorded target is gone", options, async () => {
+  const slug = "renamed";
   await approved(slug, "standalone");
-  git(repo, "merge", "-q", "--ff-only", `churn/${slug}`);
+  const main = mainHead();
+  await interruptPush(slug, { moment: "before" });
+  const tip = branchHead(slug);
+  assert.equal(mainHead(), main);
+  assert.equal(orderOf(slug).state, "open");
+  // As after the owner renamed the target that the merge had recorded.
+  withDb((db) => db.prepare("UPDATE default_landings SET target = 'gone' WHERE order_id = ?").run(`t/${slug}`));
 
-  const result = churn(["merge", `t/${slug}`]);
-  assert.equal(result.status, 0, result.stderr);
-  await blocked(slug);
-  assert.equal(orderOf(slug).merged_commit, null);
-  assert.deepEqual(mergeFailures(slug), [{ cause: "review" }]);
+  commitOnMain(`past-${slug}`);
+  const base = mainHead();
+  await reconciled(slug);
+
+  assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
+  const landed = orderOf(slug).merged_commit!;
+  assert.notEqual(landed, tip);
+  assert.equal(mainHead(), landed);
+  assert.equal(storedLines(slug), numstat(base, landed));
+  const checked = starts().filter((line) => line.commit === landed).map((line) => line.check);
+  assert.deepEqual(checked, ["install", "typecheck", "test"]);
 });
+
