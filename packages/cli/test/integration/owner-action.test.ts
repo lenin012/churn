@@ -378,7 +378,7 @@ test("a block of the earlier code is read by its whole reason, and a new one is 
     withDb((db) => {
       const event = addInput(db, `t/${slug}`, "Rename it.");
       const stored = db.prepare("SELECT payload FROM events WHERE event_id = ?").get(event)!.payload as string;
-      assert.deepEqual(JSON.parse(stored), { text: "Rename it.", revisesAfter: 0 });
+      assert.deepEqual(JSON.parse(stored), { text: "Rename it.", revisesAfter: 0, budgetAfter: null });
     });
     settle(slug);
     assert.equal(orderRow(slug).state, "open");
