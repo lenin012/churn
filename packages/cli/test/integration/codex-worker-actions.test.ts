@@ -7,6 +7,7 @@ import { codexHome, codexLaunch, codexWrapper, fake, installFakeCodex } from "..
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -16,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { judge } from "@churn/agents";
 import { fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
+import { locked } from "../../src/db/locks.ts";
 
 const files = foremanFactory();
 files[".factory/workers/sol/worker.md"] = worker("spec", "harness:\n  type: codex\n  model: gpt-6.2-sol\n");
@@ -193,7 +195,7 @@ process.on('SIGTERM', () => { fs.writeFileSync(file + '.ended', ''); process.exi
 ` : `#!/bin/sh
 case "$3" in
   broken.ts) echo failed >&2; exit 1 ;;
-  slow-*) trap 'touch "$3.ended"; exit 0' TERM; touch "$3.begun"; while :; do sleep 0.1; done ;;
+  slow-*) echo ran >> "$3.runs"; trap 'touch "$3.ended"; exit 0' TERM; touch "$3.begun"; while :; do sleep 0.1; done ;;
 esac
 echo "ran $* $CHURN_WORKER $CHURN_ATTEMPT $CHURN_CHECK_ENV"
 `,
@@ -305,12 +307,14 @@ test("a running notice keeps the real check lock and test-line turn until its ve
   await until(() => existsSync(started), "real check starts");
   const notice = await until(() => answers.get(1), "real check notice");
   assert.match(notice.result.content[0].text, /still running.*same arguments/);
-  assert.equal(existsSync(join(runDir, "check.lock")), true);
+  assert.equal(locked(join(runDir, "check.lock")), true);
   const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { timeout: 5_000 });
   try {
     assert.equal(db.prepare("SELECT count(*) AS n FROM test_line WHERE order_id = ? AND granted = 1")
       .get("t/real-notice")!.n, 1);
     assert.equal(db.prepare("SELECT count(*) AS n FROM proofs WHERE order_id = ? AND passed = 1")
+      .get("t/real-notice")!.n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM check_passes WHERE order_id = ?")
       .get("t/real-notice")!.n, 0);
     call(2);
     writeFileSync(release, "");
@@ -318,14 +322,39 @@ test("a running notice keeps the real check lock and test-line turn until its ve
     assert.equal(verdict.result.isError, false, verdict.result.content[0].text);
     assert.match(verdict.result.content[0].text, /slow passed/);
     assert.equal(readFileSync(count, "utf8"), "ran\n");
-    assert.equal(existsSync(join(runDir, "check.lock")), false);
+    assert.equal(locked(join(runDir, "check.lock")), false);
     assert.equal(db.prepare("SELECT count(*) AS n FROM test_line WHERE order_id = ?").get("t/real-notice")!.n, 0);
-    assert.equal(db.prepare("SELECT count(*) AS n FROM proofs WHERE order_id = ? AND passed = 1")
+    assert.equal(db.prepare("SELECT count(*) AS n FROM check_passes WHERE order_id = ?")
       .get("t/real-notice")!.n, 1);
   } finally {
     db.close();
     child.stdin.end();
   }
+});
+
+test("a real Codex check with no interval waits for its ordinary verdict", options, async (t) => {
+  const { runDir } = await codexLaunch("terra", "real-unset", { checks: ["typecheck"] });
+  const record = json(runDir, "attempt.json");
+  delete record.commandCheckInMinutes;
+  const release = join(root, "real-unset-release");
+  const started = join(root, "real-unset-started");
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, checks: [{ name: "slow", timeoutMinutes: 1,
+    run: `touch '${started}'; while test ! -e '${release}'; do sleep 0.05; done` }] }));
+  writeFileSync(join(runDir, "codex-check-env.json"), JSON.stringify(process.env));
+  const module = fileURLToPath(new URL("../../src/codex-worker-actions.ts", import.meta.url));
+  const child = spawn(process.execPath, [module, join(CHURN_STATE_DIR!, "bin", "churn"), runDir], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => { writeFileSync(release, ""); child.kill("SIGKILL"); });
+  const answers = new Map<number, any>();
+  createInterface({ input: child.stdout }).on("line", (line) => { const message = JSON.parse(line); answers.set(message.id, message); });
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "churn_check", arguments: {} } })}\n`);
+  await until(() => existsSync(started), "unset Codex check starts");
+  await sleep(1200);
+  assert.equal(answers.has(1), false);
+  writeFileSync(release, "");
+  const verdict = await until(() => answers.get(1), "unset Codex verdict");
+  assert.equal(verdict.result.isError, false);
+  assert.match(verdict.result.content[0].text, /slow passed/);
+  child.stdin.end();
 });
 
 test("real multi-check calls report each executing command once and collect one verdict", options, async (t) => {
@@ -353,7 +382,7 @@ test("real multi-check calls report each executing command once and collect one 
   writeFileSync(first, "");
   assert.match((await until(() => answers.get(2), "second notice")).result.content[0].text, /second is still running/);
   writeFileSync(second, "");
-  await until(() => !existsSync(join(runDir, "check.lock")), "multiple checks complete");
+  await until(() => !locked(join(runDir, "check.lock")), "multiple checks complete");
   call(3);
   const verdict = await until(() => answers.get(3), "collected verdict");
   assert.equal(verdict.result.isError, false);
@@ -408,7 +437,11 @@ test("cancellation and disconnect after a notice end the child", options, async 
   const { child, answers, send, begin, inWorktree } = server(t, "notice-ended", true);
   const cancelled = begin("cancelled");
   await until(() => answers.get(cancelled), "notice before cancellation");
+  const waiting = begin("cancelled");
   send("notifications/cancelled", { requestId: cancelled });
+  const cancelledResult = await until(() => answers.get(waiting), "waiting caller cancelled");
+  assert.equal(cancelledResult.result.isError, true);
+  assert.match(cancelledResult.result.content[0].text, /cancelled/i);
   await until(() => existsSync(inWorktree("cancelled.ended")), "cancelled child");
   const closed = begin("closed");
   await until(() => answers.get(closed), "notice before disconnect");
@@ -416,6 +449,18 @@ test("cancellation and disconnect after a notice end the child", options, async 
   child.stdin.end();
   await ended;
   await until(() => existsSync(inWorktree("closed.ended")), "disconnected child");
+});
+
+test("matching calls before a notice each run independently", options, async (t) => {
+  const { answers, begin, inWorktree, send } = server(t, "independent");
+  const first = begin("slow-same");
+  const second = begin("slow-same");
+  await until(() => existsSync(inWorktree("slow-same.runs")) &&
+    readFileSync(inWorktree("slow-same.runs"), "utf8") === "ran\nran\n", "both checks start");
+  assert.equal(answers.has(first), false);
+  assert.equal(answers.has(second), false);
+  send("notifications/cancelled", { requestId: first });
+  send("notifications/cancelled", { requestId: second });
 });
 
 test("a cancelled call and a closed server end the command", options, async (t) => {

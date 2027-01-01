@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { laneDefinition } from "../../src/index.ts";
+import { directorySource, laneDefinition, loadDefinition } from "../../src/index.ts";
+import { fileURLToPath } from "node:url";
 import { definitionOf, exampleFiles, load, replace } from "../helpers.ts";
 
 const example = await exampleFiles();
@@ -41,4 +42,12 @@ test("a selected lane retains the interval", async () => {
             to: end
 \nblueprint:\n`);
   assert.equal(laneDefinition(await definitionOf(files), "docs").commandCheckInMinutes, 15);
+});
+
+test("the candidate repository definition sets fifteen minutes", async () => {
+  const repo = fileURLToPath(new URL("../../../..", import.meta.url));
+  const source = directorySource(repo);
+  const loaded = await loadDefinition({ ...source, defaultBranch: async () => "main" });
+  assert.equal(loaded.ok, true, JSON.stringify(loaded.problems));
+  if (loaded.ok) assert.equal(loaded.definition.commandCheckInMinutes, 15);
 });

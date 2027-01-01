@@ -96,7 +96,6 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
     const child = spawn(churn, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe", ...(key ? ["ipc" as const] : [])] });
     const invocation: Invocation = { child, waiting: new Set([id]), ids: new Set([id]), chunks: [], owed: false };
     running.set(id, invocation);
-    if (key) checks.set(key, invocation);
     for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk) => invocation.chunks.push(chunk));
     child.on("error", () => invocation.chunks.push(Buffer.from("churn could not be run")));
     child.on("message", (message: any) => {
@@ -105,6 +104,7 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
       if (next.done) return;
       invocation.waiting.delete(next.value);
       invocation.owed = true;
+      if (key && !checks.has(key)) checks.set(key, invocation);
       result(next.value, `Check ${message.name} is still running after ${Math.round(message.elapsedMs / 1000)} seconds. Repeat churn_check with the same arguments ${JSON.stringify(params.arguments ?? {})} for the verdict.`, false);
     });
     child.on("close", (code) => {
@@ -133,7 +133,11 @@ lines.on("line", (line) => {
   if (method === "notifications/cancelled") {
     const invocation = running.get(params?.requestId);
     if (invocation) {
+      for (const [key, check] of checks) if (check === invocation) checks.delete(key);
       invocation.child.kill("SIGTERM");
+      for (const request of invocation.waiting) {
+        if (request !== params?.requestId) result(request, "Check cancelled.", true);
+      }
       for (const request of invocation.ids) running.delete(request);
       invocation.waiting.clear();
       invocation.owed = false;

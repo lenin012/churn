@@ -88,6 +88,12 @@ function proofs(order: string): any[] {
   }
 }
 
+function passes(order: string): any[] {
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { readOnly: true, timeout: 5_000 });
+  try { return db.prepare("SELECT * FROM check_passes WHERE order_id = ? ORDER BY rowid").all(`t/${order}`); }
+  finally { db.close(); }
+}
+
 /** How often a check that counts itself ran for an order. */
 const runs = (check: string, order: string) =>
   readFileSync(join(root, "ran"), "utf8").split("\n").filter((line) => line === `${check} churn/${order}`).length;
@@ -140,13 +146,13 @@ test("a live Claude worker receives one advisory for an executing check, and its
     writeFileSync(commandRelease, "");
     assert.equal(await ended, 0, output);
     assert.match(output, /slow passed, log /);
-    assert.deepEqual(proofs("chat-check").map((p) => [p.name, p.passed]), [["slow", 1]]);
+    assert.deepEqual(passes("chat-check").map((p) => p.name), ["slow"]);
     const again = check(runDir, "slow");
     assert.equal(again.status, 0, again.stderr);
     const empty = check(runDir, "empty");
     assert.equal(empty.status, 0, empty.stderr);
     assert.match(empty.stdout, /empty passed: no files to run/);
-    assert.equal(proofs("chat-check").length, 1);
+    assert.equal(passes("chat-check").length, 1);
     await sleep(700);
     assert.equal(((await hc.read(terminal, 100)).match(/Please see whether it is hung\./g) ?? []).length, 1);
   } finally {
@@ -177,12 +183,37 @@ test("a stale terminal receives no advisory while a check runs", async () => {
     assert.doesNotMatch(await hc.read(terminal, 100), /Please see whether it is hung/);
     writeFileSync(commandRelease, "");
     assert.equal(await ended, 0);
-    assert.deepEqual(proofs("stale-check").map((p) => [p.name, p.passed]), [["slow", 1]]);
+    assert.deepEqual(passes("stale-check").map((p) => p.name), ["slow"]);
   } finally {
     writeFileSync(commandRelease, "");
     await ended;
     db.prepare("UPDATE attempts SET terminal = ? WHERE attempt_id = ?").run(terminal, record.id);
     db.close();
+    writeFileSync(workerRelease, "");
+    await finished(terminal);
+  }
+});
+
+test("an omitted interval sends no Claude chat while a worker check is held", async () => {
+  const workerRelease = join(root, "unset-worker-release");
+  const commandRelease = join(root, "unset-command-release");
+  const commandStarted = join(root, "unset-command-started");
+  const { terminal, runDir } = started("implementer", "unset-check", `status working\nwait ${workerRelease}\nsay Done.\\nOUTCOME: done`);
+  const record = json(runDir, "attempt.json");
+  delete record.commandCheckInMinutes;
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, harness: "claude-code",
+    checks: [{ name: "slow", run: `touch ${commandStarted}; while test ! -e ${commandRelease}; do sleep 0.05; done`, timeoutMinutes: 1 }] }));
+  const child = spawn(process.execPath, [cli, "check"], { cwd: repo,
+    env: { ...process.env, CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify(process.env) }, stdio: "ignore" });
+  const ended = new Promise<number | null>((resolve) => child.once("close", resolve));
+  try {
+    await until(() => existsSync(commandStarted), "unset check starts");
+    await sleep(1200);
+    assert.equal(child.exitCode, null);
+    assert.doesNotMatch(await hc.read(terminal, 100), /Please see whether it is hung/);
+  } finally {
+    writeFileSync(commandRelease, "");
+    assert.equal(await ended, 0);
     writeFileSync(workerRelease, "");
     await finished(terminal);
   }
@@ -659,12 +690,19 @@ test("a verifier's tests wait in the test line, and only its typecheck is a proo
     });
     db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(orderId);
     const ahead = joinLine(db, { orderId, repo, pid: process.pid });
-    const { terminal, runDir } = started("verifier", "verified", "write a.txt a\nchurn check\nsay Done.\\nOUTCOME: done");
+    const release = join(root, "line-worker-release");
+    const { terminal, runDir } = started("verifier", "verified", `status working\nwait ${release}\nwrite a.txt a\nchurn check\nsay Done.\\nOUTCOME: done`);
+    const record = json(runDir, "attempt.json");
+    writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, harness: "claude-code", commandCheckInMinutes: 0.005 }));
+    writeFileSync(release, "");
     await until(() => lineTickets(db, repo).length === 2, "the verifier to join the test line");
     assert.equal(full(), `${before}typecheck\n`);
+    await sleep(1200);
+    assert.doesNotMatch(await hc.read(terminal, 100), /Please see whether it is hung/);
 
     removeTicket(db, ahead);
     const done = await finished(terminal);
+    assert.doesNotMatch(await hc.read(terminal, 100), /Please see whether it is hung/);
     assert.equal(done.labels["churn.proofs"], "passed", await hc.read(terminal, 50));
     assert.equal(json(runDir, "attempt.json").testLine, true);
     assert.deepEqual(lineTickets(db, repo), []);
