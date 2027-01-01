@@ -343,11 +343,11 @@ type GitReadForm = {
   excluded: boolean;
 };
 
-const gitReadForms: { matches: (form: GitReadForm) => boolean; sub?: string; suggestion?: string; permission?: "exact"; policy?: "file-show" | "file-diff"; showOperand?: (args: string[]) => RegExpExecArray | null }[] = [
+const gitReadForms: { matches: (form: GitReadForm) => boolean; sub?: string; suggestion?: string; permission?: "exact"; policy?: "file-show" | "file-diff" }[] = [
   { matches: ({ allowed, head }) => allowed && head.length === 11 && gitExact(head.slice(0, -1), ["--no-pager", "-c", "core.fsmonitor=false", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--submodule=short", "--merge-base", "--end-of-options"]) && gitRef(head.at(-1)) },
   { matches: ({ head, separator }) => separator < 0 && head.length === 8 && gitExact(head.slice(0, -1), ["--no-pager", "-c", "core.fsmonitor=false", "log", "--no-show-signature", "--oneline", "--end-of-options"]) && /^HEAD\.\./.test(head[7]) && gitRef(head[7].slice(6)) },
   { matches: ({ allowed, head, separator }) => allowed && separator < 0 && head.length === 11 && gitExact(head.slice(0, -1), ["--no-pager", "-c", "core.fsmonitor=false", "show", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--submodule=short", "--end-of-options"]) && gitRef(head.at(-1)) },
-  { permission: "exact", policy: "file-show", showOperand: (args) => /^(.*?):(.+)$/.exec(args[3]), matches: ({ head, separator }) => separator < 0 && head.length === 4 && gitExact(head.slice(0, 3), ["--no-pager", "show", "--no-textconv"]) && /^(?!-)[A-Za-z0-9_./@+^~-]+:.+$/.test(head[3]) && gitRef(head[3].split(":")[0]) },
+  { permission: "exact", policy: "file-show", matches: ({ head, separator }) => separator < 0 && head.length === 4 && gitExact(head.slice(0, 3), ["--no-pager", "show", "--no-textconv"]) && /^(?!-)[A-Za-z0-9_./@+^~-]+:.+$/.test(head[3]) && gitRef(head[3].split(":")[0]) },
   { matches: ({ allowed, head, separator }) => allowed && gitExact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0 },
   { policy: "file-diff", matches: ({ head, tail, separator }) => head.length === 11 && gitExact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1 },
   { sub: "diff", suggestion: `git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`, matches: ({ sub, rest, noLocks, excluded }) => {
@@ -590,7 +590,7 @@ function judgeSimple(
     const gitWords = c < 0 ? words.slice(1) : [...words.slice(1, c + 1), ...words.slice(c + 3)];
     const gitArgs = gitWords.map((word) => word.value);
     const form = gitRead(gitArgs, patterns(rules.allow, "Bash").some((rule) => rule.test(typed)));
-    const fileShow = form?.showOperand?.(gitArgs);
+    const fileShow = form?.policy === "file-show" ? /^(.*?):(.+)$/.exec(gitArgs[3]) : null;
     const exactAllowed = c < 0 && rules.allow.includes(`Bash(git ${gitArgs.join(" ")})`);
     if (form && (form.permission !== "exact" || exactAllowed)) {
       const hasExclusions = gitEnvExclusions.every((path, index) => gitArgs[gitArgs.length - gitEnvExclusions.length + index] === path);
