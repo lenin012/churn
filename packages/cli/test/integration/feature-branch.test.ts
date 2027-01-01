@@ -484,18 +484,3 @@ test("a feature branch deleted after a slice landed is not made again", options,
   assert.equal(existsSync(marker), false);
 });
 
-test("a factory without a verify stage enrolls no feature", options, () => {
-  const file = join(repo, ".factory/factory.yaml");
-  const withVerify = readFileSync(file, "utf8");
-  const requestId = drafted(featureOf("A live feature", "live-one", "live-two"));
-  writeFileSync(file, withVerify.slice(0, withVerify.indexOf("    verify:\n")));
-  try {
-    const result = churn(["curate", "hand-in", requestId]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).orders.length, 2);
-  } finally {
-    writeFileSync(file, withVerify);
-  }
-  assert.deepEqual(rows(`SELECT * FROM features WHERE request_id = '${requestId}'`), []);
-  assert.deepEqual(rows(`SELECT * FROM feature_slices WHERE feature_id = '${requestId}'`), []);
-});

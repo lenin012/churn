@@ -484,7 +484,7 @@ A task has at most `limits.attempts` charged attempts; one that did not start, w
 An order may have `limits.attempts` failed merges since the owner's last input; the next one blocks it.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
 - Code: `packages/cli/src/db/merges.ts` (`recordMergeFailure`), `packages/cli/src/merge.ts:659-665`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/delegated-blockers.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/delegated-blockers.test.ts`
 
 ### retries-03
 The third review that asks for changes since the owner's last input blocks the order with its findings.
