@@ -73,7 +73,9 @@ test("a reply at any owner-merge stop is a revision, with the exact words", () =
     run("implementer");
     stop(db, orderId);
     const event = addInput(db, orderId, "  Rename it.\n\nKeep the rest.\n");
-    assert.deepEqual(payload(db, event), { text: "  Rename it.\n\nKeep the rest.\n", revisesAfter: 1 });
+    assert.deepEqual(payload(db, event), {
+      text: "  Rename it.\n\nKeep the rest.\n", revisesAfter: 1, budgetAfter: `${orderId}/implementer/1`,
+    });
     assert.equal(isRevision(db, event), true);
     assert.equal(orderById(db, orderId).state, "open");
     assert.equal(ownerDirections(db, orderId), "Rename it.\n\nKeep the rest.");
