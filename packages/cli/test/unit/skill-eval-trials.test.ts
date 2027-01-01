@@ -24,6 +24,10 @@ test("execution visits each persisted arm once and saves scoped results and refu
     const scenarios = parseScenarios({ one: { title: "One", brief: "brief", kind: "fits", checks: [] } },
       {}, () => "base", (id) => id);
     const plan = planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 2);
+    const installed = { name: "candidate", files: { "SKILL.md": "installed baseline" } };
+    const collision = planSkillTrials(scenarios, { candidate: skill, role, placement: "outside", recipients: [role.name], baselineSkill: installed }, 1);
+    assert.deepEqual(collision.trials[0]!.role.skills, [skill]);
+    assert.deepEqual(collision.trials[1]!.role.skills, [installed]);
     const path = createTrialLedger(dir, dir, dir, plan);
     const requests: { commit: string; brief: string; role: Role; id: string }[] = [];
     const settled: Awaited<ReturnType<typeof observeRoleSettlement>> = { result: "reported", feedback: undefined,

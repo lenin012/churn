@@ -95,11 +95,26 @@ test("placement respects local overrides even when their contents match, and pre
     assert.equal(added.placement, "outside");
     assert.deepEqual(added.recipients, ["first"]);
     assert.deepEqual(added.role.skills.map((s) => s.name), ["sample", "other"]);
+    assert.deepEqual(added.baselineSkill, skill);
     assert.deepEqual(readdirSync(outside), ["SKILL.md"]);
     await assert.rejects(resolveSkillPlacement(factory, root, shared, "missing"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("saved scenario directories cannot be symlinks", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "skill-eval-links-")));
+  const repo = join(root, "repo"), skill = join(root, "skill"), state = join(root, "state");
+  for (const path of [repo, skill, state]) mkdirSync(path);
+  mkdirSync(join(state, "skill-eval"));
+  symlinkSync(repo, join(state, "skill-eval", "scenarios"));
+  try {
+    const definition = { checks: {} } as FactoryDefinition;
+    await assert.rejects(loadScenarios(state, skill, repo, definition), /invalid saved scenario directory/);
+    await assert.rejects(saveScenarios(state, skill, repo, definition, {}), /invalid saved scenario directory/);
+    assert.deepEqual(readdirSync(repo), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("delivery previews each resolved recipient's harness and separates carrying from reads", () => {
@@ -120,6 +135,8 @@ test("delivery previews each resolved recipient's harness and separates carrying
   const read = Math.ceil(Buffer.byteLength(Object.values(candidate.files).concat(Object.values(other.files)).join("\n")) / 4);
   assert.equal(claude!.estimate.onRead, read);
   assert.equal(codex!.estimate.onRead, read);
+  assert.equal(codex!.withoutEstimate.onRead, Math.ceil(Buffer.byteLength("Other instructions") / 4));
+  assert.equal(claude!.withoutEstimate.onRead, Math.ceil(Buffer.byteLength("Other instructions") / 4));
   assert.equal(pi!.delivery, "none");
   assert.deepEqual(pi!.paths, []);
   assert.equal(pi!.estimate.alwaysCarried, 0);
@@ -210,7 +227,7 @@ test("shipped scenarios resolve commits in the target repository and freeze chec
 test("scenarios refuse malformed data, unknown checks and revision expressions", () => {
   const row = { title: "A task", brief: "Do it", kind: "fits", checks: [] };
   const parse = (value: unknown) => parseScenarios({ one: value }, {}, () => "a".repeat(40), () => { throw new Error("foreign commit"); });
-  for (const change of [{ title: "two\nlines" }, { extra: true }, { checks: ["other"] }, { commit: "HEAD" }, { commit: "b".repeat(40) }, { kind: "control" }]) {
+  for (const change of [{ title: "two\nlines" }, { extra: true }, { checks: ["other"] }, { startCommit: "HEAD" }, { startCommit: "b".repeat(40) }, { commit: "a".repeat(40) }, { kind: "control" }]) {
     assert.throws(() => parse({ ...row, ...change }));
   }
 });

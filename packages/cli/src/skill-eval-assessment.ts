@@ -83,7 +83,13 @@ export function assessSkillTrials(ledger: TrialLedger) {
     categories: Object.fromEntries((["with", "without"] as const).map((arm) => [arm, categorical(ledger,
       ledger.plan.trials.flatMap((trial, index) => trial.scenario.id === scenario.id && trial.arm === arm ? [index] : []), arm)])) as
       Record<"with" | "without", ReturnType<typeof categorical>>,
-    measures: measures.map((measure) => {
+    measures: [...measures, ...Object.keys(scenario.checks ?? {}).map((name): Measure => ({
+      name: `check:${name}`, direction: "higher", explanation: "A passing declared check is preferable (pass = 1, fail = 0).",
+      read: (trial) => {
+        const verdict = trial?.checks.find((check) => check.name === name)?.verdict;
+        return verdict === "passed" ? { value: 1 } : verdict === "failed" ? { value: 0 } : { unknown: "check verdict unavailable" };
+      },
+    }))].map((measure) => {
       const arms = Object.fromEntries((["with", "without"] as const).map((arm) => {
         const indices = ledger.plan.trials.flatMap((trial, index) => trial.scenario.id === scenario.id && trial.arm === arm ? [index] : []);
         const values = indices.map((index): Value => {

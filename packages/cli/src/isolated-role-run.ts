@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Role } from "@churn/contracts";
@@ -13,6 +12,7 @@ import { orderGit } from "./order-git.ts";
 import { prepareFreshRoleLaunch, trustedAdapter, type AttemptRecord, type Factory } from "./start.ts";
 import { pathsForNew } from "./state.ts";
 import { releaseIsolatedAndWake, startAllowances } from "./worker-allowance.ts";
+import { reviewOutcomes } from "./review.ts";
 
 export async function consumeReleased<T, R>(run: () => Promise<R>, release: () => Promise<void>, consume: (result: R) => Promise<T>): Promise<T> {
   let result: R;
@@ -24,6 +24,7 @@ export async function consumeReleased<T, R>(run: () => Promise<R>, release: () =
 export async function runIsolatedRole<T>(options: {
   factory: Factory; repo: string; commit: string; role: Role; brief: string;
   signal?: AbortSignal;
+  reviewPatch?: string;
   consume: (result: Awaited<ReturnType<typeof observeRoleSettlement>>, checkout: { id: string; worktree: string;
     runDir: string; transcriptPath?: string; transcriptOffset?: number }) => Promise<T>;
   boundaries?: {
@@ -55,11 +56,13 @@ export async function runIsolatedRole<T>(options: {
     cancelled();
     const trusted = await trustedAdapter(factory, role.name, repo, boundaries.adapter, role);
     cancelled();
-    reserveIsolatedRun(db, { id, factory: factory.definition.id, repo, allowance: await allowance() });
+    reserveIsolatedRun(db, { id, factory: factory.definition.id, repo, allowance: await allowance(), workers: factory.definition.limits?.workers });
     reserved = true;
     return await withIsolatedCheckout(repo, commit, async (checkout) => {
       cancelled();
-      const runDir = join(checkout.worktree, "..");
+      const runDir = realpathSync(join(checkout.worktree, ".."));
+      if (options.reviewPatch) orderGit(["-C", checkout.worktree, "apply", "--binary", "--"],
+        { input: options.reviewPatch, stdio: ["pipe", "pipe", "pipe"] });
       const briefPath = join(runDir, "brief.md");
       writeFileSync(briefPath, brief);
       const prepared = await prepareFreshRoleLaunch(factory, trusted, {
@@ -77,6 +80,7 @@ export async function runIsolatedRole<T>(options: {
         transcriptPath: prepared.launch.transcriptPath,
         transcriptOffset: prepared.launch.transcriptPath ? statSync(prepared.launch.transcriptPath, { throwIfNoEntry: false })?.size : undefined,
         sessionId: prepared.sessionId, startedAt, homeCommit: factory.homeCommit,
+        ...(options.reviewPatch !== undefined ? { review: { outcomes: reviewOutcomes, change: commit, findings: { version: 1 as const, earlier: [] } } } : {}),
       };
       const late = "announcedSession" in trusted.adapter ? lateSessionBinding(trusted.adapter, async (session) => {
         Object.assign(record, session);
@@ -93,7 +97,7 @@ export async function runIsolatedRole<T>(options: {
             cancelled();
             if (refusal) throw new Error(refusal);
             return true;
-          }, late, controller.signal);
+          }, late, controller.signal, true);
           isolatedLaunchState(db, id, "pending", "exited");
           cancelled();
           return await (boundaries.observe ?? observeRoleSettlement)(record, ended, startedAt, { observeAllowance: () => keepCodexMeter(paths.top, record) });
@@ -122,7 +126,7 @@ export async function withIsolatedCheckout<T>(
   if (git("rev-parse", "--verify", "--end-of-options", `${commit}^{commit}`) !== commit) {
     throw new Error(`not a commit: ${commit}`);
   }
-  const dir = mkdtempSync(join(tmpdir(), "churn-isolated-"));
+  const dir = mkdtempSync(join(realpathSync(repo), ".churn-isolated-"));
   const worktree = join(dir, "checkout");
   const id = dir.slice(dir.lastIndexOf("churn-isolated-") + "churn-isolated-".length);
   let added = false;

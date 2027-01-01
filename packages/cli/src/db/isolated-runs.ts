@@ -4,12 +4,14 @@ import { type Db, now, transaction } from "./connection.ts";
 import { runtimeWait } from "./runtime-waits.ts";
 import { startTime } from "./locks.ts";
 
-export function reserveIsolatedRun(db: Db, run: { id: string; factory: string; repo: string; allowance?: StartAllowance }) {
+export function reserveIsolatedRun(db: Db, run: { id: string; factory: string; repo: string; allowance?: StartAllowance; workers?: number }) {
   return transaction(db, () => {
     const wait = runtimeWait(db, run.repo);
     if (wait) throw new Error(`${waitMessage(wait)}. No attempt was started.`);
     const reason = factoryAllowanceRefusal(db, run.factory, run.allowance);
     if (reason) throw new Error(reason);
+    const busy = db.prepare("SELECT (SELECT COUNT(*) FROM tasks WHERE state = 'running') + (SELECT COUNT(*) FROM isolated_runs WHERE state != 'released') AS n").get()!;
+    if (run.workers !== undefined && Number(busy.n) >= run.workers) throw new Error("no free worker capacity");
     db.prepare("INSERT INTO isolated_runs (run_id, factory, repo, state, created_at) VALUES (?, ?, ?, 'reserved', ?)")
       .run(run.id, run.factory, run.repo, now());
     const started = startTime(process.pid);
@@ -36,13 +38,14 @@ export function isolatedDiagnostic(db: Db, id: string, diagnostic: string): void
 export function formatIsolatedRecovery(db: Db, id: string, owner: {
   pid: number; started: string; status: "gone" | "live" | "reused" | "unknown";
 }): string {
-  const row = db.prepare(`SELECT r.state, l.owner_pid, l.owner_started, l.checkout
+  const row = db.prepare(`SELECT r.state, l.owner_pid, l.owner_started, l.checkout, l.launch_state
     FROM isolated_runs r LEFT JOIN isolated_run_lifecycle l ON l.run_id = r.run_id WHERE r.run_id = ?`).get(id);
   if (!row) return `Isolated run ${id}: record not found; owner not verified.`;
   const details = `Isolated run ${id}: state ${row.state}; checkout ${row.checkout === null ? "none recorded" : JSON.stringify(row.checkout)}.`;
   if (!row.owner_pid || !row.owner_started || owner.pid !== row.owner_pid || owner.started !== row.owner_started || owner.status !== "gone") {
     return `${details} Owner not verified gone.`;
   }
+  if (row.launch_state === "pending") return `${details} Owner verified gone; worker exit is unverified, so retain checkout and capacity.`;
   return row.checkout === null
     ? `${details} Owner verified gone; no recorded checkout to remove.`
     : `${details} Owner verified gone; the owner may remove the recorded checkout by hand.`;

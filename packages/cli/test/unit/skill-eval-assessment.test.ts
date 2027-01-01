@@ -6,6 +6,20 @@ import { dirname, join } from "node:path";
 import { assessSkillTrials, renderSkillAssessmentJson, renderSkillAssessmentText, saveSkillAssessment } from "../../src/skill-eval-assessment.ts";
 import type { TrialLedger } from "../../src/skill-eval-trials.ts";
 
+test("declared check comparisons retain unavailable verdicts", () => {
+  const scenario = { id: "fit", title: "Fit", kind: "fits", checks: { unit: {} } };
+  const trial = (arm: string) => ({ scenario, arm, review: false });
+  const entry = (verdict: string) => ({ trial: { status: "complete", measurements: { checks: [{ name: "unit", verdict }],
+    run: { price: { unpriced: "missing" } } } }, review: null });
+  const ledger = { plan: { trials: [trial("with"), trial("with"), trial("without")] },
+    entries: [entry("passed"), entry("unknown"), entry("failed")] } as unknown as TrialLedger;
+  const check = assessSkillTrials(ledger).scenarios[0]!.measures.find((measure) => measure.name === "check:unit")!;
+  assert.equal(check.result, "better");
+  assert.equal(check.arms.with.contributors, 1);
+  assert.equal(check.arms.with.unmeasured, 1);
+  assert.equal(check.arms.without.median, 0);
+});
+
 test("assessment views are saved beside the recorded ledger", () => {
   const state = mkdtempSync(join(tmpdir(), "assessment-state-"));
   try {

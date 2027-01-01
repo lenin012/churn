@@ -7,6 +7,7 @@ import { runIsolatedRole } from "./isolated-role-run.ts";
 import { resolveCommit } from "./release-prepare.ts";
 import { assertOwnerSwitches } from "./worker-harness.ts";
 import { reviewRole } from "./review.ts";
+import { unswitchedReason } from "./worker-allowance.ts";
 import { configuredCard } from "./list-price.ts";
 import { createTrialLedger, executeSkillTrials, planSkillTrials, readTrialLedger } from "./skill-eval-trials.ts";
 import { assessSkillTrials, renderSkillAssessmentText, saveSkillAssessment } from "./skill-eval-assessment.ts";
@@ -95,16 +96,21 @@ export async function previewSkillEval(args: SkillEvalArgs, boundaries: {
   const trials = scenarios === undefined ? 0 : scenarios.length * 2 * args.repeats;
   if (!Number.isSafeInteger(trials)) throw new Error("trial count exceeds the safe integer limit");
   const reviews = input.role.permissions.access === "write" ? trials : 0;
-  return { input, delivery, scenarios, trials, reviews };
+  const reviewer = input.factory.definition.stages ? reviewRole(input.factory.definition) : undefined;
+  const blocker = input.role.permissions.access !== "write" ? undefined : !reviewer ? "no eligible cold reviewer is defined" :
+    input.factory.unswitched?.[reviewer] ? unswitchedReason(reviewer, input.factory.unswitched[reviewer]!) : undefined;
+  return { input, delivery, scenarios, trials, reviews, ...(blocker ? { blocker } : {}) };
 }
 
 export function renderSkillEvalPreview(preview: Awaited<ReturnType<typeof previewSkillEval>>): string {
   const lines = [`Skill: ${preview.input.candidate.name} (${preview.input.placement})`,
     `Recipients: ${preview.input.recipients.join(", ") || "none"}`];
+  if (preview.blocker) lines.push(`Review blocker: ${preview.blocker}`);
   for (const item of preview.delivery) {
     lines.push(`${item.recipient}: ${item.harness}, ${item.delivery}`,
       ...item.paths.map((path) => `  ${path}`),
-      `  Estimated tokens: ${item.estimate.alwaysCarried} always carried; ${item.estimate.onRead} on read`,
+      `  Estimated tokens with candidate: ${item.estimate.alwaysCarried} always carried; ${item.estimate.onRead} on read`,
+      `  Estimated tokens without candidate: ${item.withoutEstimate.alwaysCarried} always carried; ${item.withoutEstimate.onRead} on read`,
       `  ${item.estimate.approximation}`);
   }
   if (preview.scenarios === undefined) {
@@ -141,8 +147,10 @@ export async function runSkillEval(args: SkillEvalArgs, boundaries: {
   const { input } = preview;
   if (!input.recipients.includes(input.role.name) || !["claude-code", "codex"].includes(input.role.harness.type))
     throw new Error("selected role cannot receive the candidate skill");
-  if (input.role.permissions.access === "write" && !reviewRole(input.factory.definition))
-    throw new Error("no eligible cold reviewer is defined");
+  const reviewer = reviewRole(input.factory.definition);
+  if (input.role.permissions.access === "write" && !reviewer) throw new Error("no eligible cold reviewer is defined");
+  if (input.role.permissions.access === "write" && reviewer && input.factory.unswitched?.[reviewer])
+    throw new Error(unswitchedReason(reviewer, input.factory.unswitched[reviewer]!));
   const plan = planSkillTrials(preview.scenarios, input, args.repeats);
   const print = boundaries.print ?? console.log;
   const planOutput = boundaries.planOutput ?? (args.json ? console.error : print);
@@ -150,8 +158,16 @@ export async function runSkillEval(args: SkillEvalArgs, boundaries: {
   const card = await (boundaries.card ?? configuredCard)();
   const state = boundaries.state ?? statePaths(process.env, input.factory.definition.id).root;
   const ledgerPath = (boundaries.create ?? createTrialLedger)(state, input.repo, args.skill, plan);
-  await (boundaries.execute ?? executeSkillTrials)({ path: ledgerPath, factory: input.factory, repo: input.repo,
-    candidate: input.candidate.name, card });
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, cancel);
+  try {
+    await (boundaries.execute ?? executeSkillTrials)({ path: ledgerPath, factory: input.factory, repo: input.repo,
+      candidate: input.candidate.name, card, signal: controller.signal });
+  } finally {
+    for (const signal of signals) process.off(signal, cancel);
+  }
   const assessment = assessSkillTrials((boundaries.read ?? readTrialLedger)(ledgerPath));
   const paths = (boundaries.save ?? saveSkillAssessment)(ledgerPath);
   if (args.json) print(JSON.stringify({ assessment, ledgerPath, ...paths }, null, 2));
@@ -186,7 +202,7 @@ export async function writeSkillEvalScenarios(args: SkillEvalArgs, boundaries: {
   const brief = [
     `Create ${args.scenarios} repository-specific evaluation scenarios for this skill.`,
     "Use exactly one control and at least one fits scenario. Examine the repository to make fits tasks specific.",
-    "Return a JSON object in your report summary, keyed by slug IDs. Each value has title (one line), brief (string), kind (fits or control), and checks (array of declared check names, possibly empty). Optional commit must be a full commit ID. No other fields.",
+    "Return a JSON object in your report summary, keyed by slug IDs. Each value has title (one line), brief (string), kind (fits or control), and checks (array of declared check names, possibly empty). Optional startCommit must be a full commit ID. No other fields.",
     `Declared checks: ${Object.keys(declaredChecks(input.factory.definition)).join(", ") || "none"}.`,
     "Candidate SKILL.md:", input.candidate.files["SKILL.md"]!,
     "Finish with OUTCOME: done.",

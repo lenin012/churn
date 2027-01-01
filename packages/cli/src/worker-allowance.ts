@@ -51,15 +51,17 @@ export async function recoverIsolatedReservations(db: Db, paths: StatePaths, opt
   });
   const rows = db.prepare(`SELECT r.run_id, l.owner_pid, l.owner_started, l.launch_state
     FROM isolated_runs r JOIN isolated_run_lifecycle l ON l.run_id = r.run_id
-    WHERE r.state != 'released'`).all();
+    WHERE l.checkout IS NOT NULL OR r.state != 'released'`).all();
   let freed = false;
   for (const row of rows) {
     if (typeof row.owner_pid !== "number" || row.owner_pid <= 0 || typeof row.owner_started !== "string" || !row.owner_started ||
-      (row.launch_state !== "never" && row.launch_state !== "exited") || !ownerGone(row.owner_pid)) continue;
+      !ownerGone(row.owner_pid)) continue;
     const id = row.run_id as string;
     const message = formatIsolatedRecovery(db, id, { pid: row.owner_pid, started: row.owner_started, status: "gone" });
-    if (await releaseIsolatedAndWake(db, paths, id, options.wake)) {
-      freed = true;
+    if (row.launch_state === "never" || row.launch_state === "exited") {
+      if (await releaseIsolatedAndWake(db, paths, id, options.wake)) freed = true;
+    }
+    {
       (options.report ?? console.error)(message);
     }
   }

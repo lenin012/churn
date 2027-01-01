@@ -124,14 +124,14 @@ function unbegun({ failure, closed, timedOut, prompt, exitCode, signal, unannoun
  * Echoes the agent's stdout, and offers each whole line to `bind` until one binds. A line is echoed only once `bind` has
  * settled. After a failed write the output is still read, so that the agent is not held up.
  */
-async function relay(output: NodeJS.ReadableStream, bind: (line: string) => Promise<boolean>) {
+async function relay(output: NodeJS.ReadableStream, bind: (line: string) => Promise<boolean>, destination: NodeJS.WriteStream = process.stdout) {
   let broken = false;
-  process.stdout.on("error", () => (broken = true));
+  destination.on("error", () => (broken = true));
   // No wait for "drain", which a closed terminal never sends.
   const echo = (bytes: Buffer) =>
     new Promise<void>((resolve) => {
       if (broken || bytes.length === 0) return resolve();
-      process.stdout.write(bytes, (error) => {
+      destination.write(bytes, (error) => {
         if (error) broken = true;
         resolve();
       });
@@ -202,6 +202,7 @@ export async function runAgent(
   admit: () => Promise<boolean>,
   late?: LateBinding,
   cancellation?: AbortSignal,
+  isolatedOutput = false,
 ): Promise<AgentEnd> {
   // Before any secret is read.
   await assertAttemptAdmitted(record);
@@ -230,10 +231,10 @@ export async function runAgent(
     env.CHURN_ATTEMPT = runDir;
     env.CHURN_CHECK_ENV = checkEnv;
   }
-  return executeRoleProcess({ record, runId: record.id, runDir, hc, note, grouped, setupFinished, claim, admit, late, config, env, checkEnv, cancellation });
+  return executeRoleProcess({ record, runId: record.id, runDir, hc, note, grouped, setupFinished, claim, admit, late, config, env, checkEnv, cancellation, isolatedOutput });
 }
 
-export async function executeRoleProcess({ record, runId, runDir, hc, note, grouped, setupFinished = () => {}, claim, admit, late, config, env, checkEnv, cancellation,
+export async function executeRoleProcess({ record, runId, runDir, hc, note, grouped, setupFinished = () => {}, claim, admit, late, config, env, checkEnv, cancellation, isolatedOutput = false,
   spawnAgent = spawn, signalForGroup = groupSignal, runSetup = runCheck, confirmHook = confirmCodexHook }: {
   record: Pick<AttemptRecord, "argv" | "harness" | "limits" | "sessionId" | "transcriptPath" | "transcriptOffset" | "review" | "worktree" | "setup" | "account" | "secrets">;
   runId: string;
@@ -249,6 +250,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
   env: NodeJS.ProcessEnv;
   checkEnv: string;
   cancellation?: AbortSignal;
+  isolatedOutput?: boolean;
   spawnAgent?: typeof spawn;
   signalForGroup?: typeof groupSignal;
   runSetup?: typeof runCheck;
@@ -465,7 +467,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
     if (closed || timedOut) return unrun();
     // Its own process group, so that the agent and what it starts can be ended together.
     spawned = true;
-    const agent = spawnAgent(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : "inherit", detached: true });
+    const agent = spawnAgent(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : isolatedOutput ? ["ignore", "inherit", "inherit"] : "inherit", detached: true, ...(isolatedOutput && !late ? { stdio: ["ignore", process.stderr, process.stderr] as const } : {}) });
     await once(agent, "spawn");
     grouped(agent.pid!);
     signalGroup = signalForGroup(agent.pid!);
@@ -479,7 +481,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
     if (record.transcriptPath) {
       watchReport(record.transcriptPath).catch((error: Error) => console.error(error.message));
     }
-    const relayed = late && relay(agent.stdout!, bind).catch((error: Error) => console.error(error.message));
+    const relayed = late && relay(agent.stdout!, bind, isolatedOutput ? process.stderr : process.stdout).catch((error: Error) => console.error(error.message));
 
     const [exitCode, signal] = await once(agent, "exit");
     alive = false;

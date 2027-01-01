@@ -38,7 +38,10 @@ export function planSkillTrials(scenarios: Scenario[], placement: SkillPlacement
     for (let repeat = 1; repeat <= repeats; repeat++) {
       for (const arm of ["with", "without"] as const) {
         const trialRole = structuredClone(role);
-        if (arm === "without") trialRole.skills.splice(index, 1);
+        if (arm === "without") {
+          if (placement.baselineSkill) trialRole.skills[index] = structuredClone(placement.baselineSkill);
+          else trialRole.skills.splice(index, 1);
+        }
         trials.push({ scenario: structuredClone(scenario), repeat, arm, role: trialRole,
           review: role.permissions.access === "write" });
       }
@@ -164,6 +167,7 @@ export async function executeSkillTrials(options: {
           let incomplete = false;
           let skillUse: SkillUse = "unknown";
           let checks: TrialMeasurements["checks"] = [];
+          const reviewInput = trial.review ? prepareReviewInput(trial.scenario.brief, checkout.worktree, trial.scenario.commit) : undefined;
           try { skillUse = await (options.skillUse ?? observeSkillUse)(trial.role.harness.type, checkout.transcriptPath,
             { name: candidate, deliveredPath: join(checkout.runDir, "skills", candidate, "SKILL.md") }, checkout.transcriptOffset); }
           catch { incomplete = true; }
@@ -174,14 +178,14 @@ export async function executeSkillTrials(options: {
           if (trial.review) {
             let review: Entry<ReviewMeasurements> = { status: "incomplete" };
             try {
-              const input = prepareReviewInput(trial.scenario.brief, checkout.worktree, trial.scenario.commit);
+              const input = reviewInput!;
               const name = reviewRole(factory.definition);
               const selected = name && factory.definition.roles[name];
               if (input.available && selected) {
                 const role = structuredClone(selected);
                 role.permissions.access = "read";
                 review = await (options.run ?? runIsolatedRole)({ factory, repo, commit: trial.scenario.commit, role,
-                  brief: input.brief, signal, consume: async (result) => {
+                  brief: input.brief, reviewPatch: input.patch, signal, consume: async (result) => {
                     const findings = findingsFor(true, result);
                     return { status: findings ? "complete" : "incomplete",
                       measurements: { run: measurementFor(result, role.harness.type, card), findings } };

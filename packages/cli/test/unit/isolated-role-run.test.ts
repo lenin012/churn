@@ -26,7 +26,7 @@ test("recovery diagnostics name recorded runs without recommending removal for u
     isolatedCheckoutIntent(db, "diagnostic", "/tmp/checkout");
     isolatedLaunchState(db, "diagnostic", "never", "pending");
     assert.equal(formatIsolatedRecovery(db, "diagnostic", owner),
-      'Isolated run diagnostic: state reserved; checkout "/tmp/checkout". Owner verified gone; the owner may remove the recorded checkout by hand.');
+      'Isolated run diagnostic: state reserved; checkout "/tmp/checkout". Owner verified gone; worker exit is unverified, so retain checkout and capacity.');
     for (const evidence of [{ ...owner, status: "unknown" as const }, { ...owner, status: "live" as const },
       { ...owner, status: "reused" as const }, { ...owner, started: "different" }]) {
       assert.equal(formatIsolatedRecovery(db, "diagnostic", evidence),
@@ -139,6 +139,26 @@ test("reconciliation retains live, unverified and pending reservations", async (
     assert.equal(await recoverIsolatedReservations(db, {} as never, { ownerGone: () => true, wake: async () => { wakes++; return []; } }), true);
     assert.equal(wakes, 1);
     assert.deepEqual(runningFactories(db), ["t", "t"]);
+  } finally { db.close(); }
+});
+
+test("reconciliation names abandoned pending and result-consumption checkouts", async () => {
+  const db = openDb(":memory:");
+  try {
+    for (const id of ["pending", "consuming"]) {
+      reserveIsolatedRun(db, { ...reservation, id });
+      isolatedCheckoutIntent(db, id, `/tmp/${id}`);
+      isolatedLaunchState(db, id, "never", "pending");
+    }
+    isolatedLaunchState(db, "consuming", "pending", "exited");
+    releaseIsolatedRun(db, "consuming");
+    const messages: string[] = [];
+    assert.equal(await recoverIsolatedReservations(db, {} as never, {
+      ownerGone: () => true, report: (message) => messages.push(message), wake: async () => [],
+    }), false);
+    assert.ok(messages.some((message) => message.includes("pending") && message.includes("/tmp/pending") && message.includes("worker exit is unverified")));
+    assert.ok(messages.some((message) => message.includes("consuming") && message.includes("/tmp/consuming")));
+    assert.deepEqual(runningFactories(db), ["t"]);
   } finally { db.close(); }
 });
 

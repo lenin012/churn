@@ -16,6 +16,7 @@ export interface SkillPlacement {
   placement: "shared" | "local" | "outside";
   recipients: string[];
   role: Role;
+  baselineSkill?: SkillRef;
 }
 
 export interface SkillDeliveryPreview {
@@ -24,6 +25,7 @@ export interface SkillDeliveryPreview {
   delivery: "plugin" | "file-path listing" | "none";
   paths: string[];
   estimate: { approximation: string; alwaysCarried: number; onRead: number };
+  withoutEstimate: { alwaysCarried: number; onRead: number };
 }
 
 /** Estimate UTF-8 bytes divided by four, rounded up; these are not provider token counts. */
@@ -42,12 +44,23 @@ export function previewSkillDelivery(factory: Factory, placement: SkillPlacement
     }).join("\n");
     const listing = paths.length ? `# Skills\n\nRead a skill's files when its task fits:\n\n${paths.map((path) => `- \`${path}\``).join("\n")}` : "";
     const contents = delivery === "none" ? "" : role.skills.flatMap((skill) => Object.values(skill.files)).join("\n");
+    const withoutSkills = role.skills.flatMap((skill) => skill.name !== placement.candidate.name ? [skill] :
+      placement.placement === "outside" && recipient === placement.role.name && placement.baselineSkill ? [placement.baselineSkill] : []);
+    const withoutPaths = delivery === "none" ? [] : withoutSkills.flatMap((skill) =>
+      Object.keys(skill.files).map((file) => join(runDir, delivery === "plugin" ? "plugin/skills" : "skills", skill.name, file)));
+    const withoutMetadata = withoutSkills.map((skill) =>
+      /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(skill.files["SKILL.md"] ?? "")?.[0] ?? "").join("\n");
+    const withoutListing = withoutPaths.length ? `# Skills\n\nRead a skill's files when its task fits:\n\n${withoutPaths.map((path) => `- \`${path}\``).join("\n")}` : "";
     return {
       recipient, harness, delivery, paths,
       estimate: {
         approximation: "UTF-8 bytes divided by 4, rounded up; Claude metadata uses SKILL.md frontmatter as a proxy, and on-read assumes each delivered file is read once; not provider token counts",
         alwaysCarried: tokens(delivery === "plugin" ? metadata : delivery === "file-path listing" ? listing : ""),
         onRead: tokens(contents),
+      },
+      withoutEstimate: {
+        alwaysCarried: tokens(delivery === "plugin" ? withoutMetadata : delivery === "file-path listing" ? withoutListing : ""),
+        onRead: tokens(delivery === "none" ? "" : withoutSkills.flatMap((skill) => Object.values(skill.files)).join("\n")),
       },
     };
   });
@@ -82,7 +95,8 @@ export async function resolveSkillPlacement(factory: Factory, repo: string, fold
     return own.length ? undefined : role.name;
   }))).filter((name): name is string => name !== undefined);
   const role = placement === "outside" ? { ...selected, skills: [candidate, ...selected.skills.filter((s) => s.name !== name)] } : selected;
-  return { candidate, placement, recipients, role };
+  const baselineSkill = placement === "outside" ? selected.skills.find((s) => s.name === name) : undefined;
+  return { candidate, placement, recipients, role, baselineSkill };
 }
 
 /** Load the admitted checkout and the owner's harness choice without creating or updating state. */
@@ -142,11 +156,21 @@ export function savedScenariosPath(state: string, repo: string, skill: string): 
   return join(state, "skill-eval", "scenarios", `${key}.json`);
 }
 
+function checkSavedParents(state: string): void {
+  const root = realpathSync(state);
+  for (const path of [join(root, "skill-eval"), join(root, "skill-eval", "scenarios")]) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(path) !== path))
+      throw new Error(`invalid saved scenario directory ${path}`);
+  }
+}
+
 /** Prefer shipped data; a present but invalid set is always an error. */
 export async function loadScenarios(state: string, skill: string, repo: string, definition: FactoryDefinition): Promise<Scenario[] | undefined> {
   const shipped = await loadShippedScenarios(skill, repo, definition);
   if (shipped !== undefined) return shipped;
   const path = savedScenariosPath(state, repo, skill);
+  if (lstatSync(state, { throwIfNoEntry: false })) checkSavedParents(state);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return undefined;
   if (!stat.isFile() || stat.isSymbolicLink() || realpathSync(path) !== join(realpathSync(dirname(path)), basename(path)))
@@ -161,9 +185,11 @@ export async function saveScenarios(state: string, skill: string, repo: string, 
   if (await loadScenarios(state, skill, repo, definition) !== undefined) throw new Error("a scenario set already exists");
   const scenarios = await resolveScenarios(input, repo, definition);
   const saved = Object.fromEntries(scenarios.map(({ id, title, brief, kind, commit, checks }) =>
-    [id, { title, brief, kind, commit, checks: Object.keys(checks) }]));
+    [id, { title, brief, kind, startCommit: commit, checks: Object.keys(checks) }]));
   const path = savedScenariosPath(state, repo, skill);
+  if (lstatSync(state, { throwIfNoEntry: false })) checkSavedParents(state);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  checkSavedParents(state);
   const temporary = `${path}.${randomBytes(16).toString("hex")}.tmp`;
   try {
     writeFileSync(temporary, JSON.stringify(saved, null, 2) + "\n", { flag: "wx", mode: 0o600 });
@@ -190,16 +216,15 @@ export function parseScenarios(
     if (!isSlug.test(id)) throw new Error(`invalid scenario ID ${id}`);
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`invalid scenario ${id}`);
     const row = value as Record<string, unknown>;
-    if (Object.keys(row).some((key) => !["title", "brief", "kind", "commit", "startCommit", "checks"].includes(key)))
+    if (Object.keys(row).some((key) => !["title", "brief", "kind", "startCommit", "checks"].includes(key)))
       throw new Error(`unknown field in scenario ${id}`);
-    if (row.commit !== undefined && row.startCommit !== undefined) throw new Error(`duplicate commit in scenario ${id}`);
     if (typeof row.title !== "string" || !row.title.trim() || /[\r\n]/.test(row.title)) throw new Error(`invalid title in scenario ${id}`);
     if (typeof row.brief !== "string") throw new Error(`invalid brief in scenario ${id}`);
     if (row.kind !== "fits" && row.kind !== "control") throw new Error(`invalid kind in scenario ${id}`);
     if (!Array.isArray(row.checks) || row.checks.some((name) => typeof name !== "string" || !Object.hasOwn(checks, name)))
       throw new Error(`invalid checks in scenario ${id}`);
     let commit: string;
-    const requested = row.startCommit !== undefined ? row.startCommit : row.commit;
+    const requested = row.startCommit;
     if (requested === undefined) commit = base ??= defaultCommit();
     else {
       if (typeof requested !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(requested))
