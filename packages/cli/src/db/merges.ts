@@ -184,7 +184,7 @@ export function addMerge(
 /** The orders whose merge was killed: its process is dead, and it did not remove its row. */
 export function deadMerges(db: Db): { orderId: string; slug: string; repo: string }[] {
   return db
-    .prepare("SELECT order_id AS orderId, slug, repo, pid, started FROM merges JOIN orders USING (order_id) WHERE asked_by IN ('owner', 'foreman')")
+    .prepare("SELECT order_id AS orderId, slug, repo, pid, started FROM merges JOIN orders USING (order_id)")
     .all()
     .filter((row) => !mergeLives(row.pid as number, row.started as string | null))
     .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string, repo: row.repo as string }));
@@ -203,7 +203,12 @@ export function restartMerge(
   // Read again under the write lock, so that of two callers only one starts a process.
   return transaction(db, () => {
     const row = db.prepare("SELECT pid, started, doing, asked_by, restarted FROM merges WHERE order_id = ?").get(orderId);
-    if (!row || !isMerger(row.asked_by) || mergeLives(row.pid as number, row.started as string | null)) return false;
+    if (!row || mergeLives(row.pid as number, row.started as string | null)) return false;
+    if (row.asked_by === "driver") {
+      db.prepare("DELETE FROM merges WHERE order_id = ?").run(orderId);
+      return false;
+    }
+    if (!isMerger(row.asked_by)) return false;
     if (row.restarted) {
       db.prepare("DELETE FROM merges WHERE order_id = ?").run(orderId);
       const reason = "merge: the merge process died, and so did the one started in its place";

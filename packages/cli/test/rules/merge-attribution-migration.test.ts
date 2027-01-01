@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { addInput, blockOrder, createOrder, deadMerges, lineTickets, mergeRunner, mergeUnderWay, migrations, openDb, restartMerge } from "../../src/db.ts";
+import { addInput, blockOrder, cancelTargets, createOrder, deadMerges, lineTickets, mergeRunner, mergeUnderWay, migrations, openDb, restartMerge, retireTask, runningRefusal } from "../../src/db.ts";
 
 test("migration preserves old merge rows and their line places, without recovering legacy drivers", () => {
   const root = mkdtempSync(join(tmpdir(), "driver-merge-migration-"));
@@ -33,22 +33,27 @@ test("migration preserves old merge rows and their line places, without recoveri
         order_id: foreman, pid: 124, asked_at: "later", doing: "waiting", asked_by: "foreman", started: null,
         restarted: 0, operation_id: null, grant_id: null,
       });
-      assert.deepEqual(lineTickets(db, root).map((ticket) => ticket.orderId), [owner, foreman]);
+      assert.deepEqual(lineTickets(db, root).map(({ orderId, pid }) => [orderId, pid]), [[owner, 123], [foreman, 124]]);
       assert.deepEqual(mergeRunner(db, owner, 123), { by: "owner" });
       assert.deepEqual(mergeRunner(db, foreman, 124), { by: "foreman" });
+      db.prepare("DELETE FROM merges WHERE order_id IN (?, ?)").run(owner, foreman);
       const driver = createOrder(db, { factory: "test", repo: root, slug: "driver", title: "driver", goal: "goal", direct: true, definitionHash: "hash" }).orderId;
       db.prepare("INSERT INTO merges (order_id, pid, asked_at, doing, asked_by, operation_id, grant_id) VALUES (?, ?, 'at', 'waiting', 'driver', 'op', 'grant')")
         .run(driver, 99999991);
       assert.equal(mergeRunner(db, driver, 99999991), undefined);
       assert.equal(mergeUnderWay(db, driver), undefined);
-      assert.equal(deadMerges(db).some((merge) => merge.orderId === driver), false);
+      assert.equal(deadMerges(db).some((merge) => merge.orderId === driver), true);
       let starts = 0;
-      for (const restarted of [0, 1]) {
-        db.prepare("UPDATE merges SET restarted = ? WHERE order_id = ?").run(restarted, driver);
-        assert.equal(restartMerge(db, driver, () => { starts++; return 99999992; }), false);
-        assert.equal(row(driver).restarted, restarted);
-      }
+      assert.throws(() => cancelTargets(db, driver), /merge/);
+      const retire = () => retireTask(db, driver, 1, { by: "owner", reason: "done", reviewRoles: [] });
+      assert.throws(retire, /merge/);
+      assert.match(runningRefusal(db, root)!, /merge that has not ended/);
+      assert.equal(restartMerge(db, driver, () => { starts++; return 99999992; }), false);
+      assert.equal(db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(driver), undefined);
       assert.equal(starts, 0);
+      assert.doesNotThrow(() => cancelTargets(db, driver));
+      assert.throws(retire, /no task/);
+      assert.equal(runningRefusal(db, root), undefined);
       blockOrder(db, driver, "merge", { action: { kind: "merge", protectedPaths: [] } });
       assert.ok(addInput(db, driver, "change it"));
     } finally { db.close(); }

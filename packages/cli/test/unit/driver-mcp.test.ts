@@ -149,16 +149,26 @@ test("floor reads only bound snapshots and checks pending patches without a writ
     db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = ?").run(id);
     db.prepare("INSERT INTO home_patches (order_id, base_commit, patch_path, ready_at) VALUES (?, ?, ?, ?)").run(id, "base", "patch", "now");
     const waiting = createOrder(db, { factory: "t", repo: root, slug: "waiting", title: "waiting", goal: "g", direct: true, definitionHash: "h" }).orderId;
-    db.prepare("UPDATE orders SET state = 'blocked', reason = ?, owner_action = ? WHERE order_id = ?")
+    db.prepare("UPDATE orders SET state = 'blocked', updated_at = 'then', reason = ?, owner_action = ? WHERE order_id = ?")
       .run("needs reply", JSON.stringify({ action: { kind: "reply" }, next: "reply" }), waiting);
     const running = createOrder(db, { factory: "t", repo: root, slug: "running", title: "running", goal: "g", direct: true, definitionHash: "h" }).orderId;
     db.prepare("INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at) VALUES (?, ?, 1, 'worker', '', 'running', '[]', 'now', 'now')").run("task", running);
     const asked = createRequest(db, { repo: root, text: "question" });
     const drafted = createRequest(db, { repo: root, text: "draft" });
+    const outside = createOrder(db, { factory: "t", repo: tmpdir(), slug: "outside", title: "outside", goal: "g", direct: true, definitionHash: "h" }).orderId;
+    db.prepare("UPDATE orders SET state = 'blocked', owner_action = ? WHERE order_id = ?")
+      .run(JSON.stringify({ action: { kind: "reply" }, next: "reply" }), outside);
+    createRequest(db, { repo: tmpdir(), text: "outside" });
     for (const request of [asked, drafted]) db.prepare("UPDATE requests SET state = 'running' WHERE request_id = ?").run(request);
     finishRequest(db, asked, { kind: "questions", questions: [{ question: "Which?", kind: "behavior" }] } as never);
     finishRequest(db, drafted, { kind: "order", order: { title: "Draft", assumptions: ["one"], lane: "docs", lane_reason: "reason" } } as never);
     db.close();
+    const foreign = openDb(foreignPath);
+    const hidden = createOrder(foreign, { factory: "t", repo: root, slug: "hidden", title: "hidden", goal: "g", direct: true, definitionHash: "h" }).orderId;
+    foreign.prepare("UPDATE orders SET state = 'blocked', owner_action = ? WHERE order_id = ?")
+      .run(JSON.stringify({ action: { kind: "reply" }, next: "reply" }), hidden);
+    createRequest(foreign, { repo: root, text: "hidden" });
+    foreign.close();
     const project = { repo: realpathSync(root), id: "t", home: { path: root, commit: "base" } } as Parameters<typeof readDriverFloor>[0];
     const dirs = [{ db: path }, { db: foreignPath }] as Parameters<typeof readDriverFloor>[1];
     let checked = 0;
@@ -188,7 +198,8 @@ test("floor reads only bound snapshots and checks pending patches without a writ
     assert.deepEqual(cli.waiting, floor.waiting);
     assert.deepEqual(cli.running, JSON.parse(JSON.stringify(floor.running)));
     assert.deepEqual(cli.requests, floor.requests);
-    assert.equal(floor.waiting[0]!.order, waiting);
+    assert.deepEqual(floor.waiting, [{ order: waiting, title: "waiting", state: "blocked", reason: "needs reply",
+      ownerAction: { kind: "reply" }, updatedAt: "then" }]);
     assert.deepEqual(floor.running[0], { order: running, title: "running", tasks: [{ n: 1, role: "worker", attempt: 0, startedAt: undefined }], foreman: null, merge: null });
     assert.equal(floor.requests.length, 2);
     assert.deepEqual(floor.requests.map((request: any) => [request.request, request.state, request.questions, request.draft]).find(([id]) => id === asked),
