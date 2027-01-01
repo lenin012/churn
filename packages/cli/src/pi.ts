@@ -1,6 +1,6 @@
 // One run of pi in print mode, with nothing that the role does not declare.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync,
@@ -39,6 +39,7 @@ export function piArgs(
   sessionDir: string,
   agentDir: string,
   prompt: string,
+  sessionId = randomUUID(),
 ): string[] {
   const tools = ["add_task", "start_attempt", "block", ...(context.merge ? ["merge"] : [])];
   return [
@@ -49,7 +50,7 @@ export function piArgs(
     ...(role.harness.effort ? ["--thinking", role.harness.effort] : []),
     "--agent-dir", agentDir,
     "--session-dir", sessionDir,
-    "--session-id", context.slug,
+    "--session-id", sessionId,
     prompt,
   ];
 }
@@ -391,23 +392,25 @@ function keepUse(record: (use: PiUse) => void, startedAt: string, output: string
 /** Runs pi once. Returns the last message of the model, or throws why the run does not count. */
 export async function spawnPi(
   args: string[],
-  { cwd, runs, env, limitMs, command = "pi", spend, record }: {
+  { cwd, runs, env, limitMs, command = "pi", spend, record, launch = spawn, invocationId }: {
     cwd: string;
     runs: string;
     env: Record<string, string>;
     limitMs: number;
     command?: string;
+    launch?: typeof spawn;
+    invocationId?: string;
     spend?: Spend;
     /** Told once what a run that started used, however it ended. */
     record?: (use: PiUse) => void;
   },
 ) {
   for (const dir of [runs, cwd]) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const output = join(runs, `${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`);
+  const output = join(runs, `${new Date().toISOString().replace(/[:.]/g, "-")}${invocationId ? `-${invocationId}` : ""}.jsonl`);
   await spend?.begin();
   const file = openSync(output, "w", 0o600);
   const startedAt = new Date().toISOString();
-  const child = spawn(command, args, {
+  const child = launch(command, args, {
     cwd,
     env: { ...piEnvironment(), ...env },
     stdio: ["ignore", file, "pipe"],
@@ -439,18 +442,23 @@ export async function runPi(
   context: ForemanContext,
   paths: StatePaths,
   prompt: string,
-  { command, spend, record, ...access }: PiAccess & { command?: string; spend?: Spend; record?: (use: PiUse) => void } = {},
+  { command, spend, record, launch, ...access }: PiAccess & { command?: string; spend?: Spend; record?: (use: PiUse) => void; launch?: typeof spawn } = {},
 ): Promise<string> {
   if (role.harness.type !== "pi") throw new Error(`the foreman's harness must be pi, not ${role.harness.type}`);
-  const sessionDir = join(paths.order(context.slug), "foreman");
+  const foremanDir = join(paths.order(context.slug), "foreman");
+  const invocationId = randomUUID();
+  const sessionDir = join(foremanDir, "sessions", invocationId);
+  mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   const last = await withAgentDir(paths.top, access, (dir) =>
-    spawnPi(piArgs(role, context, sessionDir, dir, prompt), {
+    spawnPi(piArgs(role, context, sessionDir, dir, prompt, invocationId), {
       command,
+      launch,
+      invocationId,
       spend,
       record,
       // Empty, and never the repository.
       cwd: join(paths.top, "pi-cwd"),
-      runs: join(sessionDir, "runs"),
+      runs: join(foremanDir, "runs"),
       env: {
         CHURN_FOREMAN: JSON.stringify(context),
         ...(access.gateway && { ANTHROPIC_AUTH_TOKEN: access.gateway.token }),
