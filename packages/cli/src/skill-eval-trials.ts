@@ -124,7 +124,8 @@ export function settleTrialEntry(path: string, index: number, kind: "trial" | "r
       const value = (entry as { measurements: TrialMeasurements }).measurements;
       row.trial = { status: entry.status as "complete" | "incomplete", measurements: { run: copyRun(value.run), skillUse: value.skillUse,
         checks: value.checks.map((check) => ({ name: check.name, verdict: check.verdict,
-          ...(check.timedOut === undefined ? {} : { timedOut: check.timedOut }) })) } };
+          ...(check.timedOut === undefined ? {} : { timedOut: check.timedOut }),
+          ...(check.reason === undefined ? {} : { reason: check.reason }) })) } };
     } else {
       const value = (entry as { measurements: ReviewMeasurements }).measurements;
       row.review = { status: entry.status as "complete" | "incomplete", measurements: { run: copyRun(value.run), findings: value.findings &&
@@ -153,6 +154,8 @@ export async function executeSkillTrials(options: {
 }): Promise<void> {
   const { path, factory, repo, candidate, card, signal, report = console.error } = options;
   const ledger = readTrialLedger(path);
+  // Before any trial, so that no trial's work can change what installs for its checks.
+  const install = structuredClone(factory.definition.checks.install);
   for (const [index, trial] of ledger.plan.trials.entries()) {
     if (ledger.entries[index]!.trial.status !== "pending") continue;
     if (signal?.aborted) {
@@ -190,7 +193,7 @@ export async function executeSkillTrials(options: {
             { name: candidate, deliveredPath: join(checkout.runDir, "skills", candidate, "SKILL.md") }, checkout.transcriptOffset); }
           catch { incomplete = true; }
           try { checks = await (options.checks ?? checksFor)(trial.scenario, checkout.worktree, checkout.runDir,
-            factory.config, { account: factory.definition.account, secrets: trial.role.secrets }); }
+            factory.config, { account: factory.definition.account, secrets: trial.role.secrets }, install); }
           catch { incomplete = true; checks = Object.keys(trial.scenario.checks).map((name) => ({ name, verdict: "unknown" })); }
           settleTrialEntry(path, index, "trial", { status: incomplete ? "incomplete" : "complete", measurements: { run, skillUse, checks } });
           if (trial.review) {

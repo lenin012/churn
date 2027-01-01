@@ -20,6 +20,23 @@ test("declared check comparisons retain unavailable verdicts", () => {
   assert.equal(check.arms.without.median, 0);
 });
 
+test("a check that did not run is unmeasured and says why", () => {
+  const scenario = { id: "fit", title: "Fit", kind: "fits", checks: { unit: {} } };
+  // A record from before the field has no reason.
+  const entry = (more: object) => ({ trial: { status: "complete", measurements: {
+    checks: [{ name: "unit", verdict: "unknown", ...more }], run: { price: { unpriced: "missing" } } } }, review: null });
+  const ledger = { plan: { trials: [{ scenario, arm: "with", review: false }, { scenario, arm: "without", review: false }] },
+    entries: [entry({ reason: "install failed" }), entry({})] } as unknown as TrialLedger;
+  const assessment = assessSkillTrials(ledger);
+  const check = assessment.scenarios[0]!.measures.find((measure) => measure.name === "check:unit")!;
+  assert.deepEqual(check.arms.with.observations, [{ unknown: "install failed", notRun: true }]);
+  assert.deepEqual(check.arms.without.observations, [{ unknown: "check verdict unavailable" }]);
+  assert.equal(check.arms.with.unmeasured, 1);
+  const text = renderSkillAssessmentText(assessment);
+  assert.match(text, /with observations: not run: install failed/);
+  assert.match(text, /without observations: unknown: check verdict unavailable/);
+});
+
 test("assessment views are saved beside the recorded ledger", () => {
   const state = mkdtempSync(join(tmpdir(), "assessment-state-"));
   try {

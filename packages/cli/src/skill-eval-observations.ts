@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkEnvironment } from "@churn/agents";
-import type { UserConfig } from "@churn/contracts";
+import type { CheckSpec, UserConfig } from "@churn/contracts";
 import { renderBrief } from "@churn/journal";
-import { guardedRunCheck, shortEnvironment } from "./checks.ts";
+import { type Check, guardedRunCheck, shortEnvironment } from "./checks.ts";
 import type { observeRoleSettlement } from "./attempt.ts";
 import { partRuns, priceOf, type PriceCard, type RunTokens } from "./list-price.ts";
 import type { Scenario } from "./skill-eval-input.ts";
@@ -96,16 +96,35 @@ export function observeRun(
 export async function observeChecks(
   scenario: Scenario, checkout: string, runDir: string, config: UserConfig,
   launch: { account: string; secrets: string[] },
+  /** The factory's own check `install`, which runs once before the others (ADR 0150). */
+  install: CheckSpec | undefined,
   inherited: NodeJS.ProcessEnv = process.env,
   execute: typeof guardedRunCheck = guardedRunCheck,
 ) {
   const env = checkEnvironment(config, launch, inherited);
   const checks = Object.entries(scenario.checks).map(([name, spec]) => ({ ...structuredClone(spec), name }));
-  const results: { name: string; verdict: "passed" | "failed" | "unknown"; timedOut?: boolean }[] = [];
+  const results: { name: string; verdict: "passed" | "failed" | "unknown"; timedOut?: boolean; reason?: string }[] = [];
+  if (!checks.length) return results;
+  const run = (check: Check, log: string) => execute(check, checkout, runDir, join(runDir, log),
+    shortEnvironment(env, check.inheritEnv), { quiet: true });
+  let installed: Awaited<ReturnType<typeof execute>> | undefined;
+  if (install) {
+    // A fixed text, never the command's output.
+    let reason: string | undefined;
+    try {
+      installed = await run({ ...structuredClone(install), name: "install" }, "check-install.log");
+      if (!installed.passed) {
+        reason = installed.timedOut ? "install timed out"
+          : "mutationReason" in installed ? "install changed tracked files" : "install failed";
+      }
+    } catch {
+      reason = "install could not start";
+    }
+    if (reason) return checks.map(({ name }): (typeof results)[number] => ({ name, verdict: "unknown", reason }));
+  }
   for (const [index, check] of checks.entries()) {
     try {
-      const result = await execute(check, checkout, runDir, join(runDir, `check-${index}.log`),
-        shortEnvironment(env, check.inheritEnv), { quiet: true });
+      const result = installed && check.name === "install" ? installed : await run(check, `check-${index}.log`);
       results.push({ name: check.name, verdict: result.passed ? "passed" : "failed", timedOut: result.timedOut });
     } catch {
       results.push({ name: check.name, verdict: "unknown" });

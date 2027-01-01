@@ -41,7 +41,7 @@ test("execution visits each persisted arm once and saves scoped results and refu
       return input.consume(settled, { id, worktree: `/checkout/${id}`, runDir: `/run/${id}`, transcriptPath: `/transcript/${id}` });
     };
     await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
-      factory: { config: {}, definition: { account: "a" } } as Factory, run,
+      factory: { config: {}, definition: { account: "a", checks: {} } } as unknown as Factory, run,
       checks: async (_scenario, checkout) => { if (checkout.endsWith("/3")) throw new Error("unavailable");
         return [{ name: "unit", verdict: "passed" }]; }, skillUse: async () => "used",
     });
@@ -81,7 +81,7 @@ test("an aborted evaluation opens no further arm and settles every entry", async
     const controller = new AbortController();
     let launches = 0;
     await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
-      factory: { config: {}, definition: { account: "a" } } as Factory, signal: controller.signal,
+      factory: { config: {}, definition: { account: "a", checks: {} } } as unknown as Factory, signal: controller.signal,
       run: async (input) => {
         launches++;
         assert.equal(input.signal, controller.signal);
@@ -112,8 +112,12 @@ test("trial ledgers retain frozen plans and independently settled measurements",
       [["pending", "pending"], ["pending", "pending"]]);
     const run = observeRun(undefined, "codex", { path: "fixture", models: {} });
     const measurements = { run: { ...run, transcript: "SECRET TRANSCRIPT" }, skillUse: "unknown" as const,
-      checks: [{ name: "unit", verdict: "unknown" as const, error: "SECRET ERROR" }], env: "SECRET ENV" };
+      checks: [{ name: "unit", verdict: "unknown" as const, reason: "install failed", error: "SECRET ERROR" }],
+      env: "SECRET ENV" };
     settleTrialEntry(path, 0, "trial", { status: "complete", measurements });
+    const settledTrial = readTrialLedger(path).entries[0]!.trial;
+    assert.deepEqual("measurements" in settledTrial && settledTrial.measurements?.checks,
+      [{ name: "unit", verdict: "unknown", reason: "install failed" }]);
     settleTrialEntry(path, 0, "review", { status: "complete", measurements: { run, findings: { total: 0, required: 0 } } });
     settleTrialEntry(path, 1, "trial", { status: "refused" });
     assert.throws(() => settleTrialEntry(path, 1, "trial", { status: "interrupted" }), /not pending/);
@@ -202,7 +206,7 @@ test("available results receive one neutral read-only isolated review", async ()
       const result = input.role.name === "reviewer" ? { ...settled, summary: { ...settled.summary, outcome: "approve" as const, findings: [] } } : settled;
       return input.consume(result, { id: "fresh", worktree: dir, runDir: "/private/trial" });
     };
-    const factory = { config: {}, definition: { account: "a", roles: { reviewer }, stages: {
+    const factory = { config: {}, definition: { account: "a", checks: {}, roles: { reviewer }, stages: {
       review: { role: "reviewer", gate: { openOn: ["approve", "changes_requested", "too_large"] }, to: [] },
     } } } as unknown as Factory;
     await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
@@ -264,7 +268,7 @@ test("only a trial whose worker never started is refused, and says why", async (
         if (trial.result instanceof Error) throw trial.result;
         return input.consume(trial.result, checkout);
       };
-      const factory = { config: {}, definition: { account: "a", roles: reviewers ? { reviewer } : {}, stages: reviewers ? {
+      const factory = { config: {}, definition: { account: "a", checks: {}, roles: reviewers ? { reviewer } : {}, stages: reviewers ? {
         review: { role: "reviewer", gate: { openOn: ["approve", "changes_requested", "too_large"] }, to: [] },
       } : {} } } as unknown as Factory;
       await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
@@ -421,7 +425,7 @@ test("trial checks use frozen declarations and the filtered check environment", 
     return { command: check.run, exitCode: check.name === "pass" ? 0 : 1, passed: check.name === "pass", timedOut: check.name === "fail", outputSha256: "hash" };
   };
   const results = await observeChecks(scenario!, "/result", "/logs", config, { account: "a", secrets: ["ROLE_SECRET"] },
-    { PATH: "/bin", ALLOWED: "yes", ACCOUNT_SECRET: "x", ROLE_SECRET: "x", DROP_ME: "x", CHURN_WORKER: "x", OTHER: "x" }, execute);
+    undefined, { PATH: "/bin", ALLOWED: "yes", ACCOUNT_SECRET: "x", ROLE_SECRET: "x", DROP_ME: "x", CHURN_WORKER: "x", OTHER: "x" }, execute);
   assert.deepEqual(results, [
     { name: "pass", verdict: "passed", timedOut: false },
     { name: "fail", verdict: "failed", timedOut: true },
@@ -437,7 +441,54 @@ test("trial checks use frozen declarations and the filtered check environment", 
   assert.throws(() => parseScenarios({ one: { title: "One", brief: "", kind: "fits", checks: ["forged"] } },
     declarations, () => "base", (id) => id), /invalid checks/);
   assert.deepEqual(await observeChecks({ ...scenario!, checks: {} }, "/result", "/logs", config,
-    { account: "a", secrets: [] }, {}, execute), []);
+    { account: "a", secrets: [] }, undefined, {}, execute), []);
+});
+
+test("install runs once before the scenario's checks, and nothing else runs unless it passes", async () => {
+  const config: UserConfig = {
+    factories: [], trees: [], maxWorkers: 1, allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
+    accounts: { a: { env: {}, secretEnv: {} } }, secrets: {},
+  };
+  const spec = (run: string) => ({ run, timeoutMinutes: 1, required: true });
+  const install = { ...spec("trusted install"), inheritEnv: ["ALLOWED"] };
+  const [scenario] = parseScenarios({ one: { title: "One", brief: "", kind: "fits", checks: ["unit", "install"] } },
+    { unit: spec("unit"), install: spec("trusted install") }, () => "base", (id) => id);
+  const passed = { command: "c", exitCode: 0, passed: true, timedOut: false, outputSha256: "hash" };
+  const observe = async (outcome: object | Error, { checks = scenario!.checks, declared = true } = {}) => {
+    const seen: { name: string; log: string; env: NodeJS.ProcessEnv }[] = [];
+    const execute: typeof guardedRunCheck = async (check, _checkout, _runDir, log, env) => {
+      seen.push({ name: check.name, log, env });
+      if (log !== "/logs/check-install.log") return passed;
+      if (outcome instanceof Error) throw outcome;
+      return { ...passed, ...outcome };
+    };
+    const results = await observeChecks({ ...scenario!, checks }, "/result", "/logs", config,
+      { account: "a", secrets: [] }, declared ? install : undefined, { PATH: "/bin", ALLOWED: "yes", OTHER: "x" }, execute);
+    return { results, seen };
+  };
+
+  // The scenario names `install` too, and takes the run that was already made.
+  const ok = await observe({});
+  assert.deepEqual(ok.seen.map((run) => [run.name, run.log]),
+    [["install", "/logs/check-install.log"], ["unit", "/logs/check-0.log"]]);
+  assert.deepEqual(ok.seen[0]!.env, { PATH: "/bin", ALLOWED: "yes" });
+  assert.deepEqual(ok.seen[1]!.env, { PATH: "/bin" });
+  assert.deepEqual(ok.results.map((row) => [row.name, row.verdict]), [["unit", "passed"], ["install", "passed"]]);
+
+  assert.deepEqual((await observe({}, { checks: {} })).seen, []);
+  assert.deepEqual((await observe({}, { declared: false })).seen.map((run) => run.name), ["unit", "install"]);
+
+  for (const [outcome, reason] of [
+    [{ passed: false, exitCode: 1 }, "install failed"],
+    [{ passed: false, timedOut: true }, "install timed out"],
+    [{ passed: false, mutationReason: "SECRET" }, "install changed tracked files"],
+    [new Error("SECRET"), "install could not start"],
+  ] as const) {
+    const failed = await observe(outcome);
+    assert.deepEqual(failed.seen.map((run) => run.name), ["install"], reason);
+    assert.deepEqual(failed.results,
+      [{ name: "unit", verdict: "unknown", reason }, { name: "install", verdict: "unknown", reason }]);
+  }
 });
 
 const candidate = { name: "durable-tasks", deliveredPath: "/run/skills/durable-tasks/SKILL.md" };

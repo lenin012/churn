@@ -1,7 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { readTrialLedger, type TrialLedger, type TrialMeasurements, type ReviewMeasurements } from "./skill-eval-trials.ts";
 
-type Value = { value: number } | { unknown: string } | { unpriced: string } | { inapplicable: true };
+/** `notRun` says that `unknown` holds why the check did not run. */
+type Value = { value: number } | { unknown: string; notRun?: true } | { unpriced: string } | { inapplicable: true };
 type Entry<T> = { status: string; measurements?: T } | null | undefined;
 type Measure = {
   name: string; direction: "lower" | "higher" | "descriptive"; explanation: string;
@@ -86,7 +87,8 @@ export function assessSkillTrials(ledger: TrialLedger) {
     measures: [...measures, ...Object.keys(scenario.checks ?? {}).map((name): Measure => ({
       name: `check:${name}`, direction: "higher", explanation: "A passing declared check is preferable (pass = 1, fail = 0).",
       read: (trial) => {
-        const verdict = trial?.checks.find((check) => check.name === name)?.verdict;
+        const { verdict, reason } = trial?.checks.find((check) => check.name === name) ?? {};
+        if (verdict === "unknown" && reason !== undefined) return { unknown: reason, notRun: true };
         return verdict === "passed" ? { value: 1 } : verdict === "failed" ? { value: 0 } : { unknown: "check verdict unavailable" };
       },
     }))].map((measure) => {
@@ -148,7 +150,7 @@ export function renderSkillAssessmentText(assessment: SkillTrialAssessment): str
       for (const arm of ["with", "without"] as const) {
         const summary = measure.arms[arm];
         const observations = summary.observations.map((value) => "value" in value ? String(value.value) :
-          "unknown" in value ? `unknown: ${value.unknown}` : "unpriced" in value ? `unpriced: ${value.unpriced}` : "inapplicable");
+          "unknown" in value ? `${value.notRun ? "not run" : "unknown"}: ${value.unknown}` :"unpriced" in value ? `unpriced: ${value.unpriced}` : "inapplicable");
         lines.push(`    ${arm}: planned ${summary.planned}, ran ${summary.ran}, unmeasured ${summary.unmeasured}, contributors ${summary.contributors}; min ${display(summary.min)}, median ${display(summary.median)}, max ${display(summary.max)}`);
         lines.push(`    ${arm} observations: ${observations.length ? observations.join("; ") : "none"}`);
       }

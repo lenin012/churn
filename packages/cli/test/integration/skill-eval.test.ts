@@ -2,7 +2,7 @@ import { churn, cli, configure, git, makeRepo, repo, root, TEST_LIMIT_MS, worker
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
@@ -20,6 +20,9 @@ const unitFiles = {
   files: "checks/*.t",
   run: `sh -c 'pwd >> "${runs}"; for file; do grep -qx pass "$file" || exit 1; done' sh`,
 };
+// Also outside it: each run of "install" and of "needs", and a file whose presence makes "install" fail.
+const installs = join(root, "install-runs");
+const broken = join(root, "install-broken");
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"
@@ -40,7 +43,7 @@ x-churn:
     target: main
   layeredChecks: { enabled: true }
   checks:
-${check("fixed", "station", "true")}${check("typecheck", "station", "true")}${check("unit", "station", "true", { runFiles: unitFiles })}${check("integration", "full", `echo integration >> "${runs}"`)}  lanes:
+${check("fixed", "station", "true")}${check("typecheck", "station", "true")}${check("unit", "station", "true", { runFiles: unitFiles })}${check("integration", "full", `echo integration >> "${runs}"`)}${check("install", "merge", `echo install >> "${installs}"; test ! -e "${broken}" && mkdir -p deps && : > deps/ok`, { workerDefault: false })}${check("needs", "station", `echo needs >> "${installs}"; test -e deps/ok`)}  lanes:
 ${integrationLane()}blueprint:
   worker: foreman
   start:
@@ -209,6 +212,7 @@ if (!reviewer && CHECKS.length) {
       mkdirSync(dirname(join(cwd, name)), { recursive: true });
       writeFileSync(join(cwd, name), text);
     }
+    if (!step.args) return;
     const ran = spawnSync("churn", ["check", ...step.args], { encoding: "utf8" });
     return { status: ran.status, output: ran.stdout + ran.stderr };
   });
@@ -281,6 +285,51 @@ test("each evaluated worker runs in a checkout of its own at the pin, from where
       entry?.status === "complete" ? entry.measurements.run.outcome : entry?.status)),
     [["done", "approve"], ["done", "approve"]], result.stderr);
   }
+  assert.equal(existsSync(marker), false);
+});
+
+test("the factory's install runs before a trial's checks, and a failed one leaves them not run", { timeout: TEST_LIMIT_MS }, () => {
+  writeFileSync(join(process.env.HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
+  configure(`factories:\n  - path: ${repo}\n`);
+  const needy = join(root, "needy-candidate");
+  mkdirSync(join(needy, "evals"), { recursive: true });
+  writeFileSync(join(needy, "SKILL.md"), "---\nname: needy-candidate\ndescription: Installs with care.\n---\nCheck it.\n");
+  writeFileSync(join(needy, "evals/fits.json"),
+    JSON.stringify({ title: "Need", brief: "Edit the file.", kind: "fits", checks: ["needs"] }));
+
+  for (const { name, steps, fails } of [
+    { name: "plain", steps: [], fails: false },
+    { name: "installed-by-worker", steps: [{ files: { "deps/ok": "" } }], fails: false },
+    { name: "broken", steps: [], fails: true },
+  ]) {
+    const bin = join(root, `install-stubs-${name}`);
+    mkdirSync(bin);
+    const constants = `const MAIN = ${JSON.stringify(join(repo, "tracked"))}, ` +
+      `CAPTURE = ${JSON.stringify(join(root, `${name}.jsonl`))}, RUNS = ${JSON.stringify(runs)}, ` +
+      `CHECKS = ${JSON.stringify(steps)};`;
+    writeFileSync(join(bin, "claude"), `#!${process.execPath}\n${constants}${standIn}`, { mode: 0o755 });
+    writeFileSync(installs, "");
+    if (fails) writeFileSync(broken, "");
+
+    const result = spawnSync(process.execPath, [cli, "skill-eval", needy, "--repo", repo, "--yes", "--json", "--repeats", "1"],
+      { cwd: repo, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const { ledgerPath, textPath } = JSON.parse(result.stdout);
+    // Once for each of the two trials.
+    assert.equal(readFileSync(installs, "utf8"), (fails ? "install\n" : "install\nneeds\n").repeat(2), name);
+    const { entries } = JSON.parse(readFileSync(ledgerPath, "utf8")) as TrialLedger;
+    for (const { trial } of entries) {
+      assert.ok("measurements" in trial, result.stderr);
+      assert.deepEqual(trial.measurements?.checks, fails
+        ? [{ name: "needs", verdict: "unknown", reason: "install failed" }]
+        : [{ name: "needs", verdict: "passed", timedOut: false }], name);
+    }
+    const text = readFileSync(textPath, "utf8");
+    if (fails) assert.match(text, /not run: install failed/);
+    else assert.doesNotMatch(text, /not run/);
+  }
+  // The later tests' installs must not fail.
+  rmSync(broken);
   assert.equal(existsSync(marker), false);
 });
 

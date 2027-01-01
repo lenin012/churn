@@ -56,7 +56,7 @@ test("trials and raw reviews settle in admitted checkouts under a linked root", 
       const problem = checkAccount(config, "a", dir);
       if (problem) throw new Error(problem.message);
     };
-    const factory = { config, hash: "hash", assertAccount, definition: { id: "t", account: "a", foreman: "foreman",
+    const factory = { config, hash: "hash", assertAccount, definition: { id: "t", account: "a", foreman: "foreman", checks: {},
       limits: { workers: 1, attempts: 1 }, roles: { implementer: role, reviewer },
       stages: { review: { role: "reviewer", to: [{ outcomes: ["approve", "changes_requested"] }] } } } } as unknown as Factory;
     const finding = { id: "F1", file: "added", startLine: 1, endLine: 1, kind: "wrong-behavior", required: true, text: "Wrong", state: "open" };
@@ -163,7 +163,7 @@ async function codexEvaluation(t: TestContext) {
   const reviewer: Role = { ...structuredClone(role), name: "reviewer", kind: "review", skills: [] };
   const config = { accounts: { a: { env: { CODEX_HOME: join(root, "codex") }, secretEnv: {} } },
     secrets: {}, trees: [] } as unknown as UserConfig;
-  const factory = { config, hash: "hash", assertAccount: () => {}, definition: { id: "t", account: "a", foreman: "foreman",
+  const factory = { config, hash: "hash", assertAccount: () => {}, definition: { id: "t", account: "a", foreman: "foreman", checks: {},
     limits: { workers: 1, attempts: 1 }, roles: { implementer: role, reviewer },
     stages: { review: { role: "reviewer", to: [{ outcomes: ["approve", "changes_requested"] }] } } } } as unknown as Factory;
 
