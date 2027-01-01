@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { LaunchRequest, Role } from "@churn/contracts";
-import { hookSettings, sandboxSettings } from "../../src/codex-hook.ts";
+import { hookSettings, judge, sandboxSettings } from "../../src/codex-hook.ts";
 import { codexProblem, createCodexAdapter } from "../../src/index.ts";
 
 const temporary = () => realpathSync(mkdtempSync(join(tmpdir(), "churn-codex-")));
@@ -243,6 +243,30 @@ test("writes the rules that the hook judges by", async () => {
     actions: { check: "any", rm: false },
   });
   assert.ok(!rules.protected.some((path: string) => box.request.briefPath.startsWith(path)));
+});
+
+test("reads a reference file with the rules and profile that it has anyway", async () => {
+  const box = sandbox(reader);
+  const file = put(join(box.runDir, "references/01-plan.md"), "plan");
+  const prepare = async (readFiles?: string[]) => {
+    const { argv } = await box.adapter.prepare({ ...box.request, readFiles });
+    return { argv, rules: JSON.parse(readFileSync(join(box.runDir, "codex-rules.json"), "utf8")) };
+  };
+  const plain = await prepare();
+  const linked = await prepare([file]);
+  assert.deepEqual(linked.argv, plain.argv);
+  assert.deepEqual(linked.rules.protected, plain.rules.protected);
+  const said = (command: string) =>
+    judge(linked.rules, { tool_name: "Bash", tool_input: { command }, cwd: box.request.worktree });
+  assert.equal(said(`cat ${file}`), undefined);
+  assert.equal(said(`sed -n '1,5p' ${file}`), undefined);
+  for (const path of [join(box.runDir, "codex-check-env.json"), join(box.state, "projects/p/churn.sqlite")]) {
+    assert.ok(said(`cat ${path}`), path);
+  }
+
+  const link = join(box.runDir, "references/link.md");
+  symlinkSync(put(join(temporary(), "kept.md")), link);
+  await assert.rejects(box.adapter.prepare({ ...box.request, readFiles: [link] }), /not a readable reference file/);
 });
 
 test("protects the login files and where their links lead", async () => {

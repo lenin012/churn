@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import type { Account, AgentAdapter, LaunchMessage, LaunchRequest, McpServer, Role } from "@churn/contracts";
 import { readDirection } from "./direction.ts";
 
@@ -94,6 +94,20 @@ export function fileDiffRules({ fileDiffs }: Pick<LaunchRequest, "fileDiffs">): 
   });
 }
 
+/**
+ * The real paths of the files that the launch may read. Each must be a file, not a link, that is really below the
+ * real run folder, with no character that would act as a wildcard in a rule.
+ */
+export function referenceFiles({ readFiles = [] }: Pick<LaunchRequest, "readFiles">, runDir: string): string[] {
+  return readFiles.map((path) => {
+    const file = lstatSync(path, { throwIfNoEntry: false })?.isFile() ? realpathSync(path) : undefined;
+    if (!file?.startsWith(runDir + sep) || !/^[\w./-]+$/.test(file.slice(runDir.length + 1))) {
+      throw new Error(`not a readable reference file of the run folder: ${JSON.stringify(path)}`);
+    }
+    return file;
+  });
+}
+
 /** In a permission rule, `//` starts an absolute path. */
 const rulePath = (path: string) => `/${path}`;
 
@@ -123,6 +137,7 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
       ...(write ? ["Bash(churn rm *)"] : []),
       ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
       `Read(${rulePath(brief)})`,
+      ...referenceFiles(request, runDir).map((file) => `Read(${rulePath(file)})`),
       `Read(${rulePath(runDir)}/plugin/**)`,
       ...accountServers(request).flatMap(([name, { tools }]) => tools.map((tool) => `mcp__${name}__${tool}`)),
     ],

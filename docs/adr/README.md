@@ -50,7 +50,8 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | fix diff | The diff from the commit that the previous review read to the one that the next review reads (ADR 0086). |
-| changed files list | What a brief gives in place of the whole diff: each changed file with its line counts, and the one command that shows one file's diff (ADR 0115). |
+| changed files list | What a brief gives in place of the whole diff: each changed file with its line counts, and the one command that shows one file's diff (ADR 0115), or the file's lines in a patch file (ADR 0151). |
+| brief reference | A file in `references/` of a run folder that a brief names and the launch may read (ADR 0151). |
 | generated file | A lock file, or a file that `x-churn.generatedPaths` matches. A first review lists it in place of its patch (ADR 0117). |
 | finding kind | What a reviewer records about a required finding: `wrong-behavior`, `missing-test`, `weakened-check`, `outside-plan` or `other` (ADR 0096). |
 | finding record | One finding of a review as stored: its stable id, file, lines, kind, whether it is required, its text, and `open` or `fixed` (ADR 0114). |
@@ -218,7 +219,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0083](0083-owner-gates-for-reviewed-changes.md) | An owner gate guards a named lane's merge | proposed |
 | [0084](0084-layered-checks.md) | With layered checks, an ordinary merge leaves out the `full` checks | proposed |
 | [0085](0085-periodic-full-checks-and-integration-repairs.md) | Full checks run after every N landings, and a failure drafts one integration repair (0109 supersedes in part that `churn update` does not wait for a periodic run) | proposed |
-| [0086](0086-follow-up-reviews-check-findings-and-fixes.md) | A repeat review checks the earlier findings and the fix (0114 supersedes in part that Churn parses no label and accepts every report; 0115 that a repeat review's brief holds the whole diff; [0138](0138-limit-repeat-review-findings.md) finding weight on repeat reviews) | proposed |
+| [0086](0086-follow-up-reviews-check-findings-and-fixes.md) | A repeat review checks the earlier findings and the fix (0114 supersedes in part that Churn parses no label and accepts every report; 0115 that a repeat review's brief holds the whole diff; [0138](0138-limit-repeat-review-findings.md) finding weight on repeat reviews; [0151](0151-bound-review-and-tester-fixer-briefs.md) that the previous report is pasted word for word and the fix diff always) | proposed |
 | [0087](0087-author-lane-definitions-through-intake.md) | The owner authors lane definitions through intake | proposed |
 | [0088](0088-record-hand-in-provenance.md) | Each new work order records how it was handed in | proposed |
 | [0089](0089-record-default-branch-merge-recovery.md) | A merge records its default-branch landing, so that a killed one is finished | proposed |
@@ -247,9 +248,9 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0112](0112-record-and-restore-landing-metrics.md) | Store default-branch landing metrics and allow an explicit owner restore of missing historical values | proposed |
 | [0113](0113-start-the-tester-fixer-cold.md) | The tester-fixer of a one-order feature starts cold | proposed |
 | [0114](0114-store-typed-review-findings.md) | A review's findings are stored as checked records with stable ids ([0138](0138-limit-repeat-review-findings.md) supersedes in part the exception that prevents finding carry-forward after approval) | proposed |
-| [0115](0115-scope-review-brief-diffs.md) | A repeat review and the tester-fixer get the changed files, and one-file diffs on demand (0117 supersedes in part that a first review of a work order's code keeps the whole diff) | proposed |
+| [0115](0115-scope-review-brief-diffs.md) | A repeat review and the tester-fixer get the changed files, and one-file diffs on demand (0117 supersedes in part that a first review of a work order's code keeps the whole diff; [0151](0151-bound-review-and-tester-fixer-briefs.md) the inline diff of a path that no command can name, above the limit) | proposed |
 | [0116](0116-ship-line-assembly.md) | Ship `line-assembly`, a lane for changes to a factory, with a runtime-supplied reference and definition check | proposed |
-| [0117](0117-unify-worker-briefs.md) | Every worker brief has one schema, and a first review lists generated and deleted files | proposed |
+| [0117](0117-unify-worker-briefs.md) | Every worker brief has one schema, and a first review lists generated and deleted files ([0151](0151-bound-review-and-tester-fixer-briefs.md) supersedes in part that 0086's sections keep their content, and what stays inline above the limit) | proposed |
 | [0118](0118-stage-codex-worker-rollout.md) | Codex workers arrive in stages, by the owner's switch: a role can declare the adapter, with its sandbox, fail-closed hook and new session each time; workers stop inheriting OpenAI and Codex variables, and each attempt records its launch settings (0122 supersedes in part, shipping the switch and the declared alternates) | proposed |
 | [0119](0119-record-late-worker-sessions.md) | A late-bound start records the session that its agent announces, in `attempt.json` and then in the attempt row | proposed |
 | [0120](0120-enforce-the-codex-worker-launch-boundary.md) | A Codex worker starts only with a hook that Codex trusts and after the runner's setup, cannot reach the login file or another protected path through a link, a wildcard or a recursive read, and has only `churn_check` and `churn_rm` outside the sandbox | proposed |
@@ -279,3 +280,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0141](0141-skill-evaluation.md) | The owner compares a skill with paired isolated worker trials | proposed |
 | [0150](0150-install-before-measuring-skill-evaluation-checks.md) | A skill evaluation installs before it measures checks, and records why a check did not run | proposed |
 | [0152](0152-cap-implementer-resume-context.md) | A Claude Code implementer starts cold when the step before it ended at 120,000 context tokens | proposed |
+| [0151](0151-bound-review-and-tester-fixer-briefs.md) | A reviewer's or tester-fixer's brief pastes a bounded amount of patch, and gives the rest as readable run files | proposed |

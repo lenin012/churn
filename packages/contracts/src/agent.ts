@@ -12,6 +12,7 @@ export interface LaunchRequest {
   message: LaunchMessage;
   /** The one-file diffs between two full commit ids that this launch may run, each path on its own (ADR 0115). */
   fileDiffs?: { from: string; to: string; paths: string[] };
+  readFiles?: string[]; // absolute paths of the files in `runDir` that the brief names
   churnPath: string; // absolute path of the `churn` executable
   actionsServer?: string; // absolute path of the module that serves the `churn` tools, where a harness needs them
   isolated?: boolean; // this launch has a run identity and no order attempt

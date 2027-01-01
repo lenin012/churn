@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, 
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import type { AnnouncedSession, LateSessionAdapter, Role, Side } from "@churn/contracts";
-import { fileDiffRules } from "./claude-code.ts";
+import { fileDiffRules, referenceFiles } from "./claude-code.ts";
 import { readCodexDirection } from "./codex-direction.ts";
 import { actionTools, canGitMove, type HookRules, hookSettings, isShellRule, sandboxSettings, unknownRules } from "./codex-hook.ts";
 
@@ -173,6 +173,8 @@ export function createCodexAdapter(env: NodeJS.ProcessEnv = process.env): LateSe
       const brief = realpathSync(request.briefPath);
       const worktree = realpathSync(request.worktree);
       const diffs = fileDiffRules(request);
+      // The profile already reads the run folder, so this only refuses a bad path.
+      referenceFiles(request, runDir);
       const roots = [dirname(dirname(request.churnPath)), config, codexHome({ HOME: home, ...request.account.env })] as const;
       const [state, configDir, codex] = roots.map(real);
       const actions: HookRules["actions"] = {

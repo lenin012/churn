@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-29
 - Supersedes in part [0115](0115-scope-review-brief-diffs.md): that a first review of a work order's code keeps the whole diff.
+- Superseded in part by [0151](0151-bound-review-and-tester-fixer-briefs.md) (proposed): that 0086's sections keep their content, and what stays inline above the limit.
 
 ## Context
 

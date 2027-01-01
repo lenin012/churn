@@ -174,6 +174,53 @@ test("lets the live reviewer and tester-fixer run each listed one-file diff, and
   await assert.rejects(adapter.prepare({ ...request, fileDiffs: { from, to, paths: ["a*"] } }), /can name "a\*"/);
 });
 
+test("lets the live reviewer and tester-fixer read exactly the reference files of their run folder", async () => {
+  for (const name of ["reviewer", "tester-fixer"]) {
+    const { root, request, adapter } = sandbox(liveRoles[name]!);
+    const { runDir } = request;
+    const put = (path: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "text");
+      return path;
+    };
+    const readFiles = [put(join(runDir, "references/01-plan.md")), put(join(runDir, "references/02-whole.patch"))];
+    put(join(runDir, "references/03-unrelated.md"));
+    const rules = async (more: Partial<LaunchRequest>) => {
+      await adapter.prepare({ ...request, ...more });
+      return JSON.parse(readFileSync(join(runDir, "settings.json"), "utf8")).permissions;
+    };
+    const plain = await rules({});
+    const linked = await rules({ readFiles });
+    const added = (linked.allow as string[]).filter((rule) => !plain.allow.includes(rule));
+    assert.deepEqual(added, readFiles.map((path) => `Read(/${path})`), name);
+    assert.equal(linked.allow.length, plain.allow.length + 2, name);
+    assert.deepEqual(linked.allow.filter((rule: string) => !added.includes(rule)), plain.allow, name);
+    assert.deepEqual(linked.deny, plain.deny, name);
+    const shell = (allow: string[]) => allow.filter((rule) => rule.startsWith("Bash("));
+    assert.deepEqual(shell(linked.allow), shell(plain.allow), name);
+
+    const outside = put(join(root, "outside/kept.md"));
+    symlinkSync(outside, join(runDir, "references/link.md"));
+    symlinkSync(dirname(outside), join(runDir, "linked"));
+    for (const path of [
+      outside,
+      // Not `join`, which would take the `..` out.
+      put(`${runDir}/../beside.md`),
+      join(runDir, "references/link.md"),
+      join(runDir, "linked/kept.md"),
+      join(runDir, "references"),
+      join(runDir, "references/missing.md"),
+      put(join(runDir, "references/*.md")),
+    ]) {
+      await assert.rejects(
+        adapter.prepare({ ...request, readFiles: [path] }),
+        (error: Error) => error.message.includes(JSON.stringify(path)),
+        path,
+      );
+    }
+  }
+});
+
 test("denies no plain Git command to a role that lists plain Git rules", async () => {
   for (const name of ["integration", "spiker"]) {
     const { permitted, deny } = await livePermissions(name);
