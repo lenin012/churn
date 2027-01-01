@@ -129,12 +129,27 @@ test("a Codex worker checks and deletes through the runtime's tools, and the che
   ];
   const calls = [["churn_rm", { path: "doomed.txt" }], ...refusals, ["churn_check", {}]];
   writeFileSync(fake("calls.json"), JSON.stringify(calls));
+  writeFileSync(fake("ending"), JSON.stringify({ last_agent_message: "COMMIT: fix: remove doomed file\nOUTCOME: done" }));
   t.after(() => rmSync(fake("calls.json"), { force: true }));
-  const { runDir } = await codexLaunch("terra", "tools", { checks: ["typecheck"] });
+  t.after(() => rmSync(fake("ending"), { force: true }));
+  const { id, runDir } = await codexLaunch("terra", "tools", { checks: ["typecheck"] });
   const record = json(runDir, "attempt.json");
+  const start = git(record.worktree, "rev-parse", "HEAD");
   const wrapper = codexWrapper(t, runDir);
   await finish(wrapper);
+  assert.equal(wrapper.child.exitCode, 0, wrapper.stderr());
   assert.equal(rowOf("tools").result, "reported", wrapper.stderr());
+
+  const head = git(record.worktree, "rev-parse", "HEAD");
+  assert.notEqual(head, start);
+  assert.equal(git(record.worktree, "ls-tree", "-r", "--name-only", "HEAD", "doomed.txt", "src/kept.txt"), "src/kept.txt");
+  const proofDb = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { timeout: 5_000 });
+  try {
+    assert.ok(proofDb.prepare("SELECT 1 FROM proofs WHERE attempt_id = ? AND name = ? AND commit_sha = ? AND passed = 1")
+      .get(id, "typecheck", head));
+  } finally {
+    proofDb.close();
+  }
 
   const results = JSON.parse(readFileSync(fake("results.json"), "utf8"));
   assert.equal(results.discover.code, -32601);
@@ -148,7 +163,7 @@ test("a Codex worker checks and deletes through the runtime's tools, and the che
   }
   assert.equal(checked.isError, false, checked.content[0].text);
   assert.match(checked.content[0].text, /typecheck passed/);
-  assert.equal(readFileSync(runs, "utf8"), "ran\n", "the wrapper's proof ran the check again");
+  assert.equal(readFileSync(runs, "utf8"), "ran\n", "the wrapper must reuse the tool's pass");
   assert.equal(existsSync(join(record.worktree, "doomed.txt")), false);
   assert.equal(git(record.worktree, "ls-files", "doomed.txt", "src"), "src/kept.txt");
   assert.equal(readFileSync(outside, "utf8"), "kept\n");
