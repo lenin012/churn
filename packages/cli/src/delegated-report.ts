@@ -13,6 +13,8 @@ import { spendOf } from "./delegated-spend.ts";
 import type { Criterion, Grant } from "./delegation.ts";
 import { loadFactory } from "./start.ts";
 import { currentState } from "./supervision-state.ts";
+import { driverGrantState } from "./driver-grant.ts";
+import { canonical } from "./project-home.ts";
 
 /** The checks that were declared for a lane at a landed commit, or nothing when they cannot be read. */
 export type ChecksOf = (commit: string, home: string | null, lane: string | null) => Record<string, CheckSpec> | undefined;
@@ -258,5 +260,27 @@ export function delegatedReport(db: Db, repo: string, now = new Date(), checksOf
   const read = () => ({
     grants: grantRows(db).filter((grant) => grant.repo === repo).map((grant) => report(db, grant, checksOf, now)),
   });
+  return db.isTransaction ? read() : readSnapshot(db, read);
+}
+
+/** The driver's committed actions, without their inputs or other result text. */
+export function driverGrantReport(db: Db, repo: string, now = new Date()) {
+  const read = () => grantRows(db)
+    .filter((grant) => grant.route.startsWith("driver:") && canonical(grant.repo) === canonical(repo))
+    .map((grant) => ({
+      grantId: grant.grantId, expiresAt: grant.expiresAt, state: driverGrantState(grant, now),
+      operations: grantOperations(db, grant.grantId).flatMap<{ id: string; action: string; request?: string;
+        orders?: string[]; order?: string; task?: number }>(({ id, actor, action, target, outcome, result }) => {
+        if (actor !== "driver" || outcome !== "committed") return [];
+        if (action === "answer") return [{ id, action, request: target }];
+        if (action === "hand_in") return [{ id, action, request: target,
+          orders: Array.isArray(result?.orders) ? result.orders.flatMap((item: any) =>
+            typeof item?.order === "string" ? [item.order] : []) : [] }];
+        if (action === "retire_task") return [{ id, action, order: target,
+          ...(typeof result?.task === "number" ? { task: result.task } : {}) }];
+        if (["reply", "hold", "release"].includes(action)) return [{ id, action, order: target }];
+        return [];
+      }),
+    }));
   return db.isTransaction ? read() : readSnapshot(db, read);
 }

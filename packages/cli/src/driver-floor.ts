@@ -6,16 +6,21 @@ import { isKilled } from "./curate.ts";
 import {
   delegatedLandings, outboxPage, recordRepos, requestRevision, type RequestRow, requestRows, rosterRows, traceRows,
 } from "./db.ts";
-import { checksOfLandings, delegatedReport } from "./delegated-report.ts";
+import { checksOfLandings, delegatedReport, driverGrantReport } from "./delegated-report.ts";
 import { driverProject } from "./driver-project.ts";
 import { evidence } from "./owner-console-evidence.ts";
 import { approveCommand, canonical } from "./project-home.ts";
 import { addAllowanceHolds, addHomePatches } from "./roster.ts";
 import { firstOfEach, readDbs } from "./state.ts";
 
-export async function driverFloor(dir: string, { details = false, after }: { details?: boolean; after?: number } = {}) {
-  const { repo, id, config } = await driverProject(dir);
-  const { found, unread } = readDbs((db) => {
+export async function driverFloor(
+  dir: string,
+  { details = false, after }: { details?: boolean; after?: number } = {},
+  deps: { project?: typeof driverProject; read?: typeof readDbs; evidence?: typeof evidence } = {},
+) {
+  const { repo, id, config } = await (deps.project ?? driverProject)(dir);
+  const read = deps.read ?? readDbs;
+  const { found, unread } = read((db) => {
     // A repository may be recorded under another path to the same folder.
     const recorded = details ? recordRepos(db).filter((path) => canonical(path) === repo) : [];
     return {
@@ -57,7 +62,12 @@ export async function driverFloor(dir: string, { details = false, after }: { det
     const shared = found.find(({ path, recorded }) => recorded && path === canonical(top.db));
     const store = shared ?? found.find(({ path }) => path === canonical(own[1]!));
     const checksOf = await checksOfLandings(repo, found.flatMap(({ landings }) => landings));
-    const reports = readDbs((db) => delegatedReport(db, repo, new Date(), checksOf)).found;
+    const now = new Date();
+    const reports = read((db) => ({
+      console: delegatedReport(db, repo, now, checksOf).grants.filter((grant) =>
+        !driverGrantReport(db, repo, now).some((driver) => driver.grantId === grant.grantId)),
+      driver: driverGrantReport(db, repo, now),
+    })).found;
     console.log(JSON.stringify({
       about,
       repo,
@@ -65,11 +75,11 @@ export async function driverFloor(dir: string, { details = false, after }: { det
       requests: detailedRequests(requests),
       orders: orders.filter(({ state }) => state === "open" || state === "blocked").map(detailedOrder),
       homePatches: homePatches.map((patch) => ({ ...patch, needs: "home approval" })),
-      delegation: { grants: firstOfEach(reports.flatMap(({ grants }) => grants), (grant) => grant.grantId) },
+      delegation: { grants: firstOfEach(reports.flatMap(({ console: grants, driver }) => [...grants, ...driver]), (grant) => grant.grantId) },
       outbox: store
         ? { store: storeOf(store.path), ...store.outbox! }
         : { store: null, cursor: 0, events: [], more: false, reset: (after ?? 0) > 0 },
-      ...(await evidence({
+      ...(await (deps.evidence ?? evidence)({
         repo,
         config,
         orders,
