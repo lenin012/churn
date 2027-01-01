@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createOrder, openDb } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
-import { coldStartsOf, recordedLaunch, transcriptFlagsOf, wasteFlagsOf, wasteText, type ColdStartEvidence, type MeasuredCarry, type MeasuredPrefix } from "../../src/report-waste.ts";
+import { coldStartsOf, gapFlagsOf, recordedLaunch, transcriptFlagsOf, wasteFlagsOf, wasteText, type ColdStartEvidence, type MeasuredCarry, type MeasuredPrefix } from "../../src/report-waste.ts";
 import { transcriptObservations } from "../../src/report-waste-transcripts.ts";
 
 type Attempt = Parameters<typeof wasteFlagsOf>[1][number];
@@ -22,6 +22,34 @@ const attempt = (id: string, day: number, changes: Partial<Attempt> = {}): Attem
 });
 const from = Date.parse("2026-01-01T00:00:00Z");
 const to = Date.parse("2026-01-09T00:00:00Z");
+
+test("inter-task gaps use the union of coverage and the unrounded order share", () => {
+  const at = (hour: number) => new Date(from + hour * 3600000).toISOString();
+  const open = { ...order, state: "open", createdAt: at(0) } as Order;
+  const rows = [attempt("a", 1, { taskId: "a", startedAt: at(1), endedAt: at(2) }),
+    attempt("retry", 1, { taskId: "a", startedAt: at(3), endedAt: at(4) }),
+    attempt("b", 1, { taskId: "b", role: "reviewer", startedAt: at(8), endedAt: at(9) })];
+  const gates = [{ orderId: order.orderId, startedAt: at(5), endedAt: at(6) },
+    { orderId: order.orderId, startedAt: at(5.5), endedAt: at(6.5) }];
+  const end = from + 10 * 3600000;
+  assert.deepEqual(gapFlagsOf([open], rows, gates, from, end), []); // 2.5 / 10 is exactly 25%.
+  const flags = gapFlagsOf([open], rows, gates, from, end - 1);
+  assert.equal(flags.length, 1);
+  assert.equal(flags[0]!.durationSeconds, 9000);
+  assert.equal(flags[0]!.taskId, "b");
+  assert.equal(flags[0]!.role, "reviewer");
+  assert.ok(!("usage" in flags[0]!) && !("listPriceUsd" in flags[0]!));
+  assert.match(wasteText(flags).join("\n"), /9000s inter-task idle/);
+  assert.deepEqual(JSON.parse(JSON.stringify(flags)), flags);
+  assert.equal(gapFlagsOf([open], rows, [], Date.parse(at(8)), end).length, 1);
+  assert.equal(gapFlagsOf([open], rows, [], from, Date.parse(at(8))).length, 0);
+  const merged = { ...open, state: "merged", mergedAt: at(10) } as Order;
+  assert.equal(gapFlagsOf([merged], rows, [], from, to).length, 1);
+  assert.deepEqual(gapFlagsOf([{ ...merged, mergedAt: null }], rows, [], from, to), []);
+  assert.deepEqual(gapFlagsOf([open], [{ ...rows[0]!, endedAt: null }, ...rows.slice(1)], [], from, end), []);
+  assert.deepEqual(gapFlagsOf([{ ...open, state: "cancelled", updatedAt: at(10) } as Order],
+    [{ ...rows[0]!, stoppedBy: "cancel" }, ...rows.slice(1)], [], from, to), []);
+});
 
 test("reports maximal streaks and their recorded usage and local price", () => {
   const rows = [attempt("1", 1), attempt("2", 2, { tokensLowerBound: 1 }), attempt("3", 3, { headCommit: "b" }),

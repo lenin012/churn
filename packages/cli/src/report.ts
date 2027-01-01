@@ -6,7 +6,7 @@ import { priceChangeOf, priceChangeText } from "./report-price-change.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
 import { feedbackIn, feedbackText } from "./report-feedback.ts";
-import { coldStartsOf, recordedLaunch, wasteFlagsOf, wasteText } from "./report-waste.ts";
+import { coldStartsOf, gapFlagsOf, recordedLaunch, wasteFlagsOf, wasteText } from "./report-waste.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
@@ -313,11 +313,12 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
       predecessorHarness: predecessor.harness, taskNumber: row.taskNumber, eligibleRoute: row.eligibleRoute === 1,
       resumed: attempt.resumed, launchAt: recordedLaunch(row.runDir, row.attemptId), reason: null }];
   }), from, to);
-  const wasteFlags = [...commitFlags, ...coldStarts.findings];
+  const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
+  const wasteFlags = [...commitFlags, ...coldStarts.findings,
+    ...gapFlagsOf(orders, attempts, histories.flatMap((group) => group.gates), from, to)];
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
-  const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const groups = histories.map((group) => closureOf(group, from, to));
   const runs = firstOfEach(found.flatMap((records) => records.runs),
     (run) => JSON.stringify([run.role, run.orderId, run.requestId, run.runId]));

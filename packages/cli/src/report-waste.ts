@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { priceOf, type PriceCard } from "./list-price.ts";
 import { summarize } from "./run-usage.ts";
+import { covered, type Interval } from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
 type Attempt = Records["attempts"][number];
@@ -135,9 +136,59 @@ export function wasteFlagsOf(orders: Records["orders"], attempts: Attempt[], fro
   return findings;
 }
 
-export function wasteText(findings: (ReturnType<typeof wasteFlagsOf>[number] | ReturnType<typeof coldStartsOf>["findings"][number])[]): string[] {
+export function gapFlagsOf(orders: Records["orders"], attempts: Attempt[], gates: Records["gates"], from: number, to: number) {
+  const findings: { kind: "inter_task_gap"; orderId: string; taskId: string; role: string;
+    durationSeconds: number; orderShare: number; remedy: string }[] = [];
+  for (const order of orders) {
+    const own = attempts.filter((a) => a.orderId === order.orderId && a.result !== "not_started");
+    const start = Date.parse(order.createdAt);
+    const terminal = order.state === "merged" ? order.mergedAt : order.state === "cancelled" ? order.updatedAt : null;
+    if (order.state === "cancelled" && own.some((a) => a.stoppedBy === "cancel")) continue;
+    const end = order.state === "merged" || order.state === "cancelled" ? Date.parse(terminal ?? "") : to;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const intervals: Interval[] = [];
+    let uncertain = false;
+    for (const row of [...own, ...gates.filter((g) => g.orderId === order.orderId)]) {
+      const a = Date.parse(row.startedAt);
+      const b = row.endedAt ? Date.parse(row.endedAt) : ("result" in row && row.result === "running" ? end : NaN);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) { uncertain = true; break; }
+      intervals.push([a, b]);
+    }
+    if (uncertain) continue;
+    const tasks = [...Map.groupBy(own, (a) => a.taskId).values()].map((rows) => {
+      const sorted = rows.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+      return { first: sorted[0]!, start: Date.parse(sorted[0]!.startedAt),
+        end: Math.max(...rows.map((a) => a.endedAt ? Date.parse(a.endedAt) : end)) };
+    }).toSorted((a, b) => a.start - b.start);
+    const candidates: { task: typeof tasks[number]; interval: Interval }[] = [];
+    for (let i = 1; i < tasks.length; i++) {
+      const task = tasks[i]!;
+      const previous = tasks[i - 1]!;
+      if (task.start >= from && task.start < to && previous.end < task.start && previous.end >= start && task.start <= end)
+        candidates.push({ task, interval: [previous.end, task.start] });
+    }
+    // Split overlapping candidates so that no idle instant is attributed twice.
+    let countedUntil = -Infinity;
+    const measured = candidates.map(({ task, interval: [a, b] }) => {
+      const left = Math.max(a, countedUntil);
+      countedUntil = Math.max(countedUntil, b);
+      const busy = intervals.map(([x, y]): Interval => [Math.max(x, left), Math.min(y, b)]).filter(([x, y]) => y > x);
+      return { task, duration: Math.max(0, b - left - covered(busy)) };
+    });
+    const total = measured.reduce((sum, row) => sum + row.duration, 0);
+    if (total / (end - start) <= 0.25) continue;
+    for (const { task, duration } of measured) if (duration > 0) findings.push({ kind: "inter_task_gap",
+      orderId: order.orderId, taskId: task.first.taskId, role: task.first.role, durationSeconds: duration / 1000,
+      orderShare: total / (end - start), remedy: "Inspect the handoff to reduce the idle gap." });
+  }
+  return findings;
+}
+
+export function wasteText(findings: (ReturnType<typeof wasteFlagsOf>[number] | ReturnType<typeof coldStartsOf>["findings"][number] | ReturnType<typeof gapFlagsOf>[number])[]): string[] {
   return ["", "Waste flags", ...findings.map((finding) =>
     finding.kind === "missed_resume"
       ? `  - ${finding.orderId}, task ${finding.taskId}, role ${finding.role}: a cold follow-on missed an eligible resume; ${finding.remedy}`
-      : `  - ${finding.orderId}, task ${finding.taskId}, role ${finding.role}: ${finding.streakLength} consecutive attempts with no new commit; recorded tokens${finding.partialTokens ? " (partial)" : ""}: ${JSON.stringify(finding.recordedTokens)}; usage: ${JSON.stringify(finding.usage)}; ${finding.remedy}`)];
+      : finding.kind === "inter_task_gap"
+        ? `  - ${finding.orderId}, task ${finding.taskId}, role ${finding.role}: ${finding.durationSeconds}s inter-task idle, ${(finding.orderShare * 100).toFixed(2)}% of order floor time; ${finding.remedy}`
+        : `  - ${finding.orderId}, task ${finding.taskId}, role ${finding.role}: ${finding.streakLength} consecutive attempts with no new commit; recorded tokens${finding.partialTokens ? " (partial)" : ""}: ${JSON.stringify(finding.recordedTokens)}; usage: ${JSON.stringify(finding.usage)}; ${finding.remedy}`)];
 }
