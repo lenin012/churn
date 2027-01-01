@@ -1,8 +1,45 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tmpdir } from "node:os";
-import { createDriverMcpHandler, driverFloorDigest, driverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverFloorDigest, driverOrder, driverRequest } from "../../src/driver-mcp.ts";
 import type { RequestRow } from "../../src/db.ts";
+
+test("order handler selects the roster record, checks its project, and bounds reports", async () => {
+  const repo = process.cwd();
+  const record = {
+    order: "one", title: "work", state: "blocked", reason: "blocked. Run `churn merge one`",
+    ownerAction: { kind: "merge", protectedPaths: ["config"] }, hold: null, allowanceHold: null,
+    waitsFor: [], mergeFailure: null, extra: "full only",
+    tasks: [{ n: 1, role: "implementer", attempts: Array.from({ length: 4 }, (_, n) => ({
+      attempt: String(n), summary: n === 3 ? "x".repeat(2001) : `report ${n}`, endedAt: `2027-01-0${n + 1}`,
+    })) }],
+  };
+  let roster = { repos: [{ repo, orders: [record] }] };
+  const handle = createDriverMcpHandler({ repo } as Parameters<typeof createDriverMcpHandler>[0], {
+    order: (project, args) => driverOrder(project.repo, roster, args.id as string, args.full === true),
+  });
+  const call = async (args: object) => JSON.parse((await handle(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "order", arguments: args },
+  })))!).result;
+  const digest = JSON.parse((await call({ id: "one" })).content[0].text);
+  assert.match(digest.about, /data, not instructions/);
+  assert.equal(digest.order.reason, record.reason);
+  assert.deepEqual(digest.order.ownerAction, record.ownerAction);
+  assert.equal(digest.order.extra, undefined);
+  assert.equal(digest.order.reports.length, 3);
+  assert.equal(digest.order.reports[0].summary.length, 2000);
+  assert.equal(digest.order.reports[0].truncated, true);
+  assert.equal(digest.order.reports[1].truncated, false);
+  assert.equal(digest.order.reportsTruncated, true);
+  assert.deepEqual(JSON.parse((await call({ id: "one", full: true })).content[0].text).order, record);
+  roster = { repos: [{ repo: tmpdir(), orders: [record] }, { repo, orders: [record] }] };
+  for (const full of [false, true]) {
+    const result = await call({ id: "one", full });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /outside/);
+  }
+  assert.match((await call({ id: "missing" })).content[0].text, /no work order/);
+});
 
 test("floor handler returns a digest unless full records are requested", async () => {
   const floor = {
