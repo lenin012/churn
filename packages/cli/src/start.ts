@@ -573,9 +573,14 @@ export async function launchAttempt(
     if (session?.why) console.error(`attempt ${id} ${session.why}`);
     // Every retry and step gets it again, from what Hand in stored.
     if (role.kind === "spec" || role.kind === "implement") sections.adrNumbers = adrNumbersSection(adrNumbersOf(db, orderId));
+    const briefSections: BriefSections = { assignment: attempt.brief, ...attempt.sections, ...sections };
+    const reminder = "Sub-agents are for search and reading only; they do not plan, review, or write code.";
+    if (role.subagentModel && !briefSections.assignment?.includes(reminder)) {
+      briefSections.assignment = [briefSections.assignment, reminder].filter(Boolean).join("\n\n");
+    }
     const briefPath = await writeBrief(runDir, {
       attemptId: id,
-      sections: { assignment: attempt.brief, ...attempt.sections, ...sections },
+      sections: briefSections,
       outcomes: review?.outcomes,
       ordinaryCommit: !conflict && !patch && !reviewing,
     });
