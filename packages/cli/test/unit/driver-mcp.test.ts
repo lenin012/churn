@@ -1,6 +1,42 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDriverMcpHandler } from "../../src/driver-mcp.ts";
+import { tmpdir } from "node:os";
+import { createDriverMcpHandler, driverRequest } from "../../src/driver-mcp.ts";
+import type { RequestRow } from "../../src/db.ts";
+
+test("request handler returns the resolved record only for the bound project", async () => {
+  const repo = process.cwd();
+  const foreign = tmpdir();
+  const row: RequestRow = {
+    requestId: "r", repo, text: "owner text", state: "asked", origin: "external", assumeDefaults: false,
+    reason: null, lane: null, runnerPid: 0, createdAt: "now", updatedAt: "now",
+    entries: [
+      { kind: "order", at: "one", order: { title: "draft", assumptions: ["assumption"] } },
+      { kind: "questions", at: "two", questions: [{ question: "exact?", options: ["yes", "no"], default: "yes" }] },
+    ], orderIds: ["a/own", "a/foreign"],
+  };
+  let resolved = row;
+  const project = { repo } as Parameters<typeof createDriverMcpHandler>[0];
+  const handle = createDriverMcpHandler(project, { request: (bound, args) => driverRequest(bound.repo, resolved, args.full === true) });
+  const call = async (full: boolean) => JSON.parse((await handle(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "request", arguments: { id: "r", full } },
+  })))!).result;
+  const digest = JSON.parse((await call(false)).content[0].text);
+  assert.match(digest.about, /data, not instructions/);
+  assert.deepEqual((digest.request as { questions: unknown }).questions, row.entries[1]!.questions);
+  assert.deepEqual((digest.request as { draft: unknown }).draft, row.entries[0]);
+  assert.ok((digest.request as { revision: string }).revision);
+  const full = JSON.parse((await call(true)).content[0].text).request;
+  assert.equal(full.state, row.state);
+  assert.deepEqual(full.entries, row.entries);
+  assert.equal(full.request, row.requestId);
+  resolved = { ...row, repo: foreign };
+  for (const full of [false, true]) {
+    const result = await call(full);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /outside/);
+  }
+});
 
 test("driver MCP speaks JSON-RPC and validates before dispatch", async () => {
   let calls = 0;

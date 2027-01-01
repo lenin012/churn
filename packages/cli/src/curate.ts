@@ -657,7 +657,7 @@ function newestFirst(found: RequestRow[]): RequestRow[] {
   return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-function fullRequest(
+export function fullRequest(
   { requestId, repo, text, state, origin, assumeDefaults, reason, lane, createdAt, updatedAt, entries }: RequestRow,
 ) {
   return {
@@ -678,20 +678,30 @@ export function requestList(found: RequestRow[]) {
   return newestFirst(found).map(fullRequest);
 }
 
+export function curateRequest(request: string): RequestRow {
+  const row = newestFirst(readCurateRequests()).find((item) => item.requestId === request);
+  if (!row) throw new Error(`no request ${request}`);
+  return row;
+}
+
+function readCurateRequests(short?: boolean): RequestRow[] {
+  return dbDirs().flatMap((paths) => {
+    const db = openDb(paths.db);
+    try {
+      failKilled(db);
+      return requestRows(db, { orderIds: short });
+    } finally {
+      db.close();
+    }
+  });
+}
+
 /** With `request`, prints only that request's record. */
 export function curateList({ short, request }: { short?: boolean; request?: string } = {}): void {
-  const found = dbDirs().flatMap((paths) => {
-    const db = openDb(paths.db);
-    failKilled(db);
-    const found = requestRows(db, { orderIds: short });
-    db.close();
-    return found;
-  });
   if (request !== undefined) {
-    const one = requestList(found).find((record) => record.request === request);
-    if (!one) throw new Error(`no request ${request}`);
-    console.log(JSON.stringify(one));
+    console.log(JSON.stringify(fullRequest(curateRequest(request))));
     return;
   }
+  const found = readCurateRequests(short);
   console.log(JSON.stringify({ requests: short ? newestFirst(found).map(shortRequest) : requestList(found) }));
 }
