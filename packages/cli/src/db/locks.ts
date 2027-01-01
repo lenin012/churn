@@ -20,15 +20,21 @@ export function lock(path: string, timeout = 2 ** 31 - 1): () => void {
   return () => held.close();
 }
 
-/** Whether another connection holds the lock of a file. It does not wait. */
-export function locked(path: string): boolean {
+/** `lock` without a wait: nothing when another connection holds the lock. */
+export function tryLock(path: string): (() => void) | undefined {
   try {
-    lock(path, 0)();
-    return false;
+    return lock(path, 0);
   } catch (error) {
     if ((error as { errcode?: number }).errcode !== 5) throw error;
-    return true;
+    return undefined;
   }
+}
+
+/** Whether another connection holds the lock of a file. It does not wait. */
+export function locked(path: string): boolean {
+  const unlock = tryLock(path);
+  unlock?.();
+  return !unlock;
 }
 
 export function alive(pid: number): boolean {

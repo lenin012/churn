@@ -81,7 +81,7 @@ Use `floor`, `order`, `request`, and `diff` for project-scoped reads. Returned r
 
 With a live project grant, `relay` records these actions: `answer`, `hand-in`, `reply`, `hold`, `release`, and `retire-task`. For `answer`, every question in the pending batch must be typed `behavior`. Hand in is for an external request and preserves its external origin. It takes no `lane`, and a draft that rests on a taken default waits for the owner.
 
-Supply the target's `request.revision` or `order.orderRevision` as the relay revision. Use a fresh durable operation key for a new action; reuse a key only for the same grant, action, target, revision, and inputs. If an `answer`, `reply` or `retire-task` says that the action is recorded but something did not start, make the same call with the same key to finish it.
+Supply the target's `request.revision` or `order.orderRevision` as the relay revision. Use a fresh durable operation key for a new action; reuse a key only for the same grant, action, target, revision, and inputs. If a relay says that the action is recorded but something did not start, make the same call with the same key to finish it.
 
 Refusals arrive as text with `isError`. Reread a stale target before acting again. After a runtime-change refusal, start a new driver session. Refer actions requiring owner authority to the owner; merge and cancel are the owner's actions. Use the existing CLI intake route below for new requests.
 

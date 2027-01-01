@@ -385,8 +385,8 @@ export async function relayDriver(project: Project, args: Arguments, pathsFor = 
     const order = orderById(db, id);
     const wake = () => { wakeDetached(paths, { orderId: id, slug: order.slug }); };
     if (operation === "reply") return await replyDriver(db, current.authority, { ...input, text: args.text as string }, wake);
-    if (operation === "hold") return await holdDriver(db, current.authority, { ...input, until: args.until as string | undefined }, (stopped) => finishStops(db, paths, stopped));
-    if (operation === "release") return await releaseDriver(db, current.authority, input, async (target) => { await deps.wakeInTurn(db, paths, [target]); });
+    if (operation === "hold") return await holdDriver(paths, db, current.authority, { ...input, until: args.until as string | undefined }, (stopped) => finishStops(db, paths, stopped));
+    if (operation === "release") return await releaseDriver(paths, db, current.authority, input, async (target) => { await deps.wakeInTurn(db, paths, [target]); });
     const { definition } = await loadFactory(order.repo, order.homeCommit);
     const roles = Object.values(definition.roles).filter((role) => role.kind === "review").map((role) => role.name);
     return retireTaskDriver(db, current.authority, { ...input, task: args.task as number, reason: args.reason as string }, roles, wake);

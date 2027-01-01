@@ -107,8 +107,8 @@ test("order read revisions guard relay mutations", async () => {
     const handle = createDriverMcpHandler(project, {
       order: (_project, args) => readDriverOrder(root, args.id as string, args.full === true, () => path),
       relay: (_project, args) => args.operation === "hold"
-        ? holdDriver(db, authority, { id, key: args.key as string, revision: args.revision as string }, async () => {})
-        : releaseDriver(db, authority, { id, key: args.key as string, revision: args.revision as string }, async () => {}),
+        ? holdDriver({ root } as Parameters<typeof holdDriver>[0], db, authority, { id, key: args.key as string, revision: args.revision as string }, async () => {})
+        : releaseDriver({ root } as Parameters<typeof releaseDriver>[0], db, authority, { id, key: args.key as string, revision: args.revision as string }, async () => {}),
     });
     const call = async (name: string, args: object) => JSON.parse((await handle(JSON.stringify({
       jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },

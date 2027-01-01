@@ -1,16 +1,24 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision, storeTakenDefaults, discardRequest, migrations, pendingFollowUp, settleEvent } from "../../src/db.ts";
+import { test, type TestContext } from "node:test";
+import type { StatePaths } from "@churn/journal";
+import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision, storeTakenDefaults, discardRequest, migrations, pendingFollowUp, settleEvent, alive, claimAttempt, type Db, holdOrder, leadRuns, settleStopped } from "../../src/db.ts";
 import { driverAuthority, issueDriverGrant, revokeDriverGrant } from "../../src/driver-grant.ts";
 import { answerDriver, handInDriver, holdDriver, releaseDriver, replyDriver, retireTaskDriver } from "../../src/driver-relay.ts";
 import { eventPrompt } from "../../src/prompt.ts";
-import { fitting, granted } from "./orders-31-45-fixtures.ts";
+import { fitting, fittingFeature, granted } from "./orders-31-45-fixtures.ts";
+import { commands } from "./no-process.ts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { isKilled, startRun } from "../../src/curate.ts";
+
+/** An attempt that runs for the order of `slug`, which a hold then stops. */
+const startAttempt = (db: Db, repo: string, slug: string) => claimAttempt(db, {
+  factory: "test", repo, slug, title: slug, goal: "goal", definitionHash: "hash", role: "implementer", checks: [],
+  minutes: 1, lastRunDir: 0, runDir: (id) => join(repo, id),
+});
 
 test("driver retires a superseded task and audits before wake without the reason", () => {
   const root = mkdtempSync(join(tmpdir(), "driver-retire-"));
@@ -51,35 +59,43 @@ test("driver hold and release bind their targets and audit before post-commit wo
     const make = (repo: string, slug: string) => createOrder(db, {
       factory: "test", repo, slug, title: slug, goal: "goal", direct: true, definitionHash: "hash",
     }).orderId;
+    const paths = { root } as StatePaths;
     const id = make(root, "held");
+    startAttempt(db, root, "held");
+    const idle = make(root, "idle");
     const foreign = make(join(root, "other"), "foreign");
     const hold = { id, key: "hold", revision: orderRevision(db, id)! };
     const unexpected = async () => { throw new Error("unexpected post-commit work"); };
-    await assert.rejects(holdDriver(db, authority, hold, unexpected), /live driver grant/);
-    await assert.rejects(releaseDriver(db, authority, hold, unexpected), /live driver grant/);
+    await assert.rejects(holdDriver(paths, db, authority, hold, unexpected), /live driver grant/);
+    await assert.rejects(releaseDriver(paths, db, authority, hold, unexpected), /live driver grant/);
     const grant = issueDriverGrant(db, authority, "2099-01-01T00:00:00Z");
-    await assert.rejects(holdDriver(db, authority, { ...hold, until: foreign }, unexpected), /not of/);
-    await assert.rejects(holdDriver(db, authority, { ...hold, id: foreign }, unexpected), /not of/);
-    await assert.rejects(releaseDriver(db, authority, { ...hold, id: foreign }, unexpected), /not of/);
-    await assert.rejects(holdDriver(db, authority, { ...hold, revision: "stale" }, unexpected), /changed/);
+    await assert.rejects(holdDriver(paths, db, authority, { ...hold, until: foreign }, unexpected), /not of/);
+    await assert.rejects(holdDriver(paths, db, authority, { ...hold, id: foreign }, unexpected), /not of/);
+    await assert.rejects(releaseDriver(paths, db, authority, { ...hold, id: foreign }, unexpected), /not of/);
+    await assert.rejects(holdDriver(paths, db, authority, { ...hold, revision: "stale" }, unexpected), /changed/);
+    await holdDriver(paths, db, authority, { id: idle, key: "idle", revision: orderRevision(db, idle)! }, unexpected);
     let stops = 0;
-    const finish = async () => { stops++; assert.equal(grantOperations(db, grant.grantId).at(-1)?.action, "hold"); };
-    const held = await holdDriver(db, authority, hold, finish);
+    const finish = async (stopped: string[]) => {
+      stops++;
+      assert.equal(grantOperations(db, grant.grantId).at(-1)?.action, "hold");
+      for (const attempt of stopped) settleStopped(db, attempt);
+    };
+    const held = await holdDriver(paths, db, authority, hold, finish);
     assert.equal(ownerHold(db, id)?.by, "driver");
-    assert.deepEqual(await holdDriver(db, authority, hold, finish), held);
+    assert.deepEqual(await holdDriver(paths, db, authority, hold, finish), held);
     assert.equal(stops, 1);
-    await assert.rejects(holdDriver(db, authority, { ...hold, until: id }, unexpected), /key/);
+    await assert.rejects(holdDriver(paths, db, authority, { ...hold, until: id }, unexpected), /key/);
     const release = { id, key: "release", revision: orderRevision(db, id)! };
-    await assert.rejects(releaseDriver(db, authority, { ...release, revision: "stale" }, unexpected), /changed/);
+    await assert.rejects(releaseDriver(paths, db, authority, { ...release, revision: "stale" }, unexpected), /changed/);
     let wakes = 0;
     const wake = async () => { wakes++; assert.equal(grantOperations(db, grant.grantId).at(-1)?.action, "release"); };
-    const released = await releaseDriver(db, authority, release, wake);
+    const released = await releaseDriver(paths, db, authority, release, wake);
     assert.equal(ownerHold(db, id), undefined);
-    assert.deepEqual(await releaseDriver(db, authority, release, wake), released);
+    assert.deepEqual(await releaseDriver(paths, db, authority, release, wake), released);
     assert.equal(wakes, 1);
     revokeDriverGrant(db, root);
-    await assert.rejects(holdDriver(db, authority, hold, unexpected), /live driver grant/);
-    await assert.rejects(releaseDriver(db, authority, release, unexpected), /live driver grant/);
+    await assert.rejects(holdDriver(paths, db, authority, hold, unexpected), /live driver grant/);
+    await assert.rejects(releaseDriver(paths, db, authority, release, unexpected), /live driver grant/);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -256,7 +272,7 @@ test("the driver's effects are limited to the grant's stored actions and choices
     const order = createOrder(db, { factory: "test", repo: root, slug: "held", title: "held", goal: "goal", direct: true, definitionHash: "hash" }).orderId;
     const revision = orderRevision(db, order)!;
     store("actions", grant.actions.filter((action) => action !== "hold"));
-    await assert.rejects(holdDriver(db, authority, { id: order, key: "hold", revision },
+    await assert.rejects(holdDriver({ root } as StatePaths, db, authority, { id: order, key: "hold", revision },
       async () => { throw new Error("unexpected post-commit work"); }), /does not allow hold/);
     assert.equal(ownerHold(db, order), undefined);
     assert.equal(orderRevision(db, order), revision);
@@ -470,6 +486,110 @@ test("a replay starts nothing that is obsolete, refused, from before the change,
     await assert.rejects(replyDriver(f.db, f.authority, revoked, unexpected), /live driver grant/);
     assert.equal(pending(revoked.key)?.kind, "wake");
   } finally { f.close(); }
+});
+
+const noProcess = async () => { throw new Error("no process"); };
+const unexpectedWork = async () => { throw new Error("unexpected work"); };
+
+test("a replay finishes the stop of a hold and the wake of a release, once", async () => {
+  const f = followUps();
+  try {
+    const paths = { root: f.root } as StatePaths;
+    const id = f.order("held");
+    startAttempt(f.db, f.root, "held");
+    const hold = { id, key: "hold", revision: orderRevision(f.db, id)! };
+    const completed = (action: string) => grantOperations(f.db, f.grant.grantId).filter((op) => op.action === action).length;
+    await assert.rejects(holdDriver(paths, f.db, f.authority, hold, noProcess), /recorded, but no process\. The same call/);
+    f.reopen();
+
+    // A stop that only was reported leaves the attempt pending, so the next replay tries again.
+    let stops = 0;
+    await holdDriver(paths, f.db, f.authority, hold, async () => { stops++; });
+    assert.equal(pendingFollowUp(f.db, f.root, hold.key)?.kind, "stop");
+    let concurrent: unknown;
+    const held = await holdDriver(paths, f.db, f.authority, hold, async (stopped) => {
+      stops++;
+      const other = openDb(join(f.root, "db"));
+      try { concurrent = await holdDriver(paths, other, f.authority, hold, unexpectedWork); } finally { other.close(); }
+      for (const attempt of stopped) settleStopped(f.db, attempt);
+    });
+    assert.deepEqual(concurrent, held);
+    await holdDriver(paths, f.db, f.authority, hold, unexpectedWork);
+    assert.equal(stops, 2);
+    assert.equal(pendingFollowUp(f.db, f.root, hold.key), undefined);
+    assert.equal(completed("hold"), 1);
+    assert.equal(f.db.prepare("SELECT count(*) AS n FROM hold_intervals WHERE order_id = ?").get(id)!.n, 1);
+
+    const release = { id, key: "release", revision: orderRevision(f.db, id)! };
+    await assert.rejects(releaseDriver(paths, f.db, f.authority, release, noProcess), /recorded, but no process/);
+    f.reopen();
+    let wakes = 0;
+    const wake = async () => { wakes++; };
+    await releaseDriver(paths, f.db, f.authority, release, wake);
+    await releaseDriver(paths, f.db, f.authority, release, wake);
+    assert.equal(wakes, 1);
+    assert.equal(pendingFollowUp(f.db, f.root, release.key), undefined);
+    assert.equal(completed("release"), 1);
+
+    holdOrder(f.db, id, "owner");
+    const again = { id, key: "release-again", revision: orderRevision(f.db, id)! };
+    await assert.rejects(releaseDriver(paths, f.db, f.authority, again, noProcess), /recorded/);
+    holdOrder(f.db, id, "owner");
+    await releaseDriver(paths, f.db, f.authority, again, unexpectedWork);
+    assert.equal(pendingFollowUp(f.db, f.root, again.key), undefined);
+  } finally { f.close(); }
+});
+
+/** A feature of two slices, the second after the first, drafted under the grant of `granted` for the driver. */
+async function twoSlices(t: TestContext) {
+  const l = await granted(t);
+  const authority = driverAuthority(l.authority);
+  issueDriverGrant(l.db, authority, "2099-01-01T00:00:00Z");
+  const id = l.drafted({ ...fittingFeature, slices: fittingFeature.slices.map((slice) => ({ ...slice, after: slice.id === "s2" ? ["s1"] : [] })) });
+  const revision = requestRevision(requestRows(l.db).find((row) => row.requestId === id)!)!;
+  return { ...l, driver: authority, input: { id, key: "hand-in", revision } };
+}
+
+test("a replay of a Hand in wakes only the orders that wait for none and are not held", async (t) => {
+  for (const heldFirst of [false, true]) {
+    const l = await twoSlices(t);
+    await assert.rejects(handInDriver(l.paths, l.db, l.driver, l.input, failing), /recorded, but no process/);
+    const made = l.made();
+    assert.equal(made.length, 2);
+    if (heldFirst) holdOrder(l.db, made[0]!, "owner");
+    const woken: string[] = [];
+    const wake = (_: unknown, order: { orderId: string }) => { woken.push(order.orderId); return undefined; };
+    await handInDriver(l.paths, l.db, l.driver, l.input, wake);
+    await handInDriver(l.paths, l.db, l.driver, l.input, wake);
+    assert.deepEqual(woken, heldFirst ? [] : [made[0]]);
+    assert.deepEqual(l.made(), made);
+  }
+});
+
+test("a Hand in whose lead cannot start leaves its orders held by none, and a replay starts the lead once", async (t) => {
+  const l = await twoSlices(t);
+  mkdirSync(join(l.repo, ".factory/workers/lead"), { recursive: true });
+  writeFileSync(join(l.repo, ".factory/workers/lead/worker.md"),
+    "---\ndescription: The lead.\nharness:\n  type: pi\n  model: fake/fake\n---\nYou are the lead.\n");
+  const { spawn } = childProcess;
+  Object.assign(childProcess, { spawn: () => ({ pid: undefined, unref() {}, on() {} }) });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(handInDriver(l.paths, l.db, l.driver, l.input), /could not start churn lead-run/);
+  } finally {
+    Object.assign(childProcess, { spawn });
+    syncBuiltinESMExports();
+  }
+  const made = l.made();
+  assert.deepEqual(leadRuns(l.db).map((run) => run.pid), [0]);
+  commands.length = 0;
+  await handInDriver(l.paths, l.db, l.driver, l.input);
+  await handInDriver(l.paths, l.db, l.driver, l.input);
+  assert.equal(commands.filter((command) => command.startsWith("lead-run ")).length, 1);
+  const [run, ...others] = leadRuns(l.db);
+  assert.deepEqual(others, []);
+  assert.equal(alive(run!.pid), true);
+  assert.deepEqual(l.made(), made);
 });
 
 test("an answer whose curator cannot start names no runner, and a replay starts one", async (t) => {

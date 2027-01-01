@@ -550,7 +550,9 @@ export async function handInDraft(
   paths: StatePaths,
   db: Db,
   requestId: string,
-  { key, lane, automatic, by, committed, commit, refreshStale = true, wake = wakeDetached, ...guard }: Guard & {
+  {
+    key, lane, automatic, by, committed, commit, refreshStale = true, wake = wakeDetached, startOrders = true, ...guard
+  }: Guard & {
     key?: string;
     lane?: string;
     automatic?: boolean;
@@ -560,6 +562,8 @@ export async function handInDraft(
     commit?: (hand: () => HandedIn, definition: FactoryDefinition) => HandedIn;
     refreshStale?: boolean;
     wake?: typeof wakeDetached;
+    /** False when the caller starts the lead or wakes the orders itself, after the commit. */
+    startOrders?: boolean;
   } = {},
 ) {
   const { repo } = requestById(db, requestId);
@@ -643,6 +647,7 @@ export async function handInDraft(
     throw error;
   }
   committed?.(result);
+  if (!startOrders) return orders;
   if (definition.roles.lead) {
     // A second hand-in creates none.
     if (orders.length) leadDetached(db, paths, repo);

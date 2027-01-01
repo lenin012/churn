@@ -37,7 +37,7 @@ export {
 export {
   claimLeadRun, endLeadRun, heldForLead, leadRuns, passLeadRun, queueDigest, releasedOrders, setLeadWaits, unhandledOrders,
 } from "./db/lead.ts";
-export { alive, lock, locked, startTime } from "./db/locks.ts";
+export { alive, lock, locked, startTime, tryLock } from "./db/locks.ts";
 export {
   addForemanRun, addMerge, deadMerges, fixStep, foremanRun, hasMerge, mergeDecided, type MergeFailure, type Merger,
   mergeRefusal, mergeUnderWay, newestCheckFailure, recordMergeFailure, removeForemanRun, removeMerge, restartMerge,
