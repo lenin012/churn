@@ -79,7 +79,13 @@ export function createHcDriver(
 }
 
 function connect([file, ...args]: string[], env: NodeJS.ProcessEnv | undefined) {
-  const child = spawn(file, args, { env, stdio: ["pipe", "pipe", "inherit"] });
+  const child = (() => {
+    try {
+      return spawn(file, args, { env, stdio: ["pipe", "pipe", "inherit"] });
+    } catch (error) {
+      throw new HcError("disconnected", `cannot start ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  })();
   child.stdin.on("error", () => {});
   const lines = createInterface({ input: child.stdout });
   let started = false;

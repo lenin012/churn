@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { HcError } from "@churn/contracts";
 import { createHcDriver } from "../../src/index.ts";
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, spawnFailure?: Error) {
   const original = childProcess.spawn;
   const children: ReturnType<typeof makeChild>[] = [];
   const spawned = new EventEmitter();
@@ -17,6 +17,7 @@ function fixture(t: TestContext) {
     });
   }
   Object.assign(childProcess, { spawn() {
+    if (spawnFailure) throw spawnFailure;
     const child = makeChild();
     children.push(child);
     spawned.emit("child", child);
@@ -39,7 +40,7 @@ for (const code of ["ENOENT", "EACCES"]) {
       const iterator = driver.events({}, new AbortController().signal)[Symbol.asyncIterator]();
       const next = iterator.next();
       const eventChild = children[0]!;
-      const cause = `spawn custom-hc ${code}`;
+      const cause = `operating system error ${code}`;
       if (closeFirst) {
         const ended = once(eventChild.stdout, "end");
         eventChild.stdout.end();
@@ -65,6 +66,17 @@ for (const code of ["ENOENT", "EACCES"]) {
     });
   }
 }
+
+test("synchronous spawn failure reports the executable and cause", async (t) => {
+  const { driver, children } = fixture(t, new Error("argument list too long E2BIG"));
+  const diagnostic = (error: unknown) => error instanceof HcError && error.kind === "disconnected"
+    && error.message.includes("custom-hc") && error.message.includes("argument list too long E2BIG");
+  const iterator = driver.events({}, new AbortController().signal)[Symbol.asyncIterator]();
+  await assert.rejects(iterator.next(), diagnostic);
+  assert.equal((await iterator.next()).done, true);
+  await assert.rejects(driver.list({}), diagnostic);
+  assert.equal(children.length, 0);
+});
 
 test("events reconnect and deliver a replacement snapshot", async (t) => {
   const { driver, children, spawned } = fixture(t);
