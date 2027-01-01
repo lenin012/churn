@@ -50,7 +50,7 @@ test("migration bounds legacy coverage and projects surviving holds", (t) => {
   readonly.close();
   assert.equal(legacy.holdCoverage.find((row) => row.orderId === empty)!.since, null);
   assert.equal(legacy.holdIntervals[0]!.endKnown, 1);
-  db.exec(migrations.at(-1)!);
+  db.exec(migrations.find((migration) => migration.includes("CREATE TABLE hold_coverage"))!);
   const migrated = reportRecords(db, repo);
   assert.ok(migrated.holdCoverage.find((row) => row.orderId === empty)!.since);
   assert.equal(migrated.holdIntervals[0]!.endedAt, null);

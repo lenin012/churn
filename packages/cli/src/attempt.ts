@@ -441,6 +441,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
         let setupGroup: number | undefined;
         const { passed } = await runSetup(command, record.worktree, log, prepared, {
           whole: true,
+          ...(isolatedOutput && { onChunk: (chunk: Buffer) => void process.stderr.write(chunk) }),
           onStart: (group) => {
             setupGroup = group;
             grouped(group);
@@ -467,7 +468,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
     if (closed || timedOut) return unrun();
     // Its own process group, so that the agent and what it starts can be ended together.
     spawned = true;
-    const agent = spawnAgent(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : isolatedOutput ? ["ignore", "inherit", "inherit"] : "inherit", detached: true, ...(isolatedOutput && !late ? { stdio: ["ignore", process.stderr, process.stderr] as const } : {}) });
+    const agent = spawnAgent(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : isolatedOutput ? ["ignore", process.stderr, process.stderr] : "inherit", detached: true });
     await once(agent, "spawn");
     grouped(agent.pid!);
     signalGroup = signalForGroup(agent.pid!);

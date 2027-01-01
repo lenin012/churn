@@ -157,7 +157,21 @@ test("consented evaluation preflights and runs only the printed opportunities", 
   await assert.rejects(runSkillEval(args, { ...boundaries, preview: async () => ({ ...preview, input: { ...input, recipients: [] } }) }), /cannot receive/);
   await assert.rejects(runSkillEval(args, { ...boundaries, preview: async () => ({ ...preview, input: { ...input, role: { ...input.role, harness: { ...input.role.harness, type: "pi" } } } }) }), /cannot receive/);
   await assert.rejects(runSkillEval(args, { ...boundaries, preview: async () => ({ ...preview, input: { ...input, factory: { ...input.factory, definition: { ...input.factory.definition, stages: {} } } } }) }), /reviewer/);
+  const held = { ...input, factory: { ...input.factory, unswitched: { reviewer: "it has hooks" } } };
+  await assert.rejects(runSkillEval(args, { ...boundaries, preview: async () => ({ ...preview, input: held }) }), /cannot run the role "reviewer" there: it has hooks/);
+  const blocked = await previewSkillEval(args, { state: "/state", resolve: async () => held, scenarios: async () => scenarios });
+  assert.match(renderSkillEvalPreview(blocked), /Review blocker: .*"reviewer" there: it has hooks/);
   assert.equal(launches, 1);
+  const before = process.listeners("SIGINT");
+  let aborted: boolean | undefined;
+  await runSkillEval(args, { ...boundaries, execute: async ({ signal }) => {
+    const added = process.listeners("SIGINT").filter((listener) => !before.includes(listener));
+    assert.equal(added.length, 1);
+    added[0]!("SIGINT");
+    aborted = signal?.aborted;
+  } });
+  assert.equal(aborted, true);
+  assert.deepEqual(process.listeners("SIGINT"), before);
   output.length = 0;
   await runSkillEval({ ...args, json: false }, boundaries);
   assert.match(output[0]!, /Trial records: \/ledger/);

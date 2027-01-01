@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Role } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
@@ -126,7 +126,8 @@ export async function withIsolatedCheckout<T>(
   if (git("rev-parse", "--verify", "--end-of-options", `${commit}^{commit}`) !== commit) {
     throw new Error(`not a commit: ${commit}`);
   }
-  const dir = mkdtempSync(join(realpathSync(repo), ".churn-isolated-"));
+  // Beside the repository, as the worktrees of orders are, so that the same trees admit it and the repository stays clean.
+  const dir = mkdtempSync(join(dirname(realpathSync(repo)), ".churn-isolated-"));
   const worktree = join(dir, "checkout");
   const id = dir.slice(dir.lastIndexOf("churn-isolated-") + "churn-isolated-".length);
   let added = false;

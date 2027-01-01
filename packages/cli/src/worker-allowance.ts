@@ -1,6 +1,7 @@
 // The allowance verdict of each worker role, which every start of a worker asks for, and the queued starts that these
 // verdicts and the free workers allow. Claude's comes from the provider (ADR 0059), and Codex's from the readings that
 // its sessions recorded (ADR 0121).
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AccountAllowance, AllowanceVerdict, FactoryDefinition } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
@@ -49,11 +50,13 @@ export async function recoverIsolatedReservations(db: Db, paths: StatePaths, opt
       return (error as NodeJS.ErrnoException).code === "ESRCH";
     }
   });
-  const rows = db.prepare(`SELECT r.run_id, l.owner_pid, l.owner_started, l.launch_state
+  const rows = db.prepare(`SELECT r.run_id, r.state, l.owner_pid, l.owner_started, l.checkout, l.launch_state
     FROM isolated_runs r JOIN isolated_run_lifecycle l ON l.run_id = r.run_id
     WHERE l.checkout IS NOT NULL OR r.state != 'released'`).all();
   let freed = false;
   for (const row of rows) {
+    // Cleaned up by its run, or removed by the owner.
+    if (row.state === "released" && !existsSync(row.checkout as string)) continue;
     if (typeof row.owner_pid !== "number" || row.owner_pid <= 0 || typeof row.owner_started !== "string" || !row.owner_started ||
       !ownerGone(row.owner_pid)) continue;
     const id = row.run_id as string;
@@ -61,9 +64,7 @@ export async function recoverIsolatedReservations(db: Db, paths: StatePaths, opt
     if (row.launch_state === "never" || row.launch_state === "exited") {
       if (await releaseIsolatedAndWake(db, paths, id, options.wake)) freed = true;
     }
-    {
-      (options.report ?? console.error)(message);
-    }
+    (options.report ?? console.error)(message);
   }
   return freed;
 }

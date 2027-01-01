@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, type spawn } from "node:child_process";
@@ -144,22 +144,54 @@ test("reconciliation retains live, unverified and pending reservations", async (
 
 test("reconciliation names abandoned pending and result-consumption checkouts", async () => {
   const db = openDb(":memory:");
+  const root = mkdtempSync(join(tmpdir(), "churn-abandoned-"));
   try {
     for (const id of ["pending", "consuming"]) {
+      mkdirSync(join(root, id));
       reserveIsolatedRun(db, { ...reservation, id });
-      isolatedCheckoutIntent(db, id, `/tmp/${id}`);
+      isolatedCheckoutIntent(db, id, join(root, id));
       isolatedLaunchState(db, id, "never", "pending");
     }
     isolatedLaunchState(db, "consuming", "pending", "exited");
     releaseIsolatedRun(db, "consuming");
-    const messages: string[] = [];
-    assert.equal(await recoverIsolatedReservations(db, {} as never, {
-      ownerGone: () => true, report: (message) => messages.push(message), wake: async () => [],
-    }), false);
-    assert.ok(messages.some((message) => message.includes("pending") && message.includes("/tmp/pending") && message.includes("worker exit is unverified")));
-    assert.ok(messages.some((message) => message.includes("consuming") && message.includes("/tmp/consuming")));
-    assert.deepEqual(runningFactories(db), ["t"]);
-  } finally { db.close(); }
+    const reconciled = async () => {
+      const messages: string[] = [];
+      assert.equal(await recoverIsolatedReservations(db, {} as never, {
+        ownerGone: () => true, report: (message) => messages.push(message), wake: async () => [],
+      }), false);
+      assert.deepEqual(runningFactories(db), ["t"]);
+      return messages;
+    };
+    const messages = await reconciled();
+    assert.equal(messages.length, 2);
+    assert.ok(messages.some((message) => message.includes(join(root, "pending")) && message.includes("worker exit is unverified")));
+    assert.ok(messages.some((message) => message.includes(join(root, "consuming"))));
+    for (const id of ["pending", "consuming"]) assert.ok(existsSync(join(root, id)));
+    // Once the owner has removed them, only the run that still holds capacity is named.
+    for (const id of ["pending", "consuming"]) rmSync(join(root, id), { recursive: true });
+    const later = await reconciled();
+    assert.equal(later.length, 1);
+    assert.match(later[0]!, /worker exit is unverified/);
+  } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an isolated run takes one of the configured workers, whatever holds the others", () => {
+  for (const holder of ["ordinary", "isolated"]) {
+    const db = openDb(":memory:");
+    try {
+      if (holder === "isolated") reserveIsolatedRun(db, { ...reservation, allowance: open, workers: 1 });
+      else {
+        const orderId = createOrder(db, { factory: "other", repo: "/other", slug: "q", title: "q", goal: "g",
+          direct: false, definitionHash: "h" }).orderId;
+        addTask(db, orderId, { role: "implementer", brief: "g", checks: [] });
+        assert.ok("attemptId" in claimTask(db, { orderId, n: 1, eventId: addInput(db, orderId, "go"), starterPid: 1, attempts: 3,
+          workers: 1, minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id: string) => id, allowance: { implementer: open } }));
+      }
+      assert.throws(() => reserveIsolatedRun(db, { ...reservation, id: "next", allowance: open, workers: 1 }), /no free worker capacity/);
+      assert.equal(runningFactories(db).length, 1);
+      reserveIsolatedRun(db, { ...reservation, id: "next", allowance: open, workers: 2 });
+    } finally { db.close(); }
+  }
 });
 
 test("cancelling one role process waits for its exit and leaves another alone", async () => {
@@ -260,6 +292,15 @@ test("the isolated runner releases its reservation before consuming and cleans i
       try { assert.equal(db.prepare("SELECT state FROM isolated_runs ORDER BY rowid DESC LIMIT 1").get()!.state, "released"); }
       finally { db.close(); }
     }
+    const full = { ...factory, definition: { ...factory.definition, limits: { workers: 0, attempts: 1 } } };
+    await assert.rejects(runIsolatedRole({ factory: full, repo, commit, role, brief: "brief",
+      boundaries: { paths: () => paths, adapter: () => adapter }, consume: async () => {} }), /no free worker capacity/);
+    const db = openDb(paths.db);
+    try {
+      const messages: string[] = [];
+      await recoverIsolatedReservations(db, paths, { ownerGone: () => true, report: (message) => messages.push(message) });
+      assert.deepEqual(messages, []);
+    } finally { db.close(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -302,6 +343,7 @@ test("isolated checkouts pin a commit and clean up after success and failure", a
       const run = withIsolatedCheckout(repo, commit, async ({ id, worktree }) => {
         paths.push(worktree); ids.push(id);
         assert.equal(execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), commit);
+        assert.equal(git("status", "--porcelain", "--untracked-files=all"), "");
         writeFileSync(join(worktree, "file"), "isolated");
         if (fail) throw new Error("consumer failed");
         return 42;

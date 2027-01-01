@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkEnvironment } from "@churn/agents";
 import type { UserConfig } from "@churn/contracts";
+import { renderBrief } from "@churn/journal";
 import { guardedRunCheck, shortEnvironment } from "./checks.ts";
 import type { observeRoleSettlement } from "./attempt.ts";
 import { partRuns, priceOf, type PriceCard, type RunTokens } from "./list-price.ts";
 import type { Scenario } from "./skill-eval-input.ts";
 import { orderGit } from "./order-git.ts";
-import { fenced } from "./review.ts";
-import { checkFindings } from "./review-findings.ts";
+import { fenced, reviewOutcomes } from "./review.ts";
+import { checkFindings, findingsSection } from "./review-findings.ts";
 
 /** Count findings only when a cold review of an available diff settled with a valid verdict. */
 export function observeReviewFindings(
@@ -48,8 +49,10 @@ export function prepareReviewInput(goal: string, checkout: string, base: string)
   return {
     available: diff !== undefined,
     patch: diff,
-    brief: `Review the change against the goal. Change nothing. Report findings in Findings format 1.\n\n` +
-      `## Goal\n\n${goal.trim()}\n\n## Change\n\n${change}`,
+    brief: renderBrief({ attemptId: "review", outcomes: reviewOutcomes, sections: {
+      assignment: "Review the change against the goal. Change nothing. The worktree holds the change, uncommitted.",
+      findingsFormat: findingsSection([], false), goal, diff: change,
+    } }),
   };
 }
 

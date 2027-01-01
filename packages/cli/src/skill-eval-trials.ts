@@ -1,4 +1,5 @@
 import type { Role } from "@churn/contracts";
+import { renderBrief } from "@churn/journal";
 import type { Scenario, SkillPlacement } from "./skill-eval-input.ts";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -155,7 +156,7 @@ export async function executeSkillTrials(options: {
     let consumed = false;
     try {
       await (options.run ?? runIsolatedRole)({ factory, repo, commit: trial.scenario.commit, role: trial.role,
-        brief: trial.scenario.brief, signal,
+        brief: renderBrief({ attemptId: `${trial.role.name}/${trial.repeat}`, sections: { assignment: trial.scenario.brief } }), signal,
         consume: async (settled, checkout) => {
           consumed = true;
           const run = measurementFor(settled, trial.role.harness.type, card);

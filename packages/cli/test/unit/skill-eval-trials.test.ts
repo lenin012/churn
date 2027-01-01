@@ -66,6 +66,34 @@ test("execution visits each persisted arm once and saves scoped results and refu
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("an aborted evaluation opens no further arm and settles every entry", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trial-abort-"));
+  try {
+    const skill = { name: "candidate", files: { "SKILL.md": "content" } };
+    const role: Role = { name: "implementer", kind: "implement", instructions: "goal",
+      harness: { type: "codex", model: "model", effort: "high" }, guidance: [], secrets: [],
+      permissions: { access: "write", unlisted: "deny", allow: [], deny: [] }, limits: { minutes: 5 },
+      mcpServers: {}, skills: [skill], setupCommands: [], hooks: [] };
+    const scenarios = parseScenarios({ one: { title: "One", brief: "brief", kind: "fits", checks: [] } },
+      {}, () => "base", (id) => id);
+    const path = createTrialLedger(dir, dir, dir,
+      planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 2));
+    const controller = new AbortController();
+    let launches = 0;
+    await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
+      factory: { config: {}, definition: { account: "a" } } as Factory, signal: controller.signal,
+      run: async (input) => {
+        launches++;
+        assert.equal(input.signal, controller.signal);
+        controller.abort();
+        throw new Error("isolated run cancelled");
+      } });
+    assert.equal(launches, 1);
+    assert.deepEqual(readTrialLedger(path).entries.map((row) => [row.trial.status, row.review?.status]),
+      Array(4).fill(["interrupted", "interrupted"]));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("trial ledgers retain frozen plans and independently settled measurements", async () => {
   const dir = await mkdtemp(join(tmpdir(), "trial-ledger-"));
   try {
