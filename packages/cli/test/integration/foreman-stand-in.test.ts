@@ -2,7 +2,7 @@ import { churn, cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -53,7 +53,11 @@ test("an isolated wake runs a scripted real tool, and the decision is recorded",
   assert.deepEqual(rows("SELECT tool, model, args, is_error FROM decisions WHERE event_id = ?", event), [
     { tool: "block", model: "fake/fake", args: '{"reason":"Which way?"}', is_error: 0 },
   ]);
-  assert.ok(existsSync(join(PROJECT_STATE_DIR, "orders/asks/foreman/asks.stand-in.json")));
+  const sessions = join(PROJECT_STATE_DIR, "orders/asks/foreman/sessions");
+  const [invocationId, ...others] = readdirSync(sessions);
+  assert.deepEqual(others, []);
+  assert.match(invocationId!, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.deepEqual(readdirSync(join(sessions, invocationId!)), [`${invocationId}.stand-in.json`]);
 });
 
 const piRuns = (slug: string) =>
