@@ -194,21 +194,19 @@ test("Git grammar is enforced with and without a role allow", () => {
   const { worktree, mine } = linked();
   const id = "a".repeat(40);
   const recognized = [
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all HEAD -- src",
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --cached --stat --",
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --name-only --",
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all",
+    `git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all HEAD -- src ${envExclusions}`,
+    `git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --cached --stat -- ${envExclusions}`,
+    `git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --name-only -- ${envExclusions}`,
+    `git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all -- ${envExclusions}`,
     "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline",
-    "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
+    `git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD -- ${envExclusions}`,
     "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
     "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^",
     `git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- src ${envExclusions}`,
     `git --no-pager -c core.fsmonitor=false ls-files -- src ${envExclusions}`,
     "git --no-pager -c core.fsmonitor=false branch --list",
     "git --no-pager -c core.fsmonitor=false branch --show-current",
-    "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD",
     "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD..main",
-    "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options HEAD",
     `git --no-pager --literal-pathspecs -c core.fsmonitor=false diff --no-ext-diff --no-textconv --no-color --find-renames ${id} ${id} -- src/a.ts`,
   ];
   const invalid = [
@@ -228,7 +226,7 @@ test("Git grammar is enforced with and without a role allow", () => {
     for (const command of recognized) assert.equal(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), undefined, command);
     for (const command of invalid) assert.ok(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), command);
   }
-  for (const command of ["git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src", "git --no-pager show --no-textconv main:docs/rules-catalogue.md"]) {
+  for (const command of ["git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src", "git --no-pager show --no-textconv main:docs/rules-catalogue.md", "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD", "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options HEAD"]) {
     const call = (allow: string[]) => judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
     assert.ok(call([]), command);
     assert.equal(call(["Bash(git *)"]), undefined, command);
@@ -268,6 +266,27 @@ test("Git ls-files requires fixed env exclusions for root reads", () => {
   assert.equal(call(`${nested} ../other ${envExclusions}`), undefined);
 });
 
+test("Git status, cached diff and show require env exclusions for implicit scopes", () => {
+  const { mine, worktree } = linked();
+  writeFileSync(join(worktree, "src/.env"), "synthetic");
+  const call = (command: string) => judge({ ...mine, allow: [] }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
+  // Git's pathspec documentation says exclusion-only pathspecs subtract from the
+  // result as if no pathspec were given; top anchors them at the worktree root.
+  // This applies to the index and commit too, independent of files on disk.
+  for (const command of [
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --cached --name-only",
+    "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
+  ]) {
+    assert.ok(call(command));
+    assert.ok(call(`${command} --`));
+    assert.equal(call(`${command} -- ${envExclusions}`), undefined);
+    assert.ok(call(`${command} -- ${envExclusions.replace("icase,", "")}`));
+    assert.ok(call(`${command} -- ${envExclusions} ':(top)src'`));
+    assert.ok(call(`${command} -- ${envExclusions.replaceAll("'", "")}`));
+  }
+});
+
 test("generated literal diff accepts quoted brackets while retaining path checks", () => {
   const { worktree, mine } = linked();
   const id = "a".repeat(40);
@@ -299,10 +318,10 @@ test("Git containment and patch scope reject ambiguous paths", () => {
       assert.ok(call(`git -C ../WT ${branch}`));
     }
     assert.ok(call(`git -C '~' ${branch}`));
-    assert.ok(call(`${diff} -- '~/file'`));
-    assert.ok(call(`${diff} -- 'src/*.ts'`, worktree, [join(worktree, "src/private.ts")]));
-    assert.ok(call(`${diff} --`, join(worktree, "src"), [join(worktree, "other/private.ts")]));
-    assert.ok(call("git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD", join(worktree, "src"), [join(worktree, "other/private.ts")]));
+    assert.ok(call(`${diff} -- '~/file' ${envExclusions}`));
+    assert.ok(call(`${diff} -- 'src/*.ts' ${envExclusions}`, worktree, [join(worktree, "src/private.ts")]));
+    assert.ok(call(`${diff} -- ${envExclusions}`, join(worktree, "src"), [join(worktree, "other/private.ts")]));
+    assert.ok(call(`git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD -- ${envExclusions}`, join(worktree, "src"), [join(worktree, "other/private.ts")]));
   }
 });
 
@@ -334,8 +353,8 @@ test("Git uses the parsed separator and refuses nested repository discovery", ()
   for (const allow of [[], ["Bash(git *)"]]) {
     const call = (command: string, cwd = worktree, protectedPaths = mine.protected) =>
       judge({ ...mine, allow, protected: protectedPaths }, { tool_name: "Bash", tool_input: { command }, cwd });
-    assert.ok(call(`git -C -- ${diff}`, worktree, [join(worktree, "other/private.ts")]));
-    assert.equal(call(`git -C -- ${diff}`), undefined);
+    assert.ok(call(`git -C -- ${diff} ${envExclusions}`, worktree, [join(worktree, "other/private.ts")]));
+    assert.equal(call(`git -C -- ${diff} ${envExclusions}`), undefined);
     assert.ok(call(`git ${branch}`, join(worktree, "src/deep")));
     assert.ok(call(`git -C src/deep ${branch}`));
     assert.equal(call(`git ${branch}`), undefined);
@@ -360,7 +379,7 @@ test("Git refuses nested bare repository discovery", () => {
 
 test("Git status refuses a worktree holding a protected path", () => {
   const { worktree, mine } = linked();
-  const command = "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all";
+  const command = `git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all -- ${envExclusions}`;
   for (const allow of [[], ["Bash(git *)"]]) {
     const call = (protectedPaths: string[], cwd = worktree) =>
       judge({ ...mine, allow, protected: protectedPaths }, { tool_name: "Bash", tool_input: { command }, cwd });

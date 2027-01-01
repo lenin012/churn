@@ -335,9 +335,9 @@ function gitRead(args: string[], allowed: boolean): boolean {
   const tail = separator < 0 ? [] : args.slice(separator + 1);
   if (!paths(tail) || tail.includes("--")) return false;
   const compat = head.join(" ");
-  if (/^--no-pager -c core\.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat)) return true;
+  if (allowed && /^--no-pager -c core\.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat)) return true;
   if (/^--no-pager -c core\.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD\.\.[A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
-  if (/^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
+  if (allowed && /^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
   if (allowed && exact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0) return true;
   if (allowed && exact(head, ["--no-pager", "show", "--no-textconv", "main:docs/rules-catalogue.md"]) && separator < 0) return true;
   if (head.length === 11 && exact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1) return true;
@@ -348,15 +348,16 @@ function gitRead(args: string[], allowed: boolean): boolean {
   if (head[i++] !== "-c" || head[i++] !== "core.fsmonitor=false") return false;
   const sub = head[i++];
   const rest = head.slice(i);
+  const excluded = separator >= 0 && tail.length >= gitEnvExclusions.length && exact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions);
   if (sub === "diff") {
-    if (!noLocks || rest[0] !== "--no-ext-diff" || rest[1] !== "--no-textconv" || rest[2] !== "--ignore-submodules=all" || separator < 0) return false;
+    if (!noLocks || rest[0] !== "--no-ext-diff" || rest[1] !== "--no-textconv" || rest[2] !== "--ignore-submodules=all" || !excluded) return false;
     const options = rest.slice(3).filter((s) => s.startsWith("--"));
     const refs = rest.slice(3).filter((s) => !s.startsWith("--"));
     return options.every((s, n) => ["--cached", "--stat", "--name-only"].includes(s) && options.indexOf(s) === n) && refs.length <= 1 && refs.every(revision);
   }
-  if (sub === "status") return noLocks && separator < 0 && exact(rest, ["--short", "--ignore-submodules=all"]);
+  if (sub === "status") return noLocks && excluded && tail.length === gitEnvExclusions.length && exact(rest, ["--short", "--ignore-submodules=all"]);
   if (sub === "log") return exact(rest, ["--no-show-signature", "--oneline"]) && separator < 0;
-  if (sub === "show") return separator < 0 && rest.length === 4 && exact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && ref(rest[3]);
+  if (sub === "show") return excluded && tail.length === gitEnvExclusions.length && rest.length === 4 && exact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && ref(rest[3]);
   if (sub === "rev-parse") return separator < 0 && rest.length === 2 && rest[0] === "--verify" && ref(rest[1]);
   if (sub === "merge-base") return separator < 0 && rest.length === 2 && rest.every(ref);
   if (sub === "ls-files") return rest.length === 0 && separator >= 0 && tail.length >= gitEnvExclusions.length && exact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions);
@@ -365,10 +366,10 @@ function gitRead(args: string[], allowed: boolean): boolean {
 }
 
 const gitSuggestions: Record<string, string> = {
-  diff: "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --",
-  status: "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all",
+  diff: `git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
+  status: `git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
   log: "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline",
-  show: "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
+  show: `git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
   "rev-parse": "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
   "merge-base": "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^",
   "ls-files": `git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
@@ -500,11 +501,12 @@ function judgeSimple(
     const gitWords = c < 0 ? words.slice(1) : [...words.slice(1, c + 1), ...words.slice(c + 3)];
     const gitArgs = gitWords.map((word) => word.value);
     if (gitRead(gitArgs, patterns(rules.allow, "Bash").some((rule) => rule.test(typed)))) {
-      if (plain[1] === "ls-files" && gitWords.slice(-gitEnvExclusions.length).some((word) => word.glob || word.unclear)) return "the git path is uncertain";
+      const hasExclusions = gitEnvExclusions.every((path, index) => gitArgs[gitArgs.length - gitEnvExclusions.length + index] === path);
+      if (hasExclusions && gitWords.slice(-gitEnvExclusions.length).some((word) => word.glob || word.unclear)) return "the git path is uncertain";
       const folder = gitDirectory(rules, cwd, c < 0 ? undefined : words[c + 2]);
       if (!folder) return "the git folder is outside the worktree or is not a directory";
       const separator = gitArgs.indexOf("--");
-      const operands = separator < 0 ? [] : gitWords.slice(separator + 1, plain[1] === "ls-files" ? -gitEnvExclusions.length : undefined);
+      const operands = separator < 0 ? [] : gitWords.slice(separator + 1, hasExclusions ? -gitEnvExclusions.length : undefined);
       if (gitArgs.includes("main:docs/rules-catalogue.md")) {
         operands.push({ value: join(rules.worktree, "docs/rules-catalogue.md"), at: 0, glob: false, unclear: false });
       }
