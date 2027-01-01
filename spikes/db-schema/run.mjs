@@ -674,6 +674,29 @@ new DatabaseSync(join(blank, "churn.sqlite")).close();
 const refused = await refusal(take(blank, { ...a }, "src", undefined));
 assert.match(refused, /no such table: schema_version/);
 console.log("first update over an existing empty SQLite file: " + refused);
+
+// The cases above run a checkout that already has the restated baseline. This one runs the worktree's own switch, with
+// the legacy list, and selects the same candidate: \`take\` compares the candidate with the list of the code that runs.
+const running = await import(${JSON.stringify(pathToFileURL(join(product, "release-switch.ts")).href)});
+const state = (name) => {
+  const dir = join(top, name);
+  mkdirSync(dir, { recursive: true });
+  process.env.CHURN_STATE_DIR = dir;
+  return dir;
+};
+const one_ = state("legacy-one");
+one.openDb(join(one_, "churn.sqlite")).close();
+console.log("legacy checkout, candidate with the restated baseline, database at 1: " +
+  await refusal(running.take(one_, { ...a }, "src", undefined)));
+const zero = state("legacy-zero");
+const unmigrated = new DatabaseSync(join(zero, "churn.sqlite"));
+unmigrated.exec("CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (0)");
+unmigrated.close();
+const fromZero = await running.take(zero, { ...a }, "src", undefined);
+console.log("legacy checkout, database at 0: selected " + fromZero.current.id);
+const bare = state("legacy-none");
+const fromNone = await running.take(bare, { ...a }, "src", undefined);
+console.log("legacy checkout, no database: selected " + fromNone.current.id);
 `);
 process.stdout.write(execFileSync(process.execPath, ["release-cases.mjs"], { cwd: scratch, env: churnEnv("release"), encoding: "utf8" }));
 

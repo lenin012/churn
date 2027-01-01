@@ -185,7 +185,7 @@ The correction goes in the **schema file**, not in the SQL: the runner swaps the
 | Route | Evidence (local) | Cost |
 |---|---|---|
 | Keep the 71 migrations and append Kit's diffs, starting from a snapshot of the corrected schema | measured with the uncorrected pulled snapshot: unchanged schema: `No schema changes`; one added column: `ALTER TABLE orders ADD spike_column text;`, which applies to the replayed database | none for existing databases |
-| Restate one baseline | prefixes below | every existing database must be moved away first |
+| Restate one baseline | prefixes below | existing databases must be moved away first; the release guard does not refuse all of them |
 
 The owner has decided that every floor starts fresh at the first update, so restating is open and matches backlog item 25. **The fresh-floor assumption covers that first update only.** After it, every migration is appended and existing databases are upgraded.
 
@@ -199,7 +199,7 @@ older list on the newer database: <scratch>/floor.sqlite has schema version 2, n
 
 ### The release switch with its own functions
 
-`run.mjs` now runs the product's `take` and `rollBack` from `release-switch.ts`, in a copy of `packages/cli/src` whose only change is `db/migrations.ts` (Kit's restated baseline), with throwaway `CHURN_STATE_DIR`, `CHURN_CONFIG_DIR` and `HC_SESSION`. The release folders are empty stand-ins. `release-info` is run from this worktree's `main.ts`. `churn update` was not run.
+`run.mjs` runs the product's `take` and `rollBack` from `release-switch.ts` in two setups: in a copy of `packages/cli/src` whose only change is `db/migrations.ts` (Kit's restated baseline), and, for the last three lines below, in the worktree's own source with the legacy list. Both use throwaway `CHURN_STATE_DIR`, `CHURN_CONFIG_DIR` and `HC_SESSION`. The release folders are empty stand-ins. `release-info` is run from this worktree's `main.ts`. `churn update` was not run.
 
 ```
 release-info of the worktree: {"protocol":1,"digests":71,"first":"a7952bbf780d"}
@@ -210,19 +210,37 @@ changed baseline: commit edited cannot open <state>/churn.sqlite, which has sche
 appended migration, database still at 1: rollback selects floor
 rollback with the database at 2: commit floor cannot open churn.sqlite. `churn update --rollback --restore-backup` puts them back ...
 with restore: selects floor, database at 1, rows written after the switch kept: 0
-first update over a differing database at version 1: selected floor, not refused
+first update over the new baseline less one index, at version 1: selected floor, not refused
+first update over an existing empty SQLite file: cannot read <state>/blank/churn.sqlite: no such table: schema_version
+legacy checkout, candidate with the restated baseline, database at 1: commit floor cannot open <state>/legacy-one/churn.sqlite, which has schema version 1. ...
+legacy checkout, database at 0: selected floor
+legacy checkout, no database: selected floor
 ```
 
-The switch makes two checks, and they must be kept apart:
+Two parts of the switch bear on compatibility, and they must be kept apart:
 
-1. **It reads each database's version.** `dbDirs` lists every database file that exists, and `versionOf` queries `schema_version`. An existing empty SQLite file has no such table, so the update is refused here, before any comparison (local: `cannot read <state>/blank/churn.sqlite: no such table: schema_version`).
-2. **The prefix predicate `opens()`.** The copied cases above compare with the digests of an old release. The first update has no selection, so `take` uses `by = schemaOf(migrations)` of the running code, which is the candidate's own. The prefixes then always agree, and of the predicate **only `version <= target.length` can refuse**.
+1. **It reads each database's version.** `dbDirs` lists every database file that exists, and `versionOf` queries `schema_version`. An existing empty SQLite file has no such table, so the update is refused here, before any comparison (local, the empty-file line above).
+2. **The prefix predicate `opens(target, by, version)`** needs `version <= target.length` and `target.slice(0, version)` equal to `by.slice(0, version)`.
 
-So at the first update a legacy database with a readable version of 2 or more is refused by a one-string baseline, which covers an installation at the current schema (71). The accepted case that was run is narrow: a database at version 1 made from the new baseline with one index removed. It shows that the predicate does not compare a database's actual schema. It does not show that a database of any schema gets through: other checks or statements may fail on it. By reading the code, a legacy database at version 0 or 1 that has `schema_version` also passes the predicate; that was not run.
+**What `by` is at the first update.** `release-update.ts` takes the source from `sourceOf(undefined)`, which is the checkout that runs. It resolves the requested commit (by default the tip of the default branch), prepares a candidate from it, and passes the candidate's schema to the running code's `take`. With no selection, `take` uses `by = schemaOf(migrations)` of **the running checkout**, not of the candidate. `release-update.ts` was read, not run.
+
+So the prefixes agree only on a precondition: **the running checkout's first `version` migrations equal the candidate's**, for each database.
+
+| Running checkout, with a one-string candidate | Database version | Result |
+|---|---|---|
+| already has the restated baseline (the copied source) | 1 | accepted, even with one index removed (run) |
+| still has the legacy list | 1 | refused by the prefix comparison (run) |
+| still has the legacy list | 0 | accepted: both prefixes are empty (run) |
+| either | 2 or more | refused by the count (run at 71, copied source) |
+| either | no database file | nothing to compare, so accepted (run with the legacy list) |
+
+The acceptance of a version-1 database is therefore limited to the tested setup, where the running checkout already has the restated baseline. There it shows that the predicate compares migration digests and not a database's actual schema. It does not show that a database of any schema gets through: other checks or statements may fail on it. By reading the code, that setup also passes a database at version 0 that has `schema_version`; that was not run.
+
+The fresh-floor premise, that no existing state is kept, is the owner's decision and not something the release guard enforces. The guard refuses or accepts by what is on disk, as above. With a legacy checkout, a database at version 1 or more must be moved away before the first update, and one at version 0 is not refused. A refusal at 2 or more covers an installation at the current schema (71).
 
 `openDb` compares counts too. Once the new list is 71 strings long, a legacy database at 71 that is copied back would be taken as current. (Read from the code; not run.) Numbering the new list above the legacy count, or a new database file name, would close this.
 
-The existing case "a database of a newer schema version is refused" in `curate.test.ts` was read only. A checkout that runs without a selected release would refuse its old database as soon as the restated baseline is checked out.
+The existing case "a database of a newer schema version is refused" in `curate.test.ts` was read only. By reading `openDb`, a checkout that runs without a selected release would refuse an old database at version 2 or more as soon as the one-string baseline is checked out; one at version 1 would be taken as current.
 
 ### Appending a migration
 
@@ -381,7 +399,7 @@ Same compiler and options, 7 runs in each run of the script. Median total second
 
 The minimum and maximum of single compiles over those runs were 0.020 and 0.132 s.
 
-The fifth attempt's last run gave medians of 0.025 (raw), 0.051 (Drizzle, three operations), 0.047 (47 tables) and 0.042 s (hard shapes), with the counts of the next paragraph, and start-up medians of 27 and 53 ms.
+The fifth attempt's last run gave medians of 0.025 (raw), 0.051 (Drizzle, three operations), 0.047 (47 tables) and 0.042 s (hard shapes), with the counts of the next paragraph, and start-up medians of 27 and 53 ms. The sixth attempt's run gave 0.020, 0.037, 0.048 and 0.041 s in the table's order, and start-up medians of 23 and 51 ms.
 
 The fourth attempt's run gave medians of 0.030 (raw), 0.068 (Drizzle, three operations: above the range in the table), 0.056 (47 tables) and 0.063 s (hard shapes). Its counts were those of the table except for 8,083 and 23,521 (47 tables) and 7,808 and 17,794 (hard shapes), after a column was added to the product's schema. Elapsed times this small vary with the machine's load, so read them as tens of milliseconds, not as a ratio. Raw and Drizzle with three operations are the like-for-like pair.
 
@@ -399,7 +417,7 @@ Start-up (15 runs, median, same four runs): a process that imports `node:sqlite`
 - Conversion of any module beyond the four sampled functions.
 - A generated migration that renames or drops a column.
 - Equivalence of the corrected baseline beyond the properties listed under [Start from the real schema](#start-from-the-real-schema).
-- A first update or rollback with real release folders, `npm ci` and checks.
+- A first update or rollback with real release folders, `npm ci` and checks. `update()` of `release-update.ts` was not run.
 - A legacy database copied back once the new list is as long as the old one.
 
 ## Factory check
@@ -414,6 +432,8 @@ rules passed: no files to run
 
 The fifth attempt fixed review findings F1 to F6. It changed `run.mjs` and this report, removed the two `secondary/` files, and ran bare `churn check` with no integration file selected on the final artifacts: the same three lines. `run.mjs` ended `All assertions passed.`, and `tsc --noEmit --project tsconfig.json` in its scratch project exited 0. No integration test was run, added or repaired.
 
+The sixth attempt fixed review finding F7: it added the legacy-checkout cases to `run.mjs` and corrected [the release section](#the-release-switch-with-its-own-functions). `node spikes/db-schema/run.mjs` exited 0 and ended `All assertions passed.` Bare `churn check`, with no integration file selected, printed the same three lines. No integration test was run, added or repaired.
+
 ## Scratch and failed attempts
 
-Manual installs and probes are in `/tmp/dbspike.VbmKOU`; each run of `run.mjs` adds a `db-schema-*` directory under `$TMPDIR`. Nothing was installed into the repository beyond `npm ci`. One run of `run.mjs` stopped with `npm error code ERESOLVE` because it pinned `temporal-polyfill` 1.0.1 below the peer range `^1.0.8`; it now pins 1.0.9. The third attempt added `db-schema-*` directories under `$TMPDIR` and nothing else outside the repository but redirected run logs there. The fourth attempt's run used `$TMPDIR/db-schema-lTVFcy` (`$TMPDIR` was `/var/folders/q5/jwy1zxvn3r7gyh7wsgtrbm3r0000gp/T`). The fifth attempt's runs added `db-schema-*` directories there (the last: `db-schema-SA3CG6`) and put its run log and edit scripts under `/tmp/db-*`. API credit: 0.
+Manual installs and probes are in `/tmp/dbspike.VbmKOU`; each run of `run.mjs` adds a `db-schema-*` directory under `$TMPDIR`. Nothing was installed into the repository beyond `npm ci`. One run of `run.mjs` stopped with `npm error code ERESOLVE` because it pinned `temporal-polyfill` 1.0.1 below the peer range `^1.0.8`; it now pins 1.0.9. The third attempt added `db-schema-*` directories under `$TMPDIR` and nothing else outside the repository but redirected run logs there. The fourth attempt's run used `$TMPDIR/db-schema-lTVFcy` (`$TMPDIR` was `/var/folders/q5/jwy1zxvn3r7gyh7wsgtrbm3r0000gp/T`). The fifth attempt's runs added `db-schema-*` directories there (the last: `db-schema-SA3CG6`) and put its run log and edit scripts under `/tmp/db-*`. The sixth attempt's run used `db-schema-pZhaKX` there, with its log at `/tmp/db-run-spiker6.log` and its edit script at `/tmp/db-edit-spiker6.py`. API credit: 0.
