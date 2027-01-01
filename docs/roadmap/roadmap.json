@@ -68,22 +68,6 @@
   ],
   "items": [
     {
-      "id": "codex-check-progress",
-      "title": "Progress from a long check for a Codex worker",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "about 1 h",
-      "summary": "Estimate: about 1 h. A Codex worker gets nothing from `churn_check` until the check ends.",
-      "detail": "Why it is here: On the commit-subjects order the tester-fixer ran four times for 33.9 minutes, and three of the runs were wasted while long checks gave no sign of life. The owner released the held request on 2027-01-01. It goes after the order for a repeated check, because both change `codex-worker-actions.ts`. Why this estimate: The request is written. The change is in the same tool as the check-in for a long command, which landed as one order.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "incomplete-steps",
       "title": "The next attempt is told that the earlier work is in the worktree",
       "stage": "later",
@@ -108,7 +92,7 @@
       "kind": "fix",
       "estimate": "about 1 h",
       "summary": "Estimate: about 1 h. A review that reads a fix may raise new findings in parts that it read before. The third `changes_requested` then blocks the order, though every earlier finding was fixed.",
-      "detail": "Why it is here: On 2027-01-01 five orders blocked at the third round, one of them twice. Each round fixed what the round before had found and met new, rarer cases: a nested bare repository, a directory named like a subcommand, a rounding difference of $0.0001. The driver's direction that closed them: a repeat review requires only what fails a case that the order names or breaks behavior that existed before; anything else is a note for a later order. Why this estimate: Text of the reviewer's brief for a repeat review, and the rule for what counts toward the block. The owner decides the rule. Waits for a decision: what a repeat review may still require.",
+      "detail": "Why it is here: On 2027-01-01 five orders blocked at the third round, one of them twice. Each round fixed what the round before had found and met new, rarer cases: a nested bare repository, a directory named like a subcommand, a rounding difference of $0.0001. The driver's direction that closed them: a repeat review requires only what fails a case that the order names or breaks behavior that existed before; anything else is a note for a later order. Why this estimate: Text of the reviewer's brief for a repeat review, and the rule for what counts toward the block. The owner decides the rule. Waits for a decision: what a repeat review may still require. Later the same day the Git reads order took 10 review runs and 15 implementer runs for 362 lines, and the MCP server order reached finding F16 over six reviews.",
       "needsOwner": true,
       "sources": [
         {
@@ -125,7 +109,7 @@
       "kind": "fix",
       "estimate": "1 to 2 h",
       "summary": "Estimate: 1 to 2 h. After a task's third failure the task cannot start again, and the owner's reply does not reset its attempts. When the owner's reply makes the foreman plan the rest again, the tasks of the old plan stay: a failed one refuses the review until the owner runs `churn retire-task`, and a waiting one cannot be retired at all, so it must be run as an empty check.",
-      "detail": "Why it is here: On the commit-subjects order the owner changed the database by hand to go on. On 2027-01-01 the driver retired superseded tasks on two orders, three times, and one order had to run two replaced tasks to reach its review. No owner of a work repository can be asked to do that. Why this estimate: The foreman replaces tasks when it plans again, or a retirement that takes a waiting task, and a new ADR. Checked against the code on 2027-01-01. Waits for a decision: it changes ADR 0063.",
+      "detail": "Why it is here: On the commit-subjects order the owner changed the database by hand to go on. On 2027-01-01 the driver retired superseded tasks on two orders, three times, and one order had to run two replaced tasks to reach its review. No owner of a work repository can be asked to do that. Why this estimate: The foreman replaces tasks when it plans again, or a retirement that takes a waiting task, and a new ADR. Checked against the code on 2027-01-01. Waits for a decision: it changes ADR 0063. On the release order of 2027-01-01 the one tester-fixer task of a one-order feature used its three attempts: it could not start again, a second one was refused, and `churn retire-task` refused because no later task had passed.",
       "sources": [
         {
           "label": "Backlog",
@@ -135,30 +119,14 @@
       "needsOwner": true
     },
     {
-      "id": "allowed-commands",
-      "title": "A Codex worker reads its own diff and Git refs",
-      "stage": "running",
+      "id": "foreman-fresh-session",
+      "title": "The foreman starts each wake with a fresh session",
+      "stage": "later",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 1 h",
-      "summary": "Estimate: about 1 h. It cannot read its full diff, cannot read Git refs or the state to check where a figure comes from, and `git -C <folder>` is refused.",
-      "detail": "Why it is here: A Codex implementer reported on 2026-12-31 that it could not read its own diff for its self-check. On 2027-01-01 an order blocked for an owner's reply because its worker could not confirm a baseline from Git refs. Each role gets the access it needs and no more. Why this estimate: Rules of the Codex hook for read-only Git forms, with tests. The earlier fix of the hook's read gaps was one commit.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "waste-report",
-      "title": "The report flags waste that only a transcript shows",
-      "stage": "running",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "2 to 3 h",
-      "summary": "Estimate: 2 to 3 h. `churn report` already shows failed attempts, refused calls, cold and resumed runs, and cache writes at the wrong lifetime. It does not show a large tool result that is billed again on every turn, a fixed prefix that is too big, or a cold start where a warm one was possible. Each flag gets its cost and a remedy.",
-      "detail": "Why it is here: On the lanes order of 2027-01-01 all 12 implementer runs on Codex started cold, and handoffs were 37 of its 77 minutes; a person found both by reading `churn timing`. Uber's analyzer names 16 patterns, each with its cost. The owner wants measurement before any limit on spend. Why this estimate: It reads the transcripts of two harnesses and adds a part to the report. It waits until the three report orders of 2027-01-01 have landed, because it changes the same files.",
+      "summary": "Estimate: about 1 h. Each wake sends the foreman the order's whole record, and its pi session keeps every one of them. On a long order the session outgrows the model's context, pi's own recovery fails, and every later wake ends with \"the model stopped with reason length\".",
+      "detail": "Why it is here: On 2027-01-01 the MCP server order's foreman failed three times after 39 wakes, with a session of 2.9 MB and about 581,000 tokens. The driver moved the session file aside by hand to go on. The prompt says itself that the tables are the truth and not the model's memory, so a saved session adds cost on every wake and no knowledge. Why this estimate: The arguments of the foreman's pi run in `packages/cli/src/pi.ts` and a unit test.",
       "sources": [
         {
           "label": "Backlog",
@@ -273,22 +241,6 @@
       "estimate": "4 to 6 h",
       "summary": "Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.",
       "detail": "Why it is here: The owner found onboarding slow and opaque on two repositories (2026-12-31). `churn onboard` prints a summary and one order ID, and nothing more while the factory is adapted. It is the first thing that the owner of a work repository sees. Why this estimate: Changes to the driver's skill and to what `churn onboard` prints, after the questions are designed.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "release-cycle",
-      "title": "A release cycle",
-      "stage": "running",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "4 to 8 h",
-      "summary": "Estimate: 4 to 8 h. `churn update` selects a runtime release built from a commit of the source checkout (ADR 0082). There are no versions, no notes of what changed and no published artifact. To find out: what a release is, what must pass before one is cut, how an installation learns of one and rolls back, and how a second product name shares the code.",
-      "detail": "Why it is here: The owner wants it before any work repository is onboarded (2026-12-31). No `churn update` runs until the backlog clears, so the first release is cut then, and it is the first one that an installation takes with nothing to say what it changes. Why this estimate: Versions, notes and a way back. The range is wide because the owner's answers set the size. Waits for a decision: what a release is.",
       "sources": [
         {
           "label": "Backlog",
@@ -438,7 +390,7 @@
       "kind": "fix",
       "estimate": "1 to 2 days, after the backlog clears",
       "summary": "Estimate: 1 to 2 days, after the backlog clears. A few full runs, then repairs: the contract tests of the `wt` and `hc` stand-ins first, then what has gone stale. The ledgers `merge-integration-coverage.md`, `lanes-integration-coverage.md` and `features-integration-coverage.md` in `docs/architecture/` list the rules that only an integration case proves.",
-      "detail": "Why it is here: The owner's plan for the end of the parking. Until then nothing proves what only a real process shows: crash recovery, signals, two merges at once, and real Git, `wt` and `hc`. Why this estimate: Unknown until the first run. Every failure then has the whole backlog as its possible cause, so the range is wide.",
+      "detail": "Why it is here: The owner's plan for the end of the parking. Until then nothing proves what only a real process shows: crash recovery, signals, two merges at once, and real Git, `wt` and `hc`. Why this estimate: Unknown until the first run. Every failure then has the whole backlog as its possible cause, so the range is wide. `docs/architecture/integration-tests-parked.md` lists the repairs owed since the parking; four fixtures call a plain `churn update`, which refuses without a version tag since `d7fcaf4`, and the first `churn update` runs the candidate's integration check.",
       "sources": [
         {
           "label": "Backlog",
