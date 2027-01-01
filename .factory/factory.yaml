@@ -39,7 +39,7 @@ x-churn:
     - "**/*.pem"
   layeredChecks:
     enabled: true
-    # Owner decision 2027-01-01: restore fullEveryMerges: 10 when integration is unparked.
+    # Owner decision 2027-01-01: periodic full runs stay postponed until the integration suite passes again; then restore fullEveryMerges: 10.
     fullEveryMerges: 100000
   # Hand in reserves the numbers of an order's ADRs (ADR 0098).
   adrNumbering:
@@ -78,8 +78,9 @@ x-churn:
       run: '. "$HOME/.nvm/nvm.sh" && nvm use && node scripts/test-layers.mjs run integration'
       level: full
       timeoutMinutes: 25
-      # Owner decision 2027-01-01: remove workerDefault: false and restore runFiles from docs/architecture/integration-tests-parked.md when unparked.
-      workerDefault: false
+      runFiles:
+        files: "packages/*/test/integration/**/*.test.ts"
+        run: '. "$HOME/.nvm/nvm.sh" && nvm use && node scripts/test-layers.mjs files integration'
   # An order in a lane follows that lane's blueprint, not the one below (ADR 0081).
   lanes:
     build:
@@ -113,7 +114,7 @@ x-churn:
             worker: spiker
             inputs: The plan or the goal, and any failed check.
             outputs: A summary of the findings and the path of the report.
-            prompt: Run the spike and write its report. For new orders, do not add, repair or run integration tests. If this is a later attempt, fix the reported problem first.
+            prompt: Run the spike and write its report. If this is a later attempt, fix the reported problem first.
             x-churn:
               checks: [install, typecheck, unit, rules, integration]
             to: review
@@ -139,7 +140,7 @@ x-churn:
             worker: tester-fixer
             inputs: The feature and its diff, or the failed check.
             outputs: A short summary of what was fixed and why.
-            prompt: Make the whole change pass its checks, without weakening a test. For new orders, do not add, repair or run integration tests.
+            prompt: Make the whole change pass its checks, without weakening a test.
             x-churn:
               checks: [typecheck, unit, rules, integration]
             to: merge
@@ -211,7 +212,7 @@ x-churn:
 
     integration:
       goal: >-
-        New integration work is parked; the owner pauses Hand in for it. Existing orders may finish as planned.
+        Write or repair integration tests, or fix what a failed full check shows. Not for an ordinary fix or feature.
       blueprint:
         worker: foreman
         start:
@@ -229,8 +230,8 @@ x-churn:
             inputs: The plan, and any failed check or review findings.
             outputs: A short summary of what changed and why.
             prompt: >-
-              For an existing order, carry out the plan: write or repair the integration tests, and the code they show
-              to be wrong. If this is a later attempt, fix the reported problem first. New integration work is parked.
+              Carry out the plan: write or repair the integration tests, and the code they show to be wrong. If this is
+              a later attempt, fix the reported problem first.
             x-churn:
               checks: [typecheck, integration]
             to: review
@@ -464,7 +465,7 @@ blueprint:
       worker: spiker
       inputs: The plan or the goal, and any failed check.
       outputs: A summary of the findings and the path of the report.
-      prompt: Run the spike and write its report. For new orders, do not add, repair or run integration tests. If this is a later attempt, fix the reported problem first.
+      prompt: Run the spike and write its report. If this is a later attempt, fix the reported problem first.
       x-churn:
         checks: [install, typecheck, unit, rules, integration]
       to: review
@@ -490,7 +491,7 @@ blueprint:
       worker: tester-fixer
       inputs: The feature and its diff, or the failed check.
       outputs: A short summary of what was fixed and why.
-      prompt: Make the whole change pass its checks, without weakening a test. For new orders, do not add, repair or run integration tests.
+      prompt: Make the whole change pass its checks, without weakening a test.
       x-churn:
         checks: [typecheck, unit, rules, integration]
       to: merge
