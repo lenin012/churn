@@ -1150,7 +1150,7 @@ The curator may draft a lane definition in every run but that of a repair reques
 Hand in of a lane definition takes no `--lane`, checks the operation again against the lanes that are declared then, and is refused for a removal when orders are in the lane that the draft did not show; the draft is then refreshed for another Hand in.
 - ADR: `docs/adr/0087-author-lane-definitions-through-intake.md` says that the order runs in no lane and that a removal lists the orders in the lane and does not forbid; none states the second check or the refusal.
 - Code: `packages/cli/src/curate.ts:406-416`, `packages/cli/src/curate.ts:528-543`, `packages/cli/src/curate.ts:578-582`
-- Tests: `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/rules/lanes-14-25.test.ts`
+- Tests: `packages/cli/test/integration/lane-intake.test.ts`
 
 ### lanes-25
 Without a project home, the last task of a lane definition's order passes only if the definition that it leaves loads.

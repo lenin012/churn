@@ -173,6 +173,20 @@ for (const [name, factory] of [["with lanes", withLanes], ["without lanes", lane
   });
 }
 
+test("a lane definition takes no --lane, and adds no lane that was declared meanwhile", () => {
+  commitFactory(withLanes);
+  const before = orderCount();
+  for (const [lane, args, message] of [
+    ["release", ["--lane", "docs"], /takes no --lane/],
+    ["docs", [], /the lane "docs" is already declared/i],
+  ] as const) {
+    const result = churn(["curate", "hand-in", drafted(laneDraft("Refused lane", "add", lane)), ...args]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, message);
+  }
+  assert.equal(orderCount(), before);
+});
+
 test("a new order in a lane refuses its removal once, and the refreshed draft is handed in", async () => {
   commitFactory(withLanes);
   const db = openDb(database);

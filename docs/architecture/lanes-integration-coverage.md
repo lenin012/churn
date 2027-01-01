@@ -6,13 +6,13 @@ This ledger inventories the original registrations in `packages/cli/test/integra
 
 | File | Historical cases / seconds | Original source cases / logged seconds | Final cases / prior-run seconds |
 |---|---:|---:|---:|
-| lane-intake | 18 / 103 | 20 / 107.8 | 15 / approximately 88.9 |
+| lane-intake | 18 / 103 | 20 / 107.8 | 16 / approximately 90.2 |
 | lane-execution | 7 / 117 | 7 / 117.1 | 7 / 117.1 |
 | line-assembly-routing | 6 / 61 | 6 / 61.4 | 6 / 61.4 |
 | line-assembly-home-review | 3 / 85 | 5 / 124.3 | 5 / 124.3 |
-| Total | 34 / 366 | 38 / 410.6 | 33 / approximately 391.7 |
+| Total | 34 / 366 | 38 / 410.6 | 34 / approximately 393.0 |
 
-Five whole intake cases were removed, accounting for approximately 18.9 prior-run case seconds. The retained intake estimate adds the three restored cases' rounded 3.1, 5.2 and 4.7 seconds to the earlier 75.9 seconds; the total adds those and the restored routing case's approximately 1.7 seconds to the earlier 377.0 seconds. Rounding prevents an exact reconciliation from these figures. The final count exceeds the original 21-case projection by twelve because those cases lacked equivalent evidence. The changed integration files await their landing checks. The independent home-approval setup has an unknown cost.
+Four whole intake cases were removed, accounting for approximately 17.6 prior-run case seconds. The retained intake estimate adds the four restored cases' rounded 3.1, 5.2, 4.7 and 1.3 seconds to the earlier 75.9 seconds; the total adds those and the restored routing case's approximately 1.7 seconds to the earlier 377.0 seconds. Rounding prevents an exact reconciliation from these figures. The final count exceeds the original 21-case projection by thirteen because those cases lacked equivalent evidence. The changed integration files await their landing checks. The independent home-approval setup has an unknown cost.
 
 Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823–833. All 38 titles match the original source. Case durations in milliseconds were summed before rounding to seconds; their sum is about 410.6 seconds. This is one run under parallel load on another commit, not a wall-time measurement. The proposed removal of 17 cases and 90.3 case seconds was conditional on proving equivalent coverage; it is not the result. Variant cuts have no separate timings, and the cost of making home approval independent is unknown. The historical 34-case count predates the 38 source registrations; the reason for the difference was not established.
 
@@ -41,7 +41,7 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 | without lanes a clean owner draft is still handed in by itself | Covered: orders-26 tests automatic owner Hand in and its wake; lanes-01 and `unit/lane-intake-coverage.test.ts` cover null order and request lanes. |
 | with lanes, Hand in makes one order of a lane definition, in no lane | Gap: lane-definition-specific keyed and unkeyed replay with declared lanes; nearest lanes-01, lanes-24, orders-02 and orders-25; the record unit test covers null lanes. |
 | without lanes, Hand in makes one order of a lane definition, in no lane | Gap: lane-definition Hand in and replay without declared lanes; nearest lanes-01, lanes-24, orders-02, orders-25 and orders-26; the record unit test covers null lanes. |
-| a lane definition takes no --lane, and adds no lane that was declared meanwhile | Covered: lanes-24 checks supplied-lane and newly declared lane refusals, unchanged records and request state. |
+| a lane definition takes no --lane, and adds no lane that was declared meanwhile | Gap: the CLI must reject a structured lane-definition Hand in with `--lane docs` without creating an order; lanes-24 checks the direct hand-in refusal but not CLI argument handling. The case also retains the newly declared lane refusal. |
 | a new order in a lane refuses its removal once, and the refreshed draft is handed in | Gap: blocked late order through refusal, refreshed draft and retry, lanes-24; the rules test uses an open late order. |
 | a written lane loads, and waits for the owner's merge | Kept, whole flow: Hand in through owner merge with real Git, wt and hc; landing-41 and lanes-25. |
 | an invalid lane fails the attempt with its diagnostic | Gap: nested diagnostic propagated from final attempt, lanes-25; `unit/write-lane-examples.test.ts` checks nested loader paths but lanes-25 exercises a different invalid definition. |
