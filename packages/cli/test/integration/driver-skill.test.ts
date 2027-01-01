@@ -482,24 +482,44 @@ function usageForms() {
   const { status, stdout, stderr } = churn(["--help"]);
   assert.equal(status, 0, stderr);
   return stdout.split("\n").filter((line) => line.startsWith("  churn ")).map((line) => {
-    const parts = line.trim().slice("churn ".length).match(/\[[^\]]*\]|<[^>]*>|\S+/g)!;
+    const parts = line.trim().slice("churn ".length).match(/[[\]]|<[^>]*>|[^\s[\]]+/g)!;
     const start = parts.findIndex((part) => !/^[a-z][a-z-]*$/.test(part));
     const names = start < 0 ? parts : parts.slice(0, start);
     const options = new Map<string, { value: boolean; required: boolean }>();
     let positionals = 0;
+    // Optional parts nest, so what is required is what no bracket holds.
+    let depth = 0;
     for (let i = names.length; i < parts.length; i++) {
-      const optional = parts[i]!.startsWith("[");
-      const [flag, value] = parts[i]!.replace(/^\[|\]$/g, "").split(" ");
-      if (!flag!.startsWith("--")) {
-        if (!optional) positionals++;
-        continue;
-      }
-      const separate = !optional && parts[i + 1]?.startsWith("<");
-      if (separate) i++;
-      options.set(flag!, { value: separate || (optional && value !== undefined), required: !optional });
+      const part = parts[i]!;
+      if (part === "[") depth++;
+      else if (part === "]") depth--;
+      else if (part.startsWith("--")) {
+        const value = parts[i + 1]?.startsWith("<") ?? false;
+        if (value) i++;
+        options.set(part, { value, required: depth === 0 });
+      } else if (depth === 0) positionals++;
     }
     return { names, positionals, options };
   });
+}
+
+/** Why `churn` would not take the command line in this form, if it would not. */
+function misfit({ names, positionals, options }: ReturnType<typeof usageForms>[number], parts: string[]) {
+  const given: string[] = [];
+  let found = 0;
+  for (let i = names.length + 1; i < parts.length; i++) {
+    if (!parts[i]!.startsWith("--")) {
+      found++;
+      continue;
+    }
+    const option = options.get(parts[i]!);
+    if (!option) return `no option ${parts[i]}`;
+    given.push(parts[i]!);
+    if (option.value && (!parts[++i] || parts[i]!.startsWith("--"))) return "an option lacks its value";
+  }
+  if (found !== positionals) return `${found} arguments, not ${positionals}`;
+  const lacking = [...options].filter(([flag, { required }]) => required && !given.includes(flag));
+  if (lacking.length) return `lacks ${lacking.map(([flag]) => flag).join(", ")}`;
 }
 
 test("the skill is named after its directory, and documents commands as churn takes them", () => {
@@ -508,41 +528,38 @@ test("the skill is named after its directory, and documents commands as churn ta
   assert.match(front, /^description: \S/m);
 
   const forms = usageForms();
-  const formOf = (parts: string[]) => {
-    const form = forms.find((form) => form.names.every((name, i) => parts[i + 1] === name));
-    assert.ok(form, `churn has no command ${parts.join(" ")}`);
-    return form;
+  const formsOf = (parts: string[]) => {
+    const found = forms.filter((form) => form.names.every((name, i) => parts[i + 1] === name));
+    assert.ok(found.length, `churn has no command ${parts.join(" ")}`);
+    return found;
   };
   const documented = new Set<string>();
   for (const line of churnLines) {
     const parts = words(line);
-    const form = formOf(parts);
+    const candidates = formsOf(parts);
+    const form = candidates.find((form) => !misfit(form, parts));
+    assert.ok(form, `${line}: ${candidates.map((form) => misfit(form, parts)).join("; ")}`);
     documented.add(form.names.join(" "));
-    const given: string[] = [];
-    let positionals = 0;
-    for (let i = form.names.length + 1; i < parts.length; i++) {
-      if (!parts[i]!.startsWith("--")) {
-        positionals++;
-        continue;
-      }
-      const option = form.options.get(parts[i]!);
-      assert.ok(option, `${line}: no option ${parts[i]}`);
-      given.push(parts[i]!);
-      if (option.value) assert.ok(parts[++i] && !parts[i]!.startsWith("--"), `${line}: an option lacks its value`);
-    }
-    assert.equal(positionals, form.positionals, line);
-    for (const [flag, { required }] of form.options) assert.ok(!required || given.includes(flag), `${line}: lacks ${flag}`);
   }
   for (const span of spans.filter((span) => span.startsWith("churn "))) {
     const parts = words(span);
-    const { options } = formOf(parts);
-    for (const flag of parts.filter((part) => part.startsWith("--"))) assert.ok(options.has(flag), span);
+    const flags = parts.filter((part) => part.startsWith("--"));
+    assert.ok(formsOf(parts).some(({ options }) => flags.every((flag) => options.has(flag))), span);
   }
+  assert.deepEqual(
+    formsOf(["churn", "driver-floor"]).map(({ positionals, options }) => [positionals, Object.fromEntries(options)]),
+    [[0, {
+      "--repo": { value: true, required: true },
+      "--json": { value: false, required: true },
+      "--details": { value: false, required: false },
+      "--after": { value: true, required: false },
+    }]],
+  );
   const flags = new Set(forms.flatMap((form) => [...form.options.keys()]));
   for (const [flag] of skill.matchAll(/--[a-z][a-z-]*/g)) assert.ok(flags.has(flag), `no command has ${flag}`);
   const required = [
     "curate new", "curate answer", "curate hand-in", "curate list", "roster", "outbox", "say", "merge", "hold", "release",
-    "cancel", "retire-task", "wake", "reconcile", "factories", "curate discard",
+    "cancel", "retire-task", "wake", "reconcile", "factories", "curate discard", "driver-floor",
   ];
   assert.deepEqual(required.filter((name) => !documented.has(name)), []);
   const cancelLines = churnLines.filter((line) => line.startsWith("churn cancel "));
@@ -556,7 +573,7 @@ test("churn takes each documented command line", () => {
   writeFileSync(file, "words");
   const values: Record<string, string> = {
     "<order id>": "t/missing", "<other order id>": "t/other", "<request id>": "missing", "<task number>": "1",
-    "<file>": file, "<path>": repo, "<key>": "dispatch", "<seq>": "0", '"<reason>"': "because",
+    "<file>": file, "<path>": repo, "<repo>": repo, "<key>": "dispatch", "<seq>": "0", '"<reason>"': "because",
   };
   for (const line of churnLines) {
     const args = words(line).slice(1).map((word) => values[word] ?? word);
