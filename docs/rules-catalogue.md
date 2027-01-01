@@ -1072,7 +1072,7 @@ Only a lane's own check sees the evidence directory and the plan of the order.
 An owner gate exists only in a named lane whose review stage has a gate that opens on `approve`; an answer whose edge leads to the merge stage is affirmative.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/owner-gate.ts:22-38`
-- Tests: `packages/cli/test/unit/rules-testing-lane.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/unit/rules-testing-lane.test.ts`, `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-12
 A review that opens the owner gate blocks the order with each screenshot and mockup and the exact replies; the code decides this, and no model.
@@ -1084,13 +1084,13 @@ A review that opens the owner gate blocks the order with each screenshot and moc
 Only a reply whose first line is exactly an answer and the current code passes an owner gate, and a revision needs directions; any other reply or grant is refused and changes nothing.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/owner-gate.ts:107-116`, `packages/cli/src/db/owner-gates.ts` (`answerOwnerGate`), `packages/cli/src/db/owner-gates.ts` (`reopenDelegated`)
-- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-14
 No one, the owner included, merges an order in a gated lane without the affirmative answer to its latest review, and an attempt started after the gate opened voids that answer.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/db/owner-gates.ts` (`ownerGateRefusal`), `packages/cli/src/db/merges.ts` (`mergeRefusal`)
-- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-15
 What lands is what the owner approved: a changed diff, evidence file or mockup stops the landing, and a clean rebase does not.

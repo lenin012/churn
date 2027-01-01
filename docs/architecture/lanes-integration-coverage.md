@@ -13,13 +13,13 @@ This ledger inventories the original registrations in `packages/cli/test/integra
 | s1 subtotal | 34 / 366 | 38 / 410.6 | 34 / approximately 393.0 |
 | architecture-lane | 3 / 38 | 3 / 37.8 | 1 / 18.3 |
 | integration-worker | 4 / 67 | 4 / 66.9 | 3 / 46.2 |
-| lane-owner-gate | 16 / 122 | 16 / 121.7 | 7 / approximately 59.2 |
+| lane-owner-gate | 16 / 122 | 16 / 121.7 | 3 / approximately 59.2 |
 | lanes | 1 / 23 | 1 / 22.9 | 1 / 22.9 |
 | studio-layout-lane | 8 / 111 | 8 / 110.7 | 5 / 76.7 |
-| s2 actual subtotal | 32 / 361 | 32 / 360.1 | 17 / approximately 223.4 |
-| All nine actual | 66 / 727 | 70 / 770.7 | 51 / approximately 616.4 |
+| s2 actual subtotal | 32 / 361 | 32 / 360.1 | 13 / approximately 223.4 |
+| All nine actual | 66 / 727 | 70 / 770.7 | 47 / approximately 616.4 |
 
-Four process-free owner-gate registrations remain in integration pending their unit move in task 9. The assessment's projection after that move is 3 owner-gate, 13 s2 and 47 total cases; its rounded timing remains approximately 59.2, 223.4 and 616.4 seconds respectively because those four record cases have negligible estimated time. The rounded s2 rows sum to 223.3; totals are assessment estimates and include rounding. The archive was unavailable in this checkout.
+The assessment estimates approximately 59.2, 223.4 and 616.4 seconds for owner-gate, s2 and all nine respectively; the four moved record cases have negligible estimated time. The rounded s2 rows sum to 223.3; totals are assessment estimates and include rounding. The archive was unavailable in this checkout.
 
 Against the logged original, the projected reduction is approximately 136.7 aggregate case seconds in s2 and 154.3 across both slices; the projected total is approximately 110.6 seconds below the historical baseline. The original exceeded that baseline by four cases and approximately 43.7 seconds, all in s1; the cause is unestablished. The 66 registrations after s1 have a different composition from the historical 66. These figures are from the archived parallel run of release `7932b5c` on another commit. They do not measure wall-clock savings or the cost of added unit and rules tests.
 
@@ -39,13 +39,13 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 
 ### Slice s2 assessment
 
-The s1 verdicts above and below remain in force. The s2 inventory records the current tree; four owner-gate record cases remain pending task 9. Mixed cases retain every variant in this slice.
+The s1 verdicts above and below remain in force. The s2 inventory records the current tree. Mixed cases retain every variant in this slice.
 
 1. **Owner-gate duplicates:** five live cases were removed after direct owner-gate prompt and record coverage was added in `packages/cli/test/unit/lane-gate-coverage.test.ts`; rules and retained live flows provide the additional evidence identified in the inventory.
 2. **Studio environments:** the station and landing rules now assert shared and lane environments with and without a plan, and absence for an order without a lane. The real process reading both variables remains in `evidence removed after a pass on the same commit fails the next run, and other passes are reused`.
 3. **Integration worker at merge level:** the inventory maps line turn, selected files, station proof and whole-check landing to the surviving rules; real process waiting and a real layered merge remain.
 4. **Architecture shared-check failure:** the inventory maps check selection, proof reuse, failure event, unchanged target and blocked state to surviving rules. The unchanged target excludes the order's report; real Studio failed landings remain.
-5. **Process-free records and declarations:** four owner-gate record cases and the two shipped blueprint declarations moved to `packages/cli/test/unit/lane-gate-coverage.test.ts`. Four record cases remain in integration pending task 9. Studio fixture route parity remains in its live flow.
+5. **Process-free records and declarations:** eight owner-gate record cases and the two shipped blueprint declarations moved to `packages/cli/test/unit/lane-gate-coverage.test.ts`. Studio fixture route parity remains in its live flow.
 6. **Catalogue and ledger — fix now:** reconcile every original title against the eventual diff in both directions, verify retained plus removed equals each original count, and cite exact surviving titles for every removal. Audit affected catalogue citations and counts only against actual assertions, including holds and lanes-15/16; repair the two affected links in `prune-cli-integration-tests.md`. Preserve the s1 inventories and their verdicts. The assessment projects 32 s2 registrations to 13 and approximately 136.7 aggregate case seconds saved; these are estimates from a parallel run of release `7932b5c` on another commit, not measured wall time. The cost of replacement tests is unmeasured.
 7. **Mixed variants — follow-up, not submitted:** map every evidence-file and extra-commit assertion in `packages/cli/test/integration/lane-owner-gate.test.ts`, `changed evidence, mockup or commits stop the landing, and a clean rebase does not`, to lanes-15; map reviewer and ordinary-implementer variants in `packages/cli/test/integration/integration-worker.test.ts`, `the role in another lane, an ordinary implementer and a reviewer keep their limits`, to orders-15/16. Trim only after equivalent proof, preserving real Git rebases and the other-named-lane variant.
 8. **Remaining gaps — follow-up requests, not submitted:**
@@ -55,7 +55,7 @@ The s1 verdicts above and below remain in force. The s2 inventory records the cu
 
 ### s2 base inventory
 
-The 32 registrations below are the original s2 base. Paths `I/`, `R/` and `U/` mean `packages/cli/test/integration/`, `packages/cli/test/rules/` and `packages/cli/test/unit/` respectively. The original totals reconcile as architecture 1 retained + 2 removed, integration worker 3 + 1, owner gate 7 + 9, lanes 1 + 0, and Studio 5 + 3. The Studio declaration was split: repository assertions moved to unit while fixture route parity remains in the live hand-in case.
+The 32 registrations below are the original s2 base. Paths `I/`, `R/` and `U/` mean `packages/cli/test/integration/`, `packages/cli/test/rules/` and `packages/cli/test/unit/` respectively. The original totals reconcile as architecture 1 retained + 2 removed, integration worker 3 + 1, owner gate 3 + 13, lanes 1 + 0, and Studio 5 + 3. The Studio declaration was split: repository assertions moved to unit while fixture route parity remains in the live hand-in case.
 
 #### architecture-lane.test.ts (3)
 
@@ -90,10 +90,10 @@ The 32 registrations below are the original s2 base. Paths `I/`, `R/` and `U/` m
 | anything but a valid reply is refused and writes nothing | Covered: moved whole to `U/lane-gate-coverage.test.ts`, `anything but a valid reply is refused and writes nothing`. |
 | a revision's answer is no request for another reading, and does not permit a merge | Covered: moved whole to `U/lane-gate-coverage.test.ts`, `a revision's answer is no request for another reading, and does not permit a merge`. |
 | no other way of going on permits a merge | Covered: moved whole to `U/lane-gate-coverage.test.ts`, `no other way of going on permits a merge`. |
-| a later attempt or review voids the approval | Kept: record assertions pending the task 9 unit move. |
-| one order's code does nothing for another, and an order without a gate is as before | Kept: cross-order code and ungated record assertions pending the task 9 unit move. |
-| the digest covers the manifest, each screenshot and each mockup, all inside their roots | Kept: evidence digest and path refusals pending the task 9 unit move. |
-| the gate is read from the review stage, and its reason tells the exact reply | Kept: gate declaration and exact reason pending the task 9 unit move. |
+| a later attempt or review voids the approval | Covered: moved whole to `U/lane-gate-coverage.test.ts`, `a later attempt or review voids the approval`. |
+| one order's code does nothing for another, and an order without a gate is as before | Covered: moved whole to `U/lane-gate-coverage.test.ts`, `one order's code does nothing for another, and an order without a gate is as before`. |
+| the digest covers the manifest, each screenshot and each mockup, all inside their roots | Covered: moved whole to `U/lane-gate-coverage.test.ts`, `the digest covers the manifest, each screenshot and each mockup, all inside their roots`. |
+| the gate is read from the review stage, and its reason tells the exact reply | Covered: moved whole to `U/lane-gate-coverage.test.ts`, `the gate is read from the review stage, and its reason tells the exact reply`. |
 
 #### lanes.test.ts (1)
 
