@@ -1,9 +1,61 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tmpdir } from "node:os";
-import { createDriverMcpHandler, driverDiff, driverFloorDigest, driverOrder, driverRequest } from "../../src/driver-mcp.ts";
-import type { RequestRow } from "../../src/db.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { FactoryDefinition } from "@churn/contracts";
+import { createDriverMcpHandler, driverComparison, driverDiff, driverFloorDigest, driverOrder, driverRequest, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
+
+test("comparison resolves ordinary, feature slice and feature landing targets from records", async () => {
+  const root = mkdtempSync(join(tmpdir(), "driver-comparison-"));
+  try {
+    const path = join(root, "state.sqlite");
+    const db = openDb(path);
+    const make = (slug: string) => createOrder(db, {
+      factory: "t", repo: root, slug, title: slug, goal: "g", direct: true, definitionHash: "h", lane: "docs",
+    }).orderId;
+    const ordinary = make("ordinary");
+    const slice = make("slice");
+    const landing = make("landing");
+    const request = createRequest(db, { repo: root, text: "feature" });
+    db.prepare("INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(request, root, "feature", "feature-branch", "{}", "now", landing);
+    db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, ?)").run(slice, request, "slice");
+    db.close();
+    const definition = { merge: { target: "release", policy: "auto" }, roles: {},
+      lanes: { docs: { start: "write", stages: {}, checks: {} } } } as unknown as FactoryDefinition;
+    const deps = { dbPath: () => path, definition: async () => definition };
+    for (const [id, branch, target] of [
+      [ordinary, "churn/ordinary", "release"], [slice, "churn/slice", "feature-branch"],
+      [landing, "churn/landing", "release"],
+    ]) {
+      assert.deepEqual(await driverComparison(id!, root, deps), { repo: root, branch, target });
+    }
+    await assert.rejects(driverComparison(ordinary, tmpdir(), deps), /outside/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("request lookup reads snapshots in store order without changing requests", () => {
+  const root = mkdtempSync(join(tmpdir(), "driver-request-"));
+  try {
+    const path = join(root, "shared.sqlite");
+    const db = openDb(path);
+    const id = createRequest(db, { repo: "/repo", text: "original" });
+    db.close();
+    const dirs = [{ db: path }] as Parameters<typeof readDriverRequest>[1];
+    assert.equal(readDriverRequest(id, dirs).text, "original");
+    assert.throws(() => readDriverRequest("missing", dirs), /no request/);
+    const again = openDb(path);
+    assert.equal(again.prepare("SELECT text FROM requests WHERE request_id = ?").get(id)?.text, "original");
+    again.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("driver registers its project MCP server and preserves launch settings and arguments", () => {
   const ownerHook = { hooks: [{ type: "command", command: "owner" }] };

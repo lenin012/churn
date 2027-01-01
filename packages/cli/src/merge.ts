@@ -1,7 +1,6 @@
 // `churn merge`: lands a work order whose tasks have all passed, as the very commit that its checks passed on.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { realpathSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
@@ -79,23 +78,6 @@ export function landingDefinition({ orderId, lane }: Order, definition: FactoryD
       next: `Restore the lane "${lane}" and run \`churn merge ${orderId}\`, or hand in a replacement order` +
         (ids.length ? " on one of the listed lanes" : ""),
     });
-  }
-}
-
-function landingTarget(feature: ReturnType<typeof featureOf>, definition: FactoryDefinition) {
-  return feature?.target ?? definition.merge.target;
-}
-
-/** Resolve the same recorded order and target used by the merge command. */
-export async function mergeComparison(orderId: string, repo: string) {
-  const db = openDb(pathsOfOrder(orderId).db);
-  try {
-    const order = orderById(db, orderId);
-    if (realpathSync(order.repo) !== realpathSync(repo)) throw new Error("order is outside the bound project");
-    const definition = landingDefinition(order, (await loadFactory(order.repo, undefined, { wt: false })).definition);
-    return { repo: order.repo, branch: order.branch, target: landingTarget(featureOf(db, orderId), definition) };
-  } finally {
-    db.close();
   }
 }
 
@@ -520,7 +502,7 @@ async function land(
   const first = await loadFactory(order.repo);
   let definition = landingDefinition(order, first.definition);
   const feature = featureOf(db, order.orderId);
-  const targetName = () => landingTarget(feature, definition);
+  const targetName = () => feature?.target ?? definition.merge.target;
   const refuseUnreviewedSlice = () => {
     if (feature && !reviewRole(definition)) throw new Error("a slice lands only in a factory with a review stage");
   };

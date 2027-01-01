@@ -42,6 +42,8 @@ test("hold, release and cancellation relay commands and guard feature previews",
   assert.equal(await relay(project, preview), "cancelled");
   assert.deepEqual(calls.at(-1), ["cancel", "o", {}]);
   await assert.rejects(relay(project, { ...preview, confirm: true }), /fresh key/);
+  await relay(project, { ...preview, key: "second-preview" });
+  await assert.rejects(relay(project, { ...preview, confirm: true }), /fresh key/);
   await assert.rejects(relay(project, { operation: "cancel", id: "other", key: "wrong", confirm: true }), /requires a preview/);
   members = ["o"];
   await assert.rejects(relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), /targets changed/);

@@ -6,16 +6,30 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { driverProject } from "./driver-project.ts";
-import { requestRevision, cancelTargets, openDbForReading, readSnapshot, type RequestRow } from "./db.ts";
-import { pathsOfOrder } from "./state.ts";
+import { requestRevision, requestRows, cancelTargets, featureOf, orderById, openDbForReading, readSnapshot, type RequestRow } from "./db.ts";
+import { dbDirs, pathsOfOrder } from "./state.ts";
 import { curateRequest, fullRequest, curateNew, curateAnswer, curateHandIn } from "./curate.ts";
-import { merge, mergeComparison } from "./merge.ts";
+import { merge, landingDefinition } from "./merge.ts";
+import { loadFactory } from "./start.ts";
 import { say, hold, release, cancel } from "./order.ts";
 import { orderGit } from "./order-git.ts";
 
 type Project = Awaited<ReturnType<typeof driverProject>>;
 type Name = "floor" | "order" | "request" | "diff" | "relay";
 type Arguments = Record<string, string | boolean>;
+
+export function readDriverRequest(id: string, dirs = dbDirs()): RequestRow {
+  for (const paths of dirs) {
+    const db = openDbForReading(paths.db);
+    try {
+      const row = readSnapshot(db, () => requestRows(db).find((request) => request.requestId === id));
+      if (row) return row;
+    } finally {
+      db.close();
+    }
+  }
+  throw new Error(`no request ${id}`);
+}
 
 export function driverRequestRelay(deps: {
   lookup: typeof curateRequest;
@@ -85,6 +99,7 @@ export function driverOrderRelay(deps: {
 }) {
   const replay = driverRelayReplay<unknown>();
   const previews = new Map<string, { key: string; members: string[] }>();
+  const previewKeys = new Set<string>();
   return async (project: Project, args: Arguments) => {
     const id = args.id as string;
     const roster = await deps.lookup();
@@ -97,7 +112,7 @@ export function driverOrderRelay(deps: {
     if (args.operation === "release") return replay("release", args.key as string, () => deps.release!(id));
     if (args.operation === "cancel") {
       const key = args.key as string;
-      if (args.confirm === true && previews.get(id)?.key === key) throw new Error("confirmation requires a fresh key");
+      if (args.confirm === true && previewKeys.has(key)) throw new Error("confirmation requires a fresh key");
       return replay("cancel", key, async () => {
         const targets = deps.targets!(id);
         const members = targets.orders.map(({ orderId }) => orderId).sort();
@@ -111,7 +126,10 @@ export function driverOrderRelay(deps: {
           return result;
         }
         const result = await deps.cancel!(id, {});
-        if (targets.feature) previews.set(id, { key, members });
+        if (targets.feature) {
+          previewKeys.add(key);
+          previews.set(id, { key, members });
+        }
         return result;
       });
     }
@@ -194,6 +212,23 @@ async function readDriverRoster(): Promise<Roster> {
     [fileURLToPath(new URL("./main.ts", import.meta.url)), "roster", "--json"],
     { maxBuffer: 10 * 1024 * 1024 });
   return JSON.parse(stdout) as Roster;
+}
+
+export async function driverComparison(orderId: string, repo: string, deps = {
+  dbPath: (id: string) => pathsOfOrder(id).db,
+  definition: async (path: string) => (await loadFactory(path, undefined, { wt: false })).definition,
+}) {
+  const db = openDbForReading(deps.dbPath(orderId));
+  let record: { order: ReturnType<typeof orderById>; feature: ReturnType<typeof featureOf> };
+  try {
+    record = readSnapshot(db, () => ({ order: orderById(db, orderId), feature: featureOf(db, orderId) }));
+  } finally {
+    db.close();
+  }
+  const { order, feature } = record;
+  if (realpathSync(order.repo) !== realpathSync(repo)) throw new Error("order is outside the bound project");
+  const definition = landingDefinition(order, await deps.definition(order.repo));
+  return { repo: order.repo, branch: order.branch, target: feature?.target ?? definition.merge.target };
 }
 
 export function driverDiff(
@@ -329,7 +364,7 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
 }
 
 export async function driverMcp(repo: string): Promise<void> {
-  const relay = driverRequestRelay({ lookup: curateRequest, newRequest: curateNew, answer: curateAnswer,
+  const relay = driverRequestRelay({ lookup: readDriverRequest, newRequest: curateNew, answer: curateAnswer,
     handIn: curateHandIn, stateDir: statePaths(process.env).root });
   const orderRelay = driverOrderRelay({ lookup: readDriverRoster,
     reply: (id, file, key) => captureRelay(() => say(id, file, key)),
@@ -346,10 +381,10 @@ export async function driverMcp(repo: string): Promise<void> {
       ? orderRelay(project, args) : captureRelay(() => relay(project, args)),
     floor: async (project, args) => driverFloorDigest(await readDriverFloor(project.repo), args.full === true),
     order: async (project, args) => driverOrder(project.repo, await readDriverRoster(), args.id as string, args.full === true),
-    request: (project, args) => driverRequest(project.repo, curateRequest(args.id as string), args.full === true),
+    request: (project, args) => driverRequest(project.repo, readDriverRequest(args.id as string), args.full === true),
     diff: async (project, args) => {
       driverOrder(project.repo, await readDriverRoster(), args.id as string, false);
-      return driverDiff(await mergeComparison(args.id as string, project.repo), args.file as string | undefined);
+      return driverDiff(await driverComparison(args.id as string, project.repo), args.file as string | undefined);
     },
   });
   process.stdout.on("error", () => {});
