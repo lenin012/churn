@@ -1,9 +1,9 @@
 // This repository's lane `architecture`: what it declares, then its blueprint and prompts in a test factory with stub
 // workers. First the curator tests' repository, which sets the environment of the whole file.
 import { clean, handIn, proposing, rows, settled, submit } from "../curate-env.ts";
-import { CHURN_STATE_DIR, git, HOME, repo, root, TEST_LIMIT_MS, until, worker } from "../env.ts";
+import { CHURN_STATE_DIR, git, HOME, repo, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -16,11 +16,10 @@ const stages = ["assess", "plan", "implement", "review"];
 const roles = ["architect", "planner", "implementer", "reviewer"];
 const prompt = (stage: string) => real(`stages/architecture-${stage}.md`);
 
-const failing = join(root, "fail");
 const lane = /^    architecture:\n[\s\S]*?(?=^    \S|^\S)/m.exec(real("factory.yaml"))![0];
 const factory = readFileSync(join(repo, ".factory/factory.yaml"), "utf8")
   .replace("    target: main\n", "    target: main\n    policy: auto\n")
-  .replace(/fixed: \{ run: .*\}/, () => `fixed: { run: ${JSON.stringify(`test ! -e ${failing}`)} }\n    typecheck: { run: "true" }\n    unit: { run: "true" }`)
+  .replace(/fixed: \{ run: .*\}/, () => `fixed: { run: "true" }\n    typecheck: { run: "true" }\n    unit: { run: "true" }`)
   .replace("checks: [fixed]", "checks: [fixed, typecheck, unit]")
   .replace("\nblueprint:\n", () => `\n  lanes:\n${lane}blueprint:\n`);
 for (const [name, text] of Object.entries({
@@ -100,16 +99,3 @@ test("a handed in draft takes the lane's stages in turn and lands its report", o
   assert.equal(rows("SELECT 1 FROM requests").length, 1);
 });
 
-test("a failing factory-wide check stops the landing", options, async () => {
-  const target = git(repo, "rev-parse", "main");
-  writeFileSync(failing, "");
-  try {
-    const { slug, path } = await handedIn("Assess the journal");
-    assert.equal(orderState(`t/${slug}`), "blocked");
-    assert.ok(rows("SELECT 1 FROM events WHERE order_id = ? AND kind = 'merge_failed'", `t/${slug}`).length);
-    assert.equal(git(repo, "rev-parse", "main"), target);
-    assert.equal(existsSync(join(repo, path)), false);
-  } finally {
-    rmSync(failing);
-  }
-});

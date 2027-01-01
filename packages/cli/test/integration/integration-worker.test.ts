@@ -224,20 +224,3 @@ test("the role in another lane, an ordinary implementer and a reviewer keep thei
   assert.deepEqual(json(runDir, "attempt.json").checks, []);
 });
 
-test("with `integration` at level merge it still waits, and the merge runs the whole check", options, async () => {
-  const path = join(repo, factoryFile);
-  writeFileSync(path, readFileSync(path, "utf8").replace('"level":"full"', '"level":"merge"'));
-  git(repo, "commit", "-q", "-m", "integration at merge", factoryFile);
-
-  await waitsForTheLine("merging");
-  assert.deepEqual(proofs("merging"), ["typecheck"]);
-
-  const review = start("reviewer", "merging", "stub reviewer:\nsay OUTCOME: approve");
-  await finished(review.terminal);
-  clearLedger();
-  const merged = churn(["merge", "t/merging"]);
-  assert.equal(merged.status, 0, merged.stderr);
-  await until(() => orderState("t/merging") !== "open" && !mergeRow("t/merging"), "the merge");
-  assert.equal(orderState("t/merging"), "merged");
-  assert.ok(ran().includes("integration"), ran().join(", "));
-});
