@@ -77,7 +77,7 @@ ${integrationLane()}blueprint:
 sourceRepo(repo, { ".factory/factory.yaml": factory, ...integrationWorker });
 // For the source's own code, which makes the first update.
 symlinkSync(fileURLToPath(new URL("../../../../node_modules", import.meta.url)), join(repo, "node_modules"));
-const made = spawnSync(process.execPath, [mainOf(repo), "update"], { cwd: repo, encoding: "utf8" });
+const made = spawnSync(process.execPath, [mainOf(repo), "update", "--commit", "refs/heads/main"], { cwd: repo, encoding: "utf8" });
 assert.equal(made.status, 0, made.stderr);
 
 const lines = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").trim().split("\n") : []);
@@ -121,7 +121,7 @@ async function passed(restarted = 0) {
 }
 
 function update() {
-  const child = spawn(process.execPath, [cli, "update"], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [cli, "update", "--commit", mainHead()], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   const output = { stdout: "", stderr: "" };
   child.stdout.on("data", (chunk) => (output.stdout += chunk));
   child.stderr.on("data", (chunk) => (output.stderr += chunk));
