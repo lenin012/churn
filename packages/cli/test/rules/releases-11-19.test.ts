@@ -36,6 +36,8 @@ const fresh = () => ({
   changed: false,
   /** How the candidate answers `release-info`. */
   info: { status: 0, stdout: "" },
+  /** Whether an update is resolving its explicit revision. */
+  updating: false,
 });
 let world = fresh();
 
@@ -62,7 +64,7 @@ function git(args: string[]): string {
   if (command === "fetch" && world.failing.has("fetch")) throw new Error("the source has no such commit");
   if (command === "fetch" || command === "checkout") return "";
   if (command === "rev-parse") {
-    if (rest[0] === "--verify") assert.deepEqual(rest, ["--verify", "--end-of-options", `${commit}^{commit}`]);
+    if (world.updating && rest[0] === "--verify") assert.deepEqual(rest, ["--verify", "--end-of-options", `${commit}^{commit}`]);
     return `${commit}\n`;
   }
   if (command === "for-each-ref") return "";
@@ -137,7 +139,14 @@ const { backupDir, opens, restoreDatabase, rollBack, take } = await import("../.
 const { update: updateRuntime } = await import("../../src/release-update.ts");
 const { dbDirs } = await import("../../src/state.ts");
 
-const update = updateRuntime;
+const update = async (options: Parameters<typeof updateRuntime>[0]) => {
+  world.updating = true;
+  try {
+    return await updateRuntime(options);
+  } finally {
+    world.updating = false;
+  }
+};
 
 const release = (id: string, schema: string[]) => ({ id, commit: `commit-of-${id}`, schema });
 const taken = (id: string, schema: string[]) => ({ ...release(id, schema), takenAt: "2026-01-01T00:00:00.000Z" });
