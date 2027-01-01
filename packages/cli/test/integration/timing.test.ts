@@ -373,7 +373,7 @@ function report(...args: string[]) {
 // Last, so that the orders that it adds are in no earlier listing.
 test("with a Codex attempt, timing and the report split the runs by their recorded harness", () => {
   const before = JSON.parse(report("--json")).usage.window;
-  assert.ok(!("byHarness" in before));
+  assert.ok(before.byHarness.unclassified);
 
   const db = openDb(database);
   order(db, "harness", 100, [two, 111]);
@@ -410,7 +410,7 @@ test("with a Codex attempt, timing and the report split the runs by their record
   const { byHarness, byRole, runs } = JSON.parse(report("--json")).usage.window;
   assert.equal(runs, before.runs + 5);
   // The curator and foreman runs are no attempts.
-  assert.equal(Object.values<any>(byHarness).reduce((sum, harness) => sum + harness.runs, 0),
+  assert.equal(Object.values<any>(byHarness).reduce((sum, harness) => sum + (harness.runs ?? 0), 0),
     runs - byRole.curator.runs - byRole.foreman.runs);
   const { codex } = byHarness;
   assert.deepEqual(

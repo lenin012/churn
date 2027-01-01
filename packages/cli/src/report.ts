@@ -302,6 +302,12 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
   const lanes = [...new Set(groups.map((group) => group.lane))]
     .sort((a, b) => (a === null ? -1 : b === null ? 1 : a < b ? -1 : 1));
   const starts = reworkStarts(histories);
+  const landingGroups = (start: number, end: number) => histories.flatMap((group) => {
+    const found = landingIn(group.orders, start, end);
+    if (!found.inWindow && !found.undated) return [];
+    return [{ id: group.key, title: titleOf(group.orders), orderId: found.landing!.orderId,
+      runs: group.runs, firstPass: landingMetrics(found.landing).firstPass, undated: found.undated }];
+  });
   /** Only the usage of the window before. */
   const before = () => {
     const start = from - (to - from);
@@ -310,7 +316,7 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     return {
       from: new Date(start).toISOString(),
       to: new Date(from).toISOString(),
-      usage: { window: usageWindow(runs, starts, landed, restoredIn(found), start, from, card) },
+      usage: { window: usageWindow(runs, starts, landed, restoredIn(found), start, from, card, landingGroups(start, from)) },
     };
   };
   return {
@@ -320,7 +326,8 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     overall,
     lanes: lanes.map((lane) => ({ lane, ...summaryOf(groups.filter((group) => group.lane === lane)) })),
     fullRuns,
-    usage: usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups),
+    usage: usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups,
+      landingGroups(from, to)),
     ...(previous && { previous: before() }),
   };
 }

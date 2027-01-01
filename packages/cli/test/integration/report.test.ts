@@ -733,6 +733,96 @@ test("a repository with only requests has its curator runs, and no price per lan
   assert.deepEqual([runs, listPriceUsd, ordersLanded, listPriceUsdPerLanding, rework.runs], [1, 10, 0, null, 0]);
 });
 
+test("landing cohorts price lifetime worker attempts and include undated landings", () => {
+  const found = reportOf("/partly", ms(0), ms(100));
+  const cohort = found.usage.window.byHarness.unclassified!;
+  assert.equal(cohort.ordersLanded, 3);
+  assert.equal(cohort.listPriceUsdPerLanding, 15);
+  assert.equal(cohort.partialPriceLandings, 1);
+  assert.equal(cohort.unpricedLandings, 1);
+  assert.equal(found.usage.settledOrders.landingsByHarness.unclassified!.length, 3);
+  const undated = reportOf("/undated", ms(0), ms(100)).usage.window.byHarness.unclassified!;
+  assert.equal(undated.ordersLanded, null);
+  assert.equal(undated.listPriceUsdPerLanding, null);
+  assert.equal(undated.undatedGroups, 1);
+});
+
+test("harness comparisons include retries, lifetime cost, first pass and previous windows", () => {
+  const db = openDb(database);
+  for (const [slug, minute] of [["hc-claude", 30], ["hc-codex", 20], ["hc-empty", 25]] as const) {
+    order(db, slug, { repo: "/harness-cohorts", merged: ["x", minute] });
+  }
+  attempt(db, "hc-claude", 2, null, { to: 5 });
+  attempt(db, "hc-claude", 11, null, { to: 12, k: 2, result: "failed" });
+  attempt(db, "hc-claude", 12, null, { to: 13, k: 3, result: "not_started" });
+  attempt(db, "hc-codex", 10, null, { to: 20 });
+  stored(db, "hc-claude", "x", 1, false);
+  stored(db, "hc-codex", "x", 1, true);
+  db.exec(`UPDATE attempts SET harness = 'claude-code', model = 'main', input_tokens = 1000000,
+    cache_read_tokens = 0, cache_creation_tokens = 0, output_tokens = 0, refused_calls = 0
+    WHERE attempt_id = 'hc-claude/implementer/1';
+    UPDATE attempts SET harness = 'claude-code' WHERE attempt_id = 'hc-claude/implementer/2';
+    UPDATE attempts SET harness = 'codex', model = 'main', input_tokens = 1000000,
+    cache_read_tokens = 0, cache_creation_tokens = 0, output_tokens = 0, refused_calls = 2
+    WHERE attempt_id = 'hc-codex/implementer/1'`);
+  db.close();
+  const found = reportOf("/harness-cohorts", ms(20), ms(40), twoModels, true);
+  const claude = found.usage.window.byHarness["claude-code"]!;
+  const codex = found.usage.window.byHarness.codex!;
+  assert.deepEqual([claude.runs, claude.runsByTask, claude.refusedCalls, claude.missingRefusalRuns],
+    [0, {}, null, 0]);
+  assert.deepEqual([claude.ordersLanded, claude.firstPassYield, claude.listPriceUsdPerLanding, claude.partialPriceLandings],
+    [1, 0, 2, 1]);
+  assert.deepEqual([codex.runs, codex.refusedCalls, codex.ordersLanded, codex.firstPassYield], [1, 2, 1, 1]);
+  assert.equal(found.usage.window.byHarness.unclassified!.ordersLanded, 1);
+  const previous = found.previous!.usage.window.byHarness["claude-code"]!;
+  assert.deepEqual([previous.runs, previous.refusedCalls, previous.missingRefusalRuns, previous.runsByTask],
+    [2, 0, 1, { "t/hc-claude#1": 2 }]);
+  assert.match(reportText(found), /listPriceUsdPerLanding: \$2\.00/);
+});
+
+test("feature landing cohorts use every worker and unknown harness overrides mixed", () => {
+  const db = openDb(database);
+  for (const name of ["mixed", "unknown"]) {
+    const feature = `cohort-${name}`;
+    request(db, feature, 0, "handed_in", "/feature-cohorts");
+    for (const [suffix, minute] of [["slice", 15], ["land", 30]] as const) {
+      order(db, `${feature}-${suffix}`, { repo: "/feature-cohorts", merged: ["x", minute] });
+    }
+    db.prepare(`INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
+      VALUES (?, '/feature-cohorts', ?, 'target', '{}', ?, ?)`).run(feature, feature, at(0), `t/${feature}-land`);
+    db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, 'slice')")
+      .run(`t/${feature}-slice`, feature);
+    attempt(db, `${feature}-slice`, 2, null, { to: 5 });
+    attempt(db, `${feature}-land`, 20, null, { to: 22 });
+    if (name === "unknown") attempt(db, `${feature}-land`, 23, null, { to: 24, k: 2 });
+    if (name === "mixed") restoredValue(db, `${feature}-land`, "x", "first_pass", 1);
+    stored(db, `${feature}-land`, "x", 1, name === "mixed" ? false : null);
+    db.prepare(`UPDATE attempts SET harness = 'claude-code', model = 'main', input_tokens = 1000000,
+      cache_read_tokens = 0, cache_creation_tokens = 0, output_tokens = 0 WHERE attempt_id = ?`)
+      .run(`${feature}-slice/implementer/1`);
+    db.prepare(`UPDATE attempts SET harness = 'codex', model = 'main', input_tokens = 1000000,
+      cache_read_tokens = 0, cache_creation_tokens = 0, output_tokens = 0 WHERE attempt_id = ?`)
+      .run(`${feature}-land/implementer/1`);
+  }
+  db.close();
+  const found = reportOf("/feature-cohorts", ms(10), ms(40), twoModels, true);
+  const { mixed, unclassified, codex } = found.usage.window.byHarness;
+  assert.deepEqual([mixed!.ordersLanded, mixed!.firstPassYield, mixed!.listPriceUsdPerLanding], [1, 0, 4]);
+  assert.ok(!("runs" in mixed!));
+  assert.deepEqual([unclassified!.ordersLanded, unclassified!.firstPassYield, unclassified!.firstPassUnknownGroups,
+    unclassified!.listPriceUsdPerLanding, unclassified!.partialPriceLandings], [1, null, 1, 4, 1]);
+  assert.deepEqual([codex!.runs, codex!.ordersLanded, codex!.runsByTask],
+    [2, 0, { "t/cohort-mixed-land#1": 1, "t/cohort-unknown-land#1": 1 }]);
+  const entries = found.usage.settledOrders.landingsByHarness;
+  assert.deepEqual([entries.mixed![0]!.id, entries.mixed![0]!.listPriceUsd, entries.mixed![0]!.partial],
+    ["cohort-mixed", 4, false]);
+  assert.deepEqual([entries.unclassified![0]!.id, entries.unclassified![0]!.unpricedRuns], ["cohort-unknown", 1]);
+  assert.deepEqual([found.usage.window.listPriceUsd, found.usage.window.listPriceUsdPerLanding], [4, 2]);
+  assert.equal(found.previous!.usage.window.byHarness["claude-code"]!.runs, 2);
+  assert.match(reportText(found), /mixed:\n\s+ordersLanded: 1\n\s+firstPassYield: 0/);
+});
+
 test("the usage text rounds dollars and labels partial figures", () => {
   const text = reportText(reportOf("/usage", ms(10), ms(40)));
   assert.match(text, /^to: .*\n\nUsage\n  basis: .*not a bill.*\n  window:\n    runs: 6\n/m);
@@ -1142,10 +1232,11 @@ test("without records the report is empty, and creates no state", () => {
   };
   assert.deepEqual(usage.window, {
     ...nothing, ordersLanded: 0, restoredLandingTimes: 0, listPriceUsdPerLanding: null, byRole: {}, byModel: {}, withoutModel: nothing,
-    failedAttempts: nothing, rework: nothing,
+    failedAttempts: nothing, rework: nothing, byHarness: {},
   });
   assert.deepEqual(usage.settledOrders, {
     undatedGroups: 0,
+    landingsByHarness: {},
     orders: [],
     landed: {
       groups: 0, listPriceUsd: null, tokens: null, listPriceUsdPerChangedLine: null, tokensPerChangedLine: null,

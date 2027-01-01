@@ -83,6 +83,25 @@ export interface SettledGroup {
   runs: Run[];
 }
 
+export interface LandingGroup {
+  id: string;
+  title: string;
+  orderId: string;
+  runs: Run[];
+  firstPass: boolean | null;
+  undated: boolean;
+}
+
+function landingEntries(groups: LandingGroup[], card: PriceCard) {
+  return groups.map(({ runs, ...group }) => {
+    const workers = runs.filter((run) => run.result !== null);
+    const harnesses = new Set(workers.map((run) => run.harness));
+    const harness = !workers.length || harnesses.has(null) || harnesses.has(undefined) ? "unclassified"
+      : harnesses.size > 1 ? "mixed" : workers[0]!.harness!;
+    return { ...group, harness, ...summarize(workers, card) };
+  });
+}
+
 const TOKEN_KINDS = ["input", "cacheRead", "cacheCreation", "output"] as const;
 const byKind = <T>(of: (kind: (typeof TOKEN_KINDS)[number]) => T) =>
   Object.fromEntries(TOKEN_KINDS.map((kind) => [kind, of(kind)]));
@@ -96,7 +115,7 @@ function spread(values: number[]) {
     : null;
 }
 
-function settledSection(groups: SettledGroup[], undatedGroups: number, card: PriceCard) {
+function settledSection(groups: SettledGroup[], undatedGroups: number, card: PriceCard, landings: ReturnType<typeof landingEntries>) {
   const settled = groups.toSorted((a, b) => (a.id < b.id ? -1 : 1))
     .map((group) => ({ ...group, summary: summarize(group.runs, card) }));
   type Settled = (typeof settled)[number];
@@ -120,6 +139,8 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
     undatedGroups,
     orders: settled.map(({ id, title, orderId, landed, changedLines, summary }) =>
       ({ id, title, orderId, landed, changedLines, ...summary })),
+    landingsByHarness: Object.fromEntries([...Map.groupBy(landings.filter((entry) => !entry.undated), (entry) => entry.harness)]
+      .sort(([a], [b]) => a.localeCompare(b))),
     landed: {
       groups: landed.length,
       listPriceUsd: spread(landed.flatMap((group) => group.summary.listPriceUsd ?? [])),
@@ -160,6 +181,7 @@ export function usageWindow(
   from: number,
   to: number,
   card: PriceCard,
+  landingGroups: LandingGroup[],
 ) {
   const ended = runs.filter((run) =>
     run.endedAt !== null && Date.parse(run.endedAt) >= from && Date.parse(run.endedAt) < to);
@@ -169,6 +191,8 @@ export function usageWindow(
   const parts = ended.flatMap(partRuns);
   // Only an attempt has a result, and a harness of its own.
   const attempts = ended.filter((run) => run.result !== null);
+  const landings = landingEntries(landingGroups, card);
+  const names = [...new Set([...attempts.map((run) => run.harness ?? "unclassified"), ...landings.map((entry) => entry.harness)])].sort();
   return {
     ...summary,
     ordersLanded,
@@ -181,16 +205,32 @@ export function usageWindow(
     // A curator run has no order, so it is never rework.
     rework: summaryOf(ended.filter((run) =>
       run.orderId !== null && Date.parse(run.startedAt) > (starts.get(run.orderId) ?? Infinity))),
-    // Only with Codex, so that the report of Claude alone stays as it was.
-    ...(attempts.some((run) => run.harness === "codex") && {
-      byHarness: byName(attempts, (run) => run.harness ?? "unclassified", (some) => ({
-        ...summaryOf(some),
+    byHarness: Object.fromEntries(names.map((name) => {
+      const some = attempts.filter((run) => (run.harness ?? "unclassified") === name);
+      const cohort = landings.filter((entry) => entry.harness === name);
+      const dated = cohort.filter((entry) => !entry.undated);
+      const passes = dated.flatMap((entry) => entry.firstPass === null ? [] : [entry.firstPass]);
+      const prices = dated.flatMap((entry) => entry.listPriceUsd === null ? [] : [entry.listPriceUsd]);
+      const refusals = some.flatMap((run) => run.refusedCalls === null ? [] : [run.refusedCalls]);
+      return [name, {
+        ...(name === "mixed" ? {} : { ...summaryOf(some),
         minutes: minutes(some.reduce((sum, run) => sum + Date.parse(run.endedAt!) - Date.parse(run.startedAt), 0)),
         coldRuns: some.filter((run) => run.resumed === 0).length,
         resumedRuns: some.filter((run) => run.resumed === 1).length,
         unclassifiedRuns: some.filter((run) => run.resumed !== 0 && run.resumed !== 1).length,
-      })),
-    }),
+        runsByTask: Object.fromEntries([...Map.groupBy(some.filter((run) => run.taskId !== undefined), (run) => run.taskId!)]
+          .sort(([a], [b]) => a.localeCompare(b)).map(([task, rows]) => [task, rows.length])),
+        refusedCalls: refusals.length ? refusals.reduce((sum, value) => sum + value, 0) : null,
+        missingRefusalRuns: some.length - refusals.length }),
+        ordersLanded: cohort.some((entry) => entry.undated) ? null : dated.length,
+        firstPassYield: passes.length ? Math.round(passes.filter(Boolean).length / passes.length * 10_000) / 10_000 : null,
+        firstPassUnknownGroups: dated.length - passes.length,
+        listPriceUsdPerLanding: cohort.some((entry) => entry.undated) ? null : mean(prices),
+        partialPriceLandings: dated.filter((entry) => entry.partial).length,
+        unpricedLandings: dated.length - prices.length,
+        undatedGroups: cohort.length - dated.length,
+      }];
+    })),
   };
 }
 
@@ -205,11 +245,12 @@ export function usageSection(
   card: PriceCard,
   settled: SettledGroup[],
   undatedGroups: number,
+  landingGroups: LandingGroup[],
 ) {
   return {
     basis: BASIS,
-    window: usageWindow(runs, starts, ordersLanded, restoredLandingTimes, from, to, card),
-    settledOrders: settledSection(settled, undatedGroups, card),
+    window: usageWindow(runs, starts, ordersLanded, restoredLandingTimes, from, to, card, landingGroups),
+    settledOrders: settledSection(settled, undatedGroups, card, landingEntries(landingGroups, card)),
   };
 }
 

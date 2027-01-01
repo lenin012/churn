@@ -7,6 +7,7 @@ import type { Records } from "./timing.ts";
 export type Run = RunTokens & {
   runId: string;
   role: string;
+  taskId?: string;
   orderId: string | null;
   requestId: string | null;
   startedAt: string;
