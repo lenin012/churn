@@ -25,14 +25,14 @@ test("issue requires a future expiry and only one live grant; revoke and expiry 
     assert.deepEqual(first.actions, ["answer", "hand_in", "reply", "hold", "release", "retire_task"]);
     assert.throws(() => issueDriverGrant(db, authority, until, now), /already has/);
     assert.equal(driverGrant(db, authority.repo, new Date(until))?.state, "expired");
-    assert.throws(() => authorizeDriverGrant(db, first.grantId, authority, new Date(until)), /expired/);
+    assert.throws(() => authorizeDriverGrant(db, first.grantId, authority, "hold", new Date(until)), /expired/);
     assert.equal(revokeDriverGrant(db, authority.repo, now).state, "revoked");
     const second = issueDriverGrant(db, authority, until, now);
     assert.notEqual(first.grantId, second.grantId);
-    assert.throws(() => authorizeDriverGrant(db, first.grantId, authority, now), /revoked/);
+    assert.throws(() => authorizeDriverGrant(db, first.grantId, authority, "hold", now), /revoked/);
     assert.equal(grantOperations(db, first.grantId).length, 2);
     assert.ok(issueDriverGrant(db, authority, "2027-01-03T00:00:00Z", new Date(until)));
-    assert.throws(() => authorizeDriverGrant(db, second.grantId, authority, now), /expired/);
+    assert.throws(() => authorizeDriverGrant(db, second.grantId, authority, "hold", now), /expired/);
   } finally { db.close(); }
 });
 
@@ -40,12 +40,22 @@ test("authorization compares the exact project, side, account and route", () => 
   const db = setup();
   try {
     const grant = issueDriverGrant(db, authority, until, now);
-    assert.equal(authorizeDriverGrant(db, grant.grantId, authority, now).grantId, grant.grantId);
+    assert.equal(authorizeDriverGrant(db, grant.grantId, authority, "hold", now).grantId, grant.grantId);
     for (const changed of [{ repo: "/other" }, { side: "personal" as const }, { account: "other" }, { route: "driver:other" },
       { route: "route" }]) {
-      assert.throws(() => authorizeDriverGrant(db, grant.grantId, { ...authority, ...changed }, now));
+      assert.throws(() => authorizeDriverGrant(db, grant.grantId, { ...authority, ...changed }, "hold", now));
     }
     assert.throws(() => revokeGrant(db, consoleAuthority, "revoke", grant.grantId, now), /dedicated/);
+  } finally { db.close(); }
+});
+
+test("authorization allows only the actions that the grant stores", () => {
+  const db = setup();
+  try {
+    const grant = issueDriverGrant(db, authority, until, now);
+    db.prepare("UPDATE grants SET actions = ? WHERE grant_id = ?").run(JSON.stringify(["release"]), grant.grantId);
+    assert.throws(() => authorizeDriverGrant(db, grant.grantId, authority, "hold", now), { code: "action" });
+    assert.equal(authorizeDriverGrant(db, grant.grantId, authority, "release", now).grantId, grant.grantId);
   } finally { db.close(); }
 });
 

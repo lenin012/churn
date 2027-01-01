@@ -6,7 +6,8 @@ import { assertAuthority, DelegationError, expiry, type Grant } from "./delegati
 import { driverProject } from "./driver-project.ts";
 import { pathsForNew } from "./state.ts";
 
-export const DRIVER_ACTIONS = ["answer", "hand_in", "reply", "hold", "release", "retire_task"];
+export const DRIVER_ACTIONS = ["answer", "hand_in", "reply", "hold", "release", "retire_task"] as const;
+export type DriverAction = typeof DRIVER_ACTIONS[number];
 
 export function driverAuthority(authority: Authority): Authority {
   return { ...authority, route: `driver:${authority.route}` };
@@ -28,7 +29,9 @@ export function driverGrant(db: Db, repo: string, now = new Date()): Grant | und
   return grant && { ...grant, state: driverGrantState(grant, now) };
 }
 
-export function authorizeDriverGrant(db: Db, grantId: string, authority: Authority, now = new Date()): Grant {
+export function authorizeDriverGrant(
+  db: Db, grantId: string, authority: Authority, action: DriverAction, now = new Date(),
+): Grant {
   const grant = grantById(db, grantId);
   if (!grant) throw new DelegationError("unknown_grant", `no grant ${grantId}`);
   if (!grant.route.startsWith("driver:") || !authority.route.startsWith("driver:") || grant.level !== "project") {
@@ -37,6 +40,7 @@ export function authorizeDriverGrant(db: Db, grantId: string, authority: Authori
   assertAuthority(grant, authority, ["repo", "side", "account", "route"]);
   const state = driverGrantState(grant, now);
   if (state !== "active") throw new DelegationError(state, `grant ${grantId} is ${state}`);
+  if (!grant.actions.includes(action)) throw new DelegationError("action", `grant ${grantId} does not allow ${action}`);
   return grant;
 }
 

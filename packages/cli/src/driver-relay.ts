@@ -3,22 +3,22 @@ import type { StatePaths } from "@churn/journal";
 import { assertGuard, handInDraft, type HandedIn } from "./curate.ts";
 import { assertGrantHandIn } from "./delegated-hand-in.ts";
 import { addAnswer, addInput, type Db, holdOrder, insertOperation, operationById, orderById, orderRevision, ownerHold, releaseOrder, requestRows, retireTask, transaction } from "./db.ts";
-import { authorizeDriverGrant, driverGrant } from "./driver-grant.ts";
+import { authorizeDriverGrant, type DriverAction, driverGrant } from "./driver-grant.ts";
 import type { wakeDetached } from "./detach.ts";
-import { releaseEnded, replyAuthority } from "./delegation.ts";
+import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
 import { canonical } from "./project-home.ts";
 
 type OrderInput = { id: string; key: string; revision: string; grantId?: string };
 type Answer = OrderInput & { text: string };
 
 function guardedDriverEffect(
-  db: Db, authority: Authority, input: OrderInput, action: string,
-  hash: string, effect: (grantId: string) => unknown, wake: () => void, target: "request" | "order" = "request",
+  db: Db, authority: Authority, input: OrderInput, action: DriverAction,
+  hash: string, effect: (grant: Grant) => unknown, wake: () => void, target: "request" | "order" = "request",
 ): unknown {
   const grant = input.grantId ? { grantId: input.grantId, state: "active" } : driverGrant(db, authority.repo);
   if (!grant || grant.state !== "active") throw new Error("No live driver grant; run the action yourself");
   const result = transaction(db, () => {
-    authorizeDriverGrant(db, grant.grantId, authority);
+    const live = authorizeDriverGrant(db, grant.grantId, authority, action);
     if (target === "request") assertGuard(db, input.id, { repo: authority.repo });
     else if (canonical(orderById(db, input.id).repo) !== canonical(authority.repo)) {
       throw new Error(`work order ${input.id} is not of ${authority.repo}`);
@@ -31,7 +31,7 @@ function guardedDriverEffect(
     }
     if (target === "request") assertGuard(db, input.id, { ifCurrent: input.revision });
     else if (orderRevision(db, input.id) !== input.revision) throw new Error(`work order ${input.id} has changed since it was read`);
-    const result = effect(grant.grantId);
+    const result = effect(live);
     insertOperation(db, { id: input.key, repo: authority.repo, grantId: grant.grantId, confirmationId: null,
       actor: "driver", model: null, action, target: input.id, revision: input.revision,
       inputHash: hash, outcome: "committed", result });
@@ -43,7 +43,7 @@ function guardedDriverEffect(
 
 export async function replyDriver(db: Db, authority: Authority, input: Answer, wake: () => void): Promise<unknown> {
   const reply = await replyAuthority(db, input.id);
-  return guardedDriverEffect(db, authority, input, "reply", digest([input.text]), (grantId) => {
+  return guardedDriverEffect(db, authority, input, "reply", digest([input.text]), ({ grantId }) => {
     const event = addInput(db, input.id, input.text, { blockedOnly: true, delegated: grantId });
     releaseEnded(db, input.id, reply);
     return { order: input.id, slug: orderById(db, input.id).slug, event };
@@ -92,13 +92,14 @@ export function retireTaskDriver(
 }
 
 export function answerDriver(db: Db, authority: Authority, input: Answer, wake: () => void): unknown {
-  return guardedDriverEffect(db, authority, input, "answer", digest([input.text]), (grantId) => {
+  return guardedDriverEffect(db, authority, input, "answer", digest([input.text]), ({ grantId, choices }) => {
     const row = requestRows(db).find((request) => request.requestId === input.id)!;
     const latest = row.entries.at(-1);
     const questions = latest?.questions;
     if (row.state !== "asked" || latest?.kind !== "questions" || !Array.isArray(questions) || !questions.length ||
-      questions.some((question) => !question || typeof question !== "object" || question.kind !== "behavior")) {
-      throw new Error("Only a recorded batch of behavior questions can be answered by the driver");
+      questions.some((question) => !question || typeof question !== "object" ||
+        typeof question.kind !== "string" || !choices.includes(question.kind))) {
+      throw new Error(`The driver answers only a recorded batch that its grant covers: this grant covers only ${choices.join(", ")} questions`);
     }
     addAnswer(db, input.id, input.text, { grantId, operationId: input.key });
     return { request: input.id };

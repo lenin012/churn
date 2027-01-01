@@ -239,6 +239,55 @@ test("answers require a live grant and a current local behavior batch", () => {
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test("the driver's effects are limited to the grant's stored actions and choices", async () => {
+  const root = mkdtempSync(join(tmpdir(), "driver-limits-"));
+  const db = openDb(join(root, "db"));
+  try {
+    const authority = driverAuthority({ repo: root, side: "work", account: "account", route: "route" });
+    const grant = issueDriverGrant(db, authority, "2099-01-01T00:00:00Z");
+    const store = (column: "actions" | "choices", values: string[]) =>
+      db.prepare(`UPDATE grants SET ${column} = ? WHERE grant_id = ?`).run(JSON.stringify(values), grant.grantId);
+    const audit = () => grantOperations(db, grant.grantId);
+    const unchanged = audit();
+
+    const order = createOrder(db, { factory: "test", repo: root, slug: "held", title: "held", goal: "goal", direct: true, definitionHash: "hash" }).orderId;
+    const revision = orderRevision(db, order)!;
+    store("actions", grant.actions.filter((action) => action !== "hold"));
+    await assert.rejects(holdDriver(db, authority, { id: order, key: "hold", revision },
+      async () => { throw new Error("unexpected post-commit work"); }), /does not allow hold/);
+    assert.equal(ownerHold(db, order), undefined);
+    assert.equal(orderRevision(db, order), revision);
+    assert.deepEqual(audit(), unchanged);
+
+    store("actions", grant.actions);
+    const ask = (questions: unknown[]) => {
+      const id = createRequest(db, { repo: root, text: "request" });
+      finishRequest(db, id, { kind: "questions", questions } as never);
+      return id;
+    };
+    const row = (id: string) => requestRows(db).find((request) => request.requestId === id)!;
+    const answer = (id: string, wake: () => void) =>
+      answerDriver(db, authority, { id, key: id, text: "answer", revision: requestRevision(row(id))! }, wake);
+    const refused = (id: string) => {
+      const before = row(id);
+      assert.throws(() => answer(id, () => { throw new Error("unexpected wake"); }), /grant covers only/);
+      assert.deepEqual(row(id), before);
+      assert.deepEqual(audit(), unchanged);
+    };
+    const mixed = ask([{ question: "Behavior?", kind: "behavior" }, { question: "Scope?", kind: "scope" }]);
+    const untyped = ask([{ question: "Untyped?" }]);
+    refused(mixed);
+    refused(untyped);
+    store("choices", ["behavior", "scope"]);
+    refused(untyped);
+    let wakes = 0;
+    answer(mixed, () => { wakes++; });
+    assert.equal(wakes, 1);
+    assert.equal(row(mixed).state, "running");
+    assert.equal(audit().at(-1)?.action, "answer");
+  } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("driver Hand in records its orders before wake and replays without another effect", async (t) => {
   const l = await granted(t);
   const authority = driverAuthority(l.authority);
