@@ -118,10 +118,9 @@ function parse(before: string, text: string): Parsed {
   const tokens = total && (!before || earlier) ? spent(total, earlier) : undefined;
   const startReasoning = before ? (earlier as any)?.reasoning_output_tokens : 0;
   const endReasoning = (total as any)?.reasoning_output_tokens;
-  const reasoning = endReasoning - startReasoning;
   const reasoningOutputTokens = tokens && Number.isSafeInteger(startReasoning) && startReasoning >= 0 &&
-    Number.isSafeInteger(endReasoning) && endReasoning >= 0 && reasoning >= 0 && reasoning <= tokens.output
-    ? reasoning : undefined;
+    Number.isSafeInteger(endReasoning) && endReasoning >= 0 && endReasoning - startReasoning >= 0 &&
+    endReasoning - startReasoning <= tokens.output ? endReasoning - startReasoning : undefined;
   const [model, ...others] = new Set(responses.values());
   const direction: Direction = {
     todos: [],

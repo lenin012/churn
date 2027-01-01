@@ -150,13 +150,14 @@ test("reads reasoning only from valid cumulative counters at both ends", async (
     [5, 5, 0], [5, 8, 3], [undefined, 8, undefined], [5, undefined, undefined],
     [null, 8, undefined], [5, "8", undefined], [-1, 8, undefined], [5, -1, undefined],
     [1.5, 8, undefined], [5, Number.MAX_SAFE_INTEGER + 1, undefined], [8, 5, undefined], [5, 16, undefined],
+    [{ toString: null, valueOf: null }, 8, undefined], [5, { toString: null, valueOf: null }, undefined],
   ];
   for (const [start, end, expected] of cases) {
     const before = jsonl([record(100, 20, start)]);
     const path = transcript(before + jsonl([record(120, 30, end)]));
     const result = await readCodexSettlement(path, Buffer.byteLength(before));
     assert.deepEqual(result?.tokens, { input: 20, cacheRead: 0, cacheCreation: 0, output: 10 });
-    assert.equal(result?.reasoningOutputTokens, expected, `${start} -> ${end}`);
+    assert.equal(result?.reasoningOutputTokens, expected, `${JSON.stringify(start)} -> ${JSON.stringify(end)}`);
   }
   const fresh = await readCodexSettlement(transcript(jsonl([record(20, 10, 0)])));
   assert.deepEqual(fresh?.tokens, { input: 20, cacheRead: 0, cacheCreation: 0, output: 10 });

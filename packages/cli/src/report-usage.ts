@@ -269,10 +269,15 @@ function textOf(key: string, value: unknown, indent: string, dollars = false, la
     const shown = typeof value !== "number" ? value : inDollars ? usdText(value) : Math.round(value * 100) / 100;
     return [`${indent}${key}: ${shown}${label}`];
   }
-  const { partial, unpricedRuns } = value as { partial?: boolean; unpricedRuns?: number };
+  const { partial, unpricedRuns, partialPriceLandings, unpricedLandings } = value as {
+    partial?: boolean; unpricedRuns?: number; partialPriceLandings?: number; unpricedLandings?: number;
+  };
   const without = partial ? ` (partial: ${unpricedRuns} run${unpricedRuns === 1 ? "" : "s"} without a price)` : "";
+  const landingLabel = partialPriceLandings || unpricedLandings
+    ? ` (partial: ${partialPriceLandings} partially priced, ${unpricedLandings} unpriced landings)` : "";
   const inner = Object.entries(value).flatMap(([name, v]) =>
-    textOf(name, v, `${indent}  `, inDollars, name.startsWith("listPriceUsd") && v !== null ? without : ""));
+    textOf(name, v, `${indent}  `, inDollars, name.startsWith("listPriceUsd") && v !== null
+      ? name === "listPriceUsdPerLanding" && partialPriceLandings !== undefined ? landingLabel : without : ""));
   return inner.length ? [`${indent}${key}:${label}`, ...inner] : [`${indent}${key}: none`];
 }
 

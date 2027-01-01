@@ -595,7 +595,8 @@ const tokens = (input: number, cacheRead: number, cacheCreation: number, output:
 
 test("the window prices the runs that ended in it, by role and model", () => {
   const found = windowOf("/usage");
-  const { byRole, byModel, withoutModel, failedAttempts, rework, ...all } = found;
+  const { byRole, byModel, withoutModel, failedAttempts, rework, byHarness, ...all } = found;
+  assert.ok(byHarness.unclassified);
   assert.deepEqual(all, {
     runs: 6,
     tokens: tokens(M + 15, M, 3 * M, 2 * M),
@@ -749,22 +750,36 @@ test("landing cohorts price lifetime worker attempts and include undated landing
 
 test("harness comparisons include retries, lifetime cost, first pass and previous windows", () => {
   const db = openDb(database);
-  for (const [slug, minute] of [["hc-claude", 30], ["hc-codex", 20], ["hc-empty", 25]] as const) {
+  for (const [slug, minute] of [["hc-claude", 30], ["hc-codex", 20], ["hc-codex-two", 35],
+    ["hc-previous", 15], ["hc-empty", 25]] as const) {
     order(db, slug, { repo: "/harness-cohorts", merged: ["x", minute] });
   }
+  order(db, "hc-unlanded", { repo: "/harness-cohorts" });
   attempt(db, "hc-claude", 2, null, { to: 5 });
-  attempt(db, "hc-claude", 11, null, { to: 12, k: 2, result: "failed" });
+  attempt(db, "hc-claude", 11, null, { to: 12, k: 2, result: "no_report" });
   attempt(db, "hc-claude", 12, null, { to: 13, k: 3, result: "not_started" });
   attempt(db, "hc-codex", 10, null, { to: 20 });
+  attempt(db, "hc-codex-two", 21, null, { to: 22 });
+  attempt(db, "hc-codex-two", 23, null, { to: 24, k: 2 });
+  attempt(db, "hc-previous", 2, null, { to: 4 });
+  attempt(db, "hc-unlanded", 5, null, { to: 6 });
   stored(db, "hc-claude", "x", 1, false);
   stored(db, "hc-codex", "x", 1, true);
+  stored(db, "hc-codex-two", "x", 1, false);
+  stored(db, "hc-previous", "x", 1, true);
   db.exec(`UPDATE attempts SET harness = 'claude-code', model = 'main', input_tokens = 1000000,
     cache_read_tokens = 0, cache_creation_tokens = 0, output_tokens = 0, refused_calls = 0
     WHERE attempt_id = 'hc-claude/implementer/1';
     UPDATE attempts SET harness = 'claude-code' WHERE attempt_id = 'hc-claude/implementer/2';
     UPDATE attempts SET harness = 'codex', model = 'main', input_tokens = 1000000,
     cache_read_tokens = 0, cache_creation_tokens = 0, output_tokens = 0, refused_calls = 2
-    WHERE attempt_id = 'hc-codex/implementer/1'`);
+    WHERE attempt_id = 'hc-codex/implementer/1';
+    UPDATE attempts SET harness = 'codex', model = 'main', input_tokens = 2000000,
+    cache_read_tokens = 0, cache_creation_tokens = 0, output_tokens = 0 WHERE attempt_id = 'hc-codex-two/implementer/1';
+    UPDATE attempts SET harness = 'codex' WHERE attempt_id = 'hc-codex-two/implementer/2';
+    UPDATE attempts SET harness = 'codex', model = 'helper', input_tokens = 1000000,
+    cache_read_tokens = 0, cache_creation_tokens = 0, output_tokens = 0 WHERE attempt_id = 'hc-previous/implementer/1';
+    UPDATE attempts SET harness = 'codex' WHERE attempt_id = 'hc-unlanded/implementer/1'`);
   db.close();
   const found = reportOf("/harness-cohorts", ms(20), ms(40), twoModels, true);
   const claude = found.usage.window.byHarness["claude-code"]!;
@@ -773,12 +788,22 @@ test("harness comparisons include retries, lifetime cost, first pass and previou
     [0, {}, null, 0]);
   assert.deepEqual([claude.ordersLanded, claude.firstPassYield, claude.listPriceUsdPerLanding, claude.partialPriceLandings],
     [1, 0, 2, 1]);
-  assert.deepEqual([codex.runs, codex.refusedCalls, codex.ordersLanded, codex.firstPassYield], [1, 2, 1, 1]);
+  assert.deepEqual([codex.runs, codex.refusedCalls, codex.ordersLanded, codex.firstPassYield, codex.listPriceUsdPerLanding],
+    [3, 2, 2, 0.5, 3]);
   assert.equal(found.usage.window.byHarness.unclassified!.ordersLanded, 1);
   const previous = found.previous!.usage.window.byHarness["claude-code"]!;
   assert.deepEqual([previous.runs, previous.refusedCalls, previous.missingRefusalRuns, previous.runsByTask],
     [2, 0, 1, { "t/hc-claude#1": 2 }]);
-  assert.match(reportText(found), /listPriceUsdPerLanding: \$2\.00/);
+  const previousCodex = found.previous!.usage.window.byHarness.codex!;
+  assert.deepEqual([previousCodex.ordersLanded, previousCodex.firstPassYield, previousCodex.listPriceUsdPerLanding], [1, 1, 1]);
+  assert.equal(previousCodex.partial, true);
+  const landings = found.usage.settledOrders.landingsByHarness;
+  assert.deepEqual(landings["claude-code"]!.map((entry) => entry.listPriceUsd), [2]);
+  assert.deepEqual(landings.codex!.map((entry) => entry.listPriceUsd).toSorted(), [2, 4]);
+  const text = reportText(found);
+  assert.match(text, /listPriceUsdPerLanding: \$2\.00 \(partial: 1 partially priced, 0 unpriced landings\)/);
+  assert.match(text, /listPriceUsdPerLanding: \$3\.00 \(partial: 1 partially priced, 0 unpriced landings\)/);
+  assert.match(text, /listPriceUsdPerLanding: \$1\.00\n/);
 });
 
 test("feature landing cohorts use every worker and unknown harness overrides mixed", () => {
@@ -790,7 +815,7 @@ test("feature landing cohorts use every worker and unknown harness overrides mix
       order(db, `${feature}-${suffix}`, { repo: "/feature-cohorts", merged: ["x", minute] });
     }
     db.prepare(`INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
-      VALUES (?, '/feature-cohorts', ?, 'target', '{}', ?, ?)`).run(feature, feature, at(0), `t/${feature}-land`);
+      VALUES (?, '/feature-cohorts', ?, ?, '{}', ?, ?)`).run(feature, feature, feature, at(0), `t/${feature}-land`);
     db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, 'slice')")
       .run(`t/${feature}-slice`, feature);
     attempt(db, `${feature}-slice`, 2, null, { to: 5 });
@@ -889,6 +914,8 @@ test("records that a killed move left in two databases count once", (t) => {
   const usage = () => reportOf("/copied", ms(0), ms(100)).usage;
   const before = usage();
   assert.deepEqual([before.window.runs, nine(before.window.listPriceUsd)], [3, 30]);
+  assert.equal(before.settledOrders.landingsByHarness.unclassified![0]!.listPriceUsd, 10);
+  assert.equal(before.window.byHarness.unclassified!.listPriceUsdPerLanding, 10);
   const dir = join(root, "state/projects/copy");
   mkdirSync(dir);
   t.after(() => rmSync(dir, { recursive: true }));
