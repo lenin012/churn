@@ -3,10 +3,57 @@ import { test } from "node:test";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, driverComparison, driverDiff, driverFloorDigest, driverOrder, driverOrderOwnership, driverRequest, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverOrder, driverOrderOwnership, driverOrderPath, driverOrderRelay, driverRequest, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
+
+test("order resolution refuses an unreadable version-zero shared store without migrating it", () => {
+  const root = mkdtempSync(join(tmpdir(), "driver-old-store-"));
+  try {
+    const path = join(root, "shared.sqlite");
+    const db = new DatabaseSync(path);
+    db.exec("CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (0)");
+    db.close();
+    const dirs = [{ db: path, root, top: root }] as Parameters<typeof driverOrderPath>[1];
+    assert.throws(() => driverOrderPath("t/order", dirs));
+    const after = new DatabaseSync(path, { readOnly: true });
+    assert.equal(after.prepare("SELECT version FROM schema_version").get()?.version, 0);
+    assert.equal(after.prepare("SELECT name FROM sqlite_master WHERE name = 'orders'").get(), undefined);
+    after.close();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("feature cancellation checks members in the selected store before dispatch", async () => {
+  const root = mkdtempSync(join(tmpdir(), "driver-cancel-store-"));
+  try {
+    const sharedPath = join(root, "shared.sqlite");
+    const projectPath = join(root, "project.sqlite");
+    const shared = openDb(sharedPath);
+    const projectDb = openDb(projectPath);
+    const make = (db: typeof shared, slug: string, repo: string) => createOrder(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h",
+    }).orderId;
+    const primary = make(projectDb, "primary", root);
+    const member = make(projectDb, "member", tmpdir());
+    assert.equal(make(shared, "member", root), member);
+    const request = createRequest(projectDb, { repo: root, text: "feature" });
+    projectDb.prepare("INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(request, root, "feature", "main", "{}", "now", primary);
+    projectDb.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, ?)").run(member, request, "member");
+    shared.close(); projectDb.close();
+    const paths = (id: string) => id === member ? sharedPath : projectPath;
+    assert.equal(driverOrderOwnership(root, member, paths).repo, root);
+    let calls = 0;
+    const relay = driverOrderRelay({ stateDir: root, ownership: (repo, id) => driverOrderOwnership(repo, id, paths),
+      targets: (id, repo) => driverCancelTargets(repo, id, paths), reply: async () => {}, merge: async () => {},
+      cancel: async () => { calls++; },
+    });
+    await assert.rejects(relay({ repo: root } as Parameters<typeof relay>[0], { operation: "cancel", id: primary, key: "k" }), /outside/);
+    assert.equal(calls, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("order reads use the selected store, expose the recorded next step and filter foreign links", () => {
   const root = mkdtempSync(join(tmpdir(), "driver-order-"));

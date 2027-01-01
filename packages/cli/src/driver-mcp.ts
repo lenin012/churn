@@ -1,14 +1,14 @@
 import { createInterface } from "node:readline";
 import { realpathSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { statePaths } from "@churn/journal";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { driverProject } from "./driver-project.ts";
-import { requestRevision, requestRows, cancelTargets, featureOf, orderById, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
+import { requestRevision, requestRows, cancelTargets, featureOf, hasOrder, orderById, openAsIs, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
 import { roster as projectRoster } from "./roster.ts";
-import { dbDirs, pathsOfOrder } from "./state.ts";
+import { dbDirs } from "./state.ts";
 import { curateRequest, fullRequest, curateNew, curateAnswer, curateHandIn } from "./curate.ts";
 import { landingDefinition } from "./merge.ts";
 import { loadFactory } from "./start.ts";
@@ -116,7 +116,7 @@ export function driverOrderRelay(deps: {
   hold?: (id: string, until?: string) => Promise<unknown>;
   release?: (id: string) => Promise<unknown>;
   cancel?: (id: string) => Promise<unknown>;
-  targets?: (id: string) => { feature: { title: string } | null; orders: { orderId: string }[] };
+  targets?: (id: string, repo: string) => { feature: { title: string } | null; orders: { orderId: string }[] };
   stateDir: string;
 }) {
   const replay = driverRelayReplay<unknown>();
@@ -134,8 +134,8 @@ export function driverOrderRelay(deps: {
     if (args.operation === "cancel") {
       const key = args.key as string;
       return replay("cancel", key, async () => {
-        const targets = deps.targets!(id);
-        for (const { orderId } of targets.orders) own(orderId);
+        const targets = deps.targets!(id, project.repo);
+        if (!deps.ownership) for (const { orderId } of targets.orders) own(orderId);
         const result = await deps.cancel!(id);
         return targets.feature ? { result, nextStep: `Confirm in a terminal with churn cancel ${id} --yes` } : result;
       });
@@ -224,7 +224,31 @@ export function driverOrder(repo: string, roster: Roster, id: string, full: bool
   };
 }
 
-export function driverOrderOwnership(repo: string, id: string, dbPath = (orderId: string) => pathsOfOrder(orderId).db) {
+export function driverOrderPath(id: string, dirs = dbDirs()): string {
+  const factory = id.split("/")[0];
+  for (const paths of dirs.filter((item) => item.root === item.top || basename(item.root) === factory)) {
+    const db = openAsIs(paths.db);
+    try {
+      if (readSnapshot(db, () => hasOrder(db, id))) return paths.db;
+    } finally { db.close(); }
+  }
+  throw new Error(`no work order ${id}`);
+}
+
+export function driverCancelTargets(repo: string, id: string, dbPath = driverOrderPath) {
+  const db = openDbForReading(dbPath(id));
+  try {
+    return readSnapshot(db, () => {
+      const targets = cancelTargets(db, id);
+      for (const target of targets.orders) {
+        if (realpathSync(orderById(db, target.orderId).repo) !== realpathSync(repo)) throw new Error("order is outside the bound project");
+      }
+      return targets;
+    });
+  } finally { db.close(); }
+}
+
+export function driverOrderOwnership(repo: string, id: string, dbPath = driverOrderPath) {
   const db = openDbForReading(dbPath(id));
   try {
     const order = readSnapshot(db, () => orderById(db, id));
@@ -233,7 +257,7 @@ export function driverOrderOwnership(repo: string, id: string, dbPath = (orderId
   } finally { db.close(); }
 }
 
-export function readDriverOrder(repo: string, id: string, full: boolean, dbPath = (orderId: string) => pathsOfOrder(orderId).db) {
+export function readDriverOrder(repo: string, id: string, full: boolean, dbPath = driverOrderPath) {
   const owns = (target: string) => driverOrderOwnership(repo, target, dbPath);
   owns(id);
   const db = openDbForReading(dbPath(id));
@@ -248,7 +272,7 @@ export function readDriverOrder(repo: string, id: string, full: boolean, dbPath 
 }
 
 export async function driverComparison(orderId: string, repo: string, deps = {
-  dbPath: (id: string) => pathsOfOrder(id).db,
+  dbPath: driverOrderPath,
   definition: async (path: string) => (await loadFactory(path, undefined, { wt: false })).definition,
 }) {
   const db = openDbForReading(deps.dbPath(orderId));
@@ -401,10 +425,7 @@ export async function driverMcp(repo: string): Promise<void> {
   const relay = driverRequestRelay({ lookup: readDriverRequest, ...commands, stateDir: statePaths(process.env).root });
   const orderRelay = driverOrderRelay({ ownership: driverOrderOwnership,
     ...commands,
-    targets: (id) => {
-      const db = openDbForReading(pathsOfOrder(id).db);
-      try { return readSnapshot(db, () => cancelTargets(db, id)); } finally { db.close(); }
-    }, stateDir: statePaths(process.env).root });
+    targets: (id, boundRepo) => driverCancelTargets(boundRepo, id), stateDir: statePaths(process.env).root });
   const handle = createDriverMcpHandler(await driverProject(repo), {
     relay: async (project, args) => {
       try {
