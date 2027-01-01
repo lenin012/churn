@@ -80,13 +80,21 @@ export function createHcDriver(
 
 function connect([file, ...args]: string[], env: NodeJS.ProcessEnv | undefined) {
   const child = spawn(file, args, { env, stdio: ["pipe", "pipe", "inherit"] });
-  // A failed spawn or a dead child also ends stdout, which is where callers learn of it.
-  child.on("error", () => {});
   child.stdin.on("error", () => {});
   const lines = createInterface({ input: child.stdout });
+  let started = false;
+  const startup = new Promise<HcError | undefined>((resolve) => {
+    child.once("spawn", () => { started = true; resolve(undefined); });
+    child.on("error", (error) => {
+      if (!started) {
+        resolve(new HcError("disconnected", `cannot start ${file}: ${error.message}`));
+        lines.close();
+      }
+    });
+  });
   const write = (id: number, method: string, params: object) =>
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-  return { child, lines, write };
+  return { child, lines, write, startup };
 }
 
 /** A call is never retried: hc may have acted on it before the connection ended. */
@@ -106,10 +114,11 @@ function openCalls(command: string[], env: NodeJS.ProcessEnv | undefined, closed
       if (reply.error) call.reject(new HcError(reply.error.data?.kind ?? "rpc", reply.error.message));
       else call.resolve(reply.result);
     });
-    opened.lines.on("close", () => {
+    opened.lines.on("close", async () => {
+      const failure = await opened.startup;
       connection = undefined;
       if (!closed.aborted) restartDelay = sleep(RESTART_MS);
-      for (const call of pending.values()) call.reject(new HcError("disconnected", "hc connect ended"));
+      for (const call of pending.values()) call.reject(failure ?? new HcError("disconnected", "hc connect ended"));
       pending.clear();
     });
     return opened;
@@ -136,13 +145,15 @@ async function* subscribe(
   signal: AbortSignal,
 ): AsyncGenerator<HcEvent> {
   while (!signal.aborted) {
-    const { child, lines, write } = connect(command, env);
+    const { child, lines, write, startup } = connect(command, env);
     const stop = () => child.kill();
     signal.addEventListener("abort", stop);
     const terminals = new Map<string, HcTerminal>();
     let seq = 0;
     try {
       write(1, "events.subscribe", { labels });
+      const failure = await startup;
+      if (failure) throw failure;
       for await (const line of lines) {
         if (signal.aborted) return;
         const message: Message = JSON.parse(line);
