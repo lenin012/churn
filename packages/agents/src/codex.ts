@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 import type { AnnouncedSession, LateSessionAdapter, Role, Side } from "@churn/contracts";
 import { fileDiffRules } from "./claude-code.ts";
 import { readCodexDirection } from "./codex-direction.ts";
-import { actionTools, type HookRules, hookSettings, sandboxSettings, unknownRules } from "./codex-hook.ts";
+import { actionTools, type HookRules, hookSettings, isShellRule, sandboxSettings, unknownRules } from "./codex-hook.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -89,6 +89,7 @@ export const codexCheckEnvFile = (runDir: string) => join(runDir, "codex-check-e
 function instructions(role: Role, diffs: boolean, skills: string[], tools: string[], actions: HookRules["actions"]) {
   const { access, allow, deny } = role.permissions;
   const listed = (rules: string[]) => rules.map((rule) => `- \`${rule}\``).join("\n");
+  const shell = allow.filter(isShellRule);
   const names = Array.isArray(actions.check)
     ? actions.check.length
       ? ` \`churn_check\` takes no \`check\`, or one of: ${actions.check.map((name) => `\`${name}\``).join(", ")}.`
@@ -103,7 +104,7 @@ function instructions(role: Role, diffs: boolean, skills: string[], tools: strin
     role.instructions,
     "# Shell commands",
     "These are this launch's shell rules. `*` stands for any text; type the rest of a rule exactly.",
-    allow.length ? `Allowed:\n\n${listed(allow)}` : "Allowed by the role: none.",
+    shell.length ? `Allowed:\n\n${listed(shell)}` : "Allowed by the role: none.",
     ...(diffs ? ["Also allowed: each one-file diff command, exactly as your brief gives it."] : []),
     "Also allowed: commands that only read, such as `cat`, `ls`, `grep`, `rg`, `find` and `sed -n`.",
     ...(deny.length ? [`Refused by the role, even where an allowed rule matches:\n\n${listed(deny)}`] : []),

@@ -1065,7 +1065,7 @@ x-churn:
     effort: high         # optional: low, medium, high, xhigh, max or ultra
 ```
 
-A switch to Codex is refused while a switchable role of the factory declares no alternate or has a permission rule that Codex cannot enforce, such as a bare `Read`, and while the Codex home cannot be used. A switch changes only later starts: running work is never moved.
+A switch to Codex is refused while a switchable role of the factory declares no alternate or has a permission rule that Codex cannot enforce, such as `WebFetch` (the bare names `Read`, `Grep` and `Glob` are accepted, but give Codex nothing), and while the Codex home cannot be used. A switch changes only later starts: running work is never moved.
 
 `churn roster --json` shows the choice, the harness of each running and queued task, and a queued task's hold: for Codex with its window, reset and share used, which is `null` once the reading is stale. `harnessWait` on an order says why its factory cannot run the queued role on Codex. The dashboard lists the same harnesses, and that reason, under each row of the line, and shows an account's Codex meter on a card of its own, for an account that has a Codex worker, an alternate or a reading.
 

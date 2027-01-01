@@ -112,6 +112,18 @@ test("launches a read role on Sol", async () => {
   assert.ok(!text.includes("apply_patch"));
 });
 
+test("takes the names of Claude Code's reading tools and lists only the shell rules", async () => {
+  const said = async (allow: string[]) => {
+    const box = sandbox({ ...reader, permissions: { ...reader.permissions, allow } });
+    return instructionsOf((await box.adapter.prepare(box.request)).argv);
+  };
+  const names = ["Read", "Grep", "Glob"];
+  const text = await said([...names, "Bash(git log *)"]);
+  assert.ok(text.includes("- `Bash(git log *)`"), text);
+  for (const name of names) assert.ok(!text.includes(`- \`${name}\``), name);
+  assert.ok((await said(names)).includes("Allowed by the role: none."));
+});
+
 test("launches a write role on Terra, with its one-file diffs", async () => {
   const box = sandbox(writer);
   const [from, to] = ["a".repeat(40), "b".repeat(40)];

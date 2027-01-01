@@ -434,6 +434,12 @@ test("the five switchable roles load their alternate harness with its model and 
   assert.equal(roles.planner!.harness.type, "claude-code");
 });
 
+test("a role keeps the names of Claude Code's reading tools beside its alternate harness", async () => {
+  const { roles } = await definitionOf(alternatePlanner(example));
+  assert.ok(roles.planner!.alternateHarness);
+  assert.deepEqual(roles.planner!.permissions.allow.slice(0, 3), ["Read", "Grep", "Glob"]);
+});
+
 test("an alternate harness changes the hash, and a role without one gains no key", async () => {
   const unset = await load(example);
   const opted = await load(alternatePlanner(example));

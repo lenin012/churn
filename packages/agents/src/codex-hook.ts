@@ -21,10 +21,15 @@ export function actionTools({ check, rm }: HookRules["actions"]): string[] {
   return [...(check === false ? [] : ["churn_check"]), ...(rm ? ["churn_rm"] : [])];
 }
 
+/** Codex has no such tools and its hook already allows shell readers, so these names grant nothing (ADR 0122). */
+const claudeReadTools = new Set(["Read", "Grep", "Glob"]);
+
+export const isShellRule = (rule: string) => /^Bash\(.*\)$/s.test(rule);
+
 /** The rules that Codex cannot enforce. */
 export function unknownRules(allow: string[], deny: string[]): string[] {
   return [
-    ...allow.filter((rule) => !/^Bash\(.*\)$/s.test(rule)),
+    ...allow.filter((rule) => !isShellRule(rule) && !claudeReadTools.has(rule)),
     ...deny.filter((rule) => !/^(Bash|apply_patch)\(.*\)$/s.test(rule)),
   ];
 }

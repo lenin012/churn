@@ -13,6 +13,8 @@
 
 **Declaration.** A role can declare `x-churn.alternateHarness` with `type: codex`, `model` and an optional `effort` of `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Only these roles can, by name and kind: `planner` (`spec`), `reviewer` (`review`), `implementer` and `integration` (`implement`), and `tester-fixer` (`verify`). Its primary harness must be `claude-code`, the model is the Codex model of its kind (ADR 0118), and it has no hooks or MCP servers and denies unlisted actions. Each role declares its own: `workerDefaults` cannot. The alternate is part of the definition, so its hash and the home pin cover it.
 
+**Permissions.** Codex accepts `Bash(...)` allow rules and the exact names `Read`, `Grep` and `Glob`. Those names are for compatibility with the primary harness: they are neither grants nor Codex tools, and the launch does not list them. What a worker may read stays the hook's decision ([ADR 0120](0120-enforce-the-codex-worker-launch-boundary.md)). Any other allow form, and any deny rule other than `Bash(...)` or `apply_patch(...)`, is refused by name.
+
 **Choice.** Only the owner chooses the harness, for a whole project. The choice is kept in the installation's database, never in the definition or its hash. It is keyed by the checkout's path, so a relinked checkout starts with no choice. A work installation refuses the switch.
 
 **Before a switch.** Before the first switch, and after a switch back, the declared harnesses run, including roles that are declared directly on Codex.

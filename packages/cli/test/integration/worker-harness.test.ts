@@ -156,11 +156,12 @@ test("a switch to codex names every role that cannot run there", () => {
   writeFileSync(implementer, role("implement", ""));
   refused(["codex"], /implementer: it declares no alternateHarness\n {2}planner: it declares no alternateHarness/);
   writeFileSync(planner, files[".factory/workers/planner/worker.md"]!);
-  writeFileSync(
-    implementer,
-    role("implement", `${alternate("gpt-6.1-terra")}  permissions:\n    allow: [Read, "Bash(ls *)"]\n`),
-  );
-  refused(["codex"], /implementer: Codex cannot enforce its rules Read\n/);
+  const permitting = (lines: string) =>
+    writeFileSync(implementer, role("implement", `${alternate("gpt-6.1-terra")}  permissions:\n${lines}`));
+  permitting(`    allow: [Read, Grep, Glob, "Bash(ls *)"]\n`);
+  assert.equal(status(["codex"]).harness, "codex");
+  permitting(`    allow: [Read, Grep, Glob, "Bash(ls *)", WebFetch]\n    deny: ["Edit(secret)"]\n`);
+  refused(["codex"], /implementer: Codex cannot enforce its rules WebFetch, Edit\(secret\)\n/);
   // Switching back asks nothing of the roles.
   assert.equal(status(["claude-code"]).harness, "claude-code");
 });

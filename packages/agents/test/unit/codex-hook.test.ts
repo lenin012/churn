@@ -349,6 +349,22 @@ test("names the rules that Codex cannot enforce", () => {
     "Read(x)",
     "Edit",
   ]);
+  const names = ["Read", "Grep", "Glob"];
+  assert.deepEqual(unknownRules([...names, "Bash(ls)"], []), []);
+  const others = ["read", "GREP", "Read(x)", "Read()", "Glob(*)", "Edit", "WebFetch"];
+  assert.deepEqual(unknownRules(others, []), others);
+  assert.deepEqual(unknownRules([], names), names);
+});
+
+test("the names of Claude Code's reading tools change no hook decision", () => {
+  const named = { ...rules, allow: ["Read", "Grep", "Glob", ...rules.allow] };
+  for (const command of [...allowed, ...refused.map(([command]) => command)]) {
+    const call = { tool_name: "Bash", tool_input: { command }, cwd: "/work/tree" };
+    assert.deepEqual(judge(named, call), bash(command), command);
+  }
+  for (const tool_name of ["Read", "Grep", "Glob"]) {
+    assert.ok(judge(named, { tool_name, tool_input: { file_path: "a.txt" }, cwd: "/work/tree" }), tool_name);
+  }
 });
 
 test("denies the protected paths and env files in the profile", () => {
