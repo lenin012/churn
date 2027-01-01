@@ -514,7 +514,23 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   const { head } = await wtDriver.commit(record.worktree, message, limitMs);
   setHeadCommit(db, record.id, head);
 
-  const tree = git(record.worktree, "rev-parse", `${head}^{tree}`).trim();
+  const { filesTree } = await import("./checks.ts");
+  const verificationError = `the check input could not be verified at ${head}: ${record.worktree}`;
+  let tree: string;
+  try {
+    tree = git(record.worktree, "rev-parse", `${head}^{tree}`).trim();
+  } catch {
+    throw new Error(verificationError);
+  }
+  const verify = () => {
+    try {
+      if (git(record.worktree, "rev-parse", "HEAD").trim() === head &&
+          git(record.worktree, "write-tree").trim() === tree && filesTree(record.worktree, runDir) === tree) return;
+    } catch {
+      // Report the same failure when Git cannot inspect the input.
+    }
+    throw new Error(verificationError);
+  };
   const passed: boolean[] = [];
   // A `churn check` that the agent left running finishes first.
   const unlock = lock(join(runDir, "check.lock"));
@@ -549,6 +565,7 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
         ? await takeTurn(db, pathsOfRun(runDir), { orderId: orderOfAttempt(db, record.id).orderId, repo: record.repo })
         : undefined;
       try {
+        verify();
         const of = {
           worktree: record.worktree, runDir, tree, logDir, env, files,
           onStart: turn
@@ -558,7 +575,13 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
               }
             : onStart,
         };
-        for (const result of await passOrRun(db, record.id, check, of)) {
+        const results = await passOrRun(db, record.id, check, of);
+        const mutation = results.find((result) => "mutationReason" in result);
+        if (mutation && "mutationReason" in mutation && typeof mutation.mutationReason === "string") {
+          throw new Error(mutation.mutationReason);
+        }
+        if (results.some((result) => result.ran)) verify();
+        for (const result of results) {
           recordProof(db, record.id, { commit: head, ...result });
           passed.push(result.passed);
         }

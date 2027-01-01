@@ -138,6 +138,7 @@ export function working(t: TestContext, factory: Factory = {}, options: Options 
     },
     /** The names of the passes that the work order may use again. */
     passes: () => all("SELECT name FROM check_passes ORDER BY rowid").map(({ name }) => name),
+    failure: (id: string) => JSON.parse(all("SELECT payload FROM events WHERE event_id = ?", `ended:${id}`)[0]!.payload as string).error as string | undefined,
     inAttempt: <T>(id: string, run: () => Promise<T>) => withEnv({ CHURN_ATTEMPT: runDir(id) }, run),
   };
 }

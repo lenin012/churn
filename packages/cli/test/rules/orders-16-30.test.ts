@@ -95,6 +95,49 @@ test("orders-18 the end of an attempt takes the worker's pass for its proof, and
   }
 });
 
+test("orders-18 attempt completion stops at a check that edits tracked files", async (t) => {
+  const l = working(t, { checks: { first: {}, rewrite: {}, later: {} } });
+  const id = await l.launch("spiker", ["first", "rewrite", "later"]);
+  const real = l.git.useRealGit();
+  const tree = real("rev-parse", "HEAD^{tree}");
+  const dispatch = l.git.git.bind(l.git);
+  l.git.git = (args, options) => args.includes("rev-parse") && args.at(-1)?.endsWith("^{tree}")
+    ? tree : dispatch(args, options);
+  l.git.on.checking = () => {
+    if (l.git.ran.at(-1)?.check === "rewrite") writeFileSync(join(l.git.worktree, "a.txt"), "edited");
+  };
+  assert.deepEqual(await l.finish(id), { ran: ["first", "rewrite"], task: "failed", proofs: [["first", true]] });
+  assert.equal(l.failure(id), 'Check "rewrite" changed tracked files ("a.txt"). Checks must not edit tracked files.');
+  assert.equal(readFileSync(join(l.git.worktree, "a.txt"), "utf8"), "edited");
+  assert.deepEqual(l.passes(), ["first"]);
+});
+
+test("orders-18 attempt completion refuses a returned commit that is not the worktree head", async (t) => {
+  for (const cached of [false, true]) {
+    const l = working(t, { checks: { lint: {} } });
+    const id = await l.launch("spiker", ["lint"]);
+    if (cached) await l.check(id);
+    const dispatch = l.git.git.bind(l.git);
+    l.git.git = (args, options) => args.includes("rev-parse") && args.at(-1) === "HEAD"
+      ? `${l.git.at("main")}\n` : dispatch(args, options);
+    assert.deepEqual(await l.finish(id), { ran: [], task: "failed", proofs: [] });
+    assert.match(l.failure(id)!, /the check input could not be verified at/);
+  }
+});
+
+test("orders-18 attempt completion refuses proof when a check leaves an untracked input", async (t) => {
+  const l = working(t, { checks: { lint: {}, later: {} } });
+  const id = await l.launch("spiker", ["lint", "later"]);
+  const real = l.git.useRealGit();
+  const tree = real("rev-parse", "HEAD^{tree}");
+  const dispatch = l.git.git.bind(l.git);
+  l.git.git = (args, options) => args.includes("rev-parse") && args.at(-1)?.endsWith("^{tree}")
+    ? tree : dispatch(args, options);
+  l.git.on.checking = () => writeFileSync(join(l.git.worktree, "loose.txt"), "new");
+  assert.deepEqual(await l.finish(id), { ran: ["lint"], task: "failed", proofs: [] });
+  assert.match(l.failure(id)!, /the check input could not be verified at/);
+});
+
 /** Asks for a pass of the check on the worktree as it is, or on `tree`, and gives the commands that ran. */
 async function asked(l: Working, id: string, check: { run: string; runFiles?: { run: string; files: string } },
   { files, tree = l.git.at("HEAD") }: { files?: string[]; tree?: string } = {}) {
