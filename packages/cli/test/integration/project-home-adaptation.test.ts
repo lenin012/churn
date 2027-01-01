@@ -180,7 +180,7 @@ for (const [name, stub, error] of [
 test("a legacy adaptation order still lands", options, async () => {
   commitFiles(repo, foremanFactory());
   register();
-  script("legacy", `write fixed yes\nwrite .factory/notes.md adapted\n${done}`);
+  script("legacy", "write fixed yes\nwrite .factory/notes.md adapted\nsay Adapted.\\nCOMMIT: fix: adapt the factory\\nOUTCOME: done");
   const goal = fileURLToPath(new URL("../../assets/adapt-factory.md", import.meta.url));
   const made = churn(["order", "--title", "legacy", "--goal-file", goal, "--direct"]);
   assert.equal(made.status, 0, made.stderr);

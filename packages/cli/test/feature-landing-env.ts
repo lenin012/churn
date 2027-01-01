@@ -174,7 +174,7 @@ export async function enroll(title: string, slices: FeatureDraft["slices"], ...s
     decided: [{ field: "need", text: "The first." }],
     slices,
   };
-  const stubs = scripts.map((script, i) => `stub tester-fixer/${i + 1}:\n${script}\nsay Verified.\\nCOMMIT: fix: repair feature landing\\nOUTCOME: done`);
+  const stubs = scripts.map((script, i) => `stub tester-fixer/${i + 1}:\n${script}\nsay Verified.${script ? "\\nCOMMIT: fix: repair feature landing" : ""}\\nOUTCOME: done`);
   const db = openDb(database);
   try {
     const requestId = createRequest(db, { repo, text: "Add a feature." });

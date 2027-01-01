@@ -490,7 +490,7 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   const trailer = `Work order ${slug}, attempt ${record.id}.`;
   const message = (conflict: boolean) => {
     if (conflict) return `${orderTitle(db, record.id)}\n\n${trailer}${subject === undefined ? "" : `\nConflict resolved: ${subject}`}`;
-    if (!subject || !/^[\w-]+(?:\((?=[^()\r\n]*[^\s()])[^()\r\n]+\))?!?: [^\r\n]*\S[^\r\n]*$/.test(subject)) {
+    if (!subject || subject.includes("\0") || !/^[\w-]+(?:\((?=[^()\r\n]*[^\s()])[^()\r\n]+\))?!?: [^\r\n]*\S[^\r\n]*$/.test(subject)) {
       throw new Error("Report a conventional `COMMIT:` subject, for example `COMMIT: fix(parser): preserve quoted fields`, before `OUTCOME: done`. Retry with the changes already in the worktree.");
     }
     return `${subject}\n\n${trailer}`;

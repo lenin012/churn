@@ -269,7 +269,8 @@ test("a COMMIT line is the subject and is not in the summary", async () => {
   assert.equal(attemptRow("named").summary, "Added a.");
 });
 
-for (const [order, line] of [["missing-subject", ""], ["bad-subject", "COMMIT: fix(): invalid\\n"]] as const) {
+for (const [order, line] of [["missing-subject", ""], ["bad-subject", "COMMIT: fix(): invalid\\n"],
+  ["nul-subject", "COMMIT: fix: keep\0changes\\n"]] as const) {
   test(`${order} leaves edits for a retry`, async () => {
     const first = await run("implementer", order, `write retained content\nsay Done.\\n${line}OUTCOME: done`, false);
     const tree = json(first.runDir, "attempt.json").worktree;

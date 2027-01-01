@@ -51,7 +51,7 @@ function foreman(files: string[], verdict: string, { repair = "" } = {}) {
     if (prompt.includes("(reviewer) ended.")) {
       return [
         ["add_task", { role: "implementer", brief: "Fix it." }],
-        add("tester-fixer", `${repair}\n${done("Fixed.\\nCOMMIT: fix: repair feature findings")}`),
+        add("tester-fixer", `${repair}\n${done(repair ? "Fixed.\\nCOMMIT: fix: repair feature findings" : "Fixed.")}`),
         start(tasks),
       ];
     }
