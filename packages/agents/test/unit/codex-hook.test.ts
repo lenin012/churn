@@ -347,6 +347,18 @@ test("Git status refuses a worktree holding a protected path", () => {
   }
 });
 
+test("Git ls-files refuses a cwd below a protected directory", () => {
+  const { worktree, mine } = linked();
+  mkdirSync(join(worktree, "other"));
+  const command = "git --no-pager -c core.fsmonitor=false ls-files --";
+  for (const allow of [[], ["Bash(git *)"]]) {
+    const call = (cwd: string) => judge({ ...mine, allow, protected: [join(worktree, "src")] },
+      { tool_name: "Bash", tool_input: { command }, cwd });
+    assert.ok(call(join(worktree, "src/deep")));
+    assert.equal(call(join(worktree, "other")), undefined);
+  }
+});
+
 test("allows the commands that the rules allow", () => {
   for (const command of allowed) assert.equal(bash(command), undefined, command);
 });

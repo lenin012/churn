@@ -394,6 +394,7 @@ function gitDirectory(rules: HookRules, cwd: string, word?: Word): string | unde
       folder = realpathSync(paths[1]);
       if (!statSync(folder).isDirectory() || !gitInside(rules.worktree, folder)) return undefined;
     }
+    if (isProtected(rules, folder)) return undefined;
     for (let path = folder; path !== rules.worktree; path = dirname(path)) {
       const present = (name: string) => {
         try {
