@@ -330,7 +330,7 @@ test("gives the live implement stage the typecheck and the unit tests, and the s
   assert.equal(live.definition.limits.workers, 10);
   for (const said of [
     "exactly `npm ci`", "exactly `churn check`", "the typecheck and the changed unit files",
-    "Rules run at ordinary landing; integration does not",
+    "Rules and integration tests run at landing",
   ]) {
     assert.ok(stage("implement").prompt.includes(said), said);
   }
