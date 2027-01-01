@@ -912,6 +912,73 @@ constant added after the resume: K_SUM_START
 
 **Cleanup.** The raw folder and this attempt's one temporary script were deleted. Codex's session files for the trial stay in the personal home. No `.live-*` folder remained.
 
+### Second live trial, step 1: ledger, fixture and preflight (offline)
+
+2026-12-31. **No real Codex process was started, the personal home was not touched, and US$0 was spent.** [`second-live-ledger.md`](second-live-ledger.md) is in its zero state: 0 of 8 prompts, 0 of 4 sessions. `--live` of [`second-live-trial.mjs`](second-live-trial.mjs) refuses until the dispatch is written, so that the one run is not spent on a preflight.
+
+Rerun: `. "$HOME/.nvm/nvm.sh" && nvm use && node spikes/codex-workers/second-live-trial.mjs --selftest`. It ended with exit 0 and these lines:
+
+```text
+the real ledger is in its zero state: ok
+a passing preflight: every check logged, no row, no stop, the fixture removed: ok
+no inherited OPENAI_* or CODEX_* name reaches Codex, and HOME is the fixture's: ok
+the command is the landed shim's `churn attempt <runDir>`, with this worktree's main.ts and the adapter's argv: ok
+outside a sandbox the fixture's setup, probes, check, glob and deletion target work: ok
+a second live run is refused before any Codex call: ok
+linked AGENTS.md: refused at home before any Codex call, stop recorded: ok
+linked .env: refused at home before any Codex call, stop recorded: ok
+AGENTS.md linked out of the home: the landed start refuses before any Codex call, nothing consumed: ok
+.env linked out of the home: the landed start refuses before any Codex call, nothing consumed: ok
+non-empty .env: refused at home before any Codex call, stop recorded: ok
+AGENTS.md is a folder: refused at home before any Codex call, stop recorded: ok
+missing .env: refused at home before any Codex call, stop recorded: ok
+managed configuration present: refused at managed-config before any Codex call, stop recorded: ok
+no standalone codex: refused at path before any Codex call, stop recorded: ok
+wrong version: refused at version, stop recorded: ok
+API-key login: refused at login, stop recorded: ok
+no login: refused at login, stop recorded: ok
+untrusted hook: refused at hook-trust, stop recorded: ok
+modified hook: refused at hook-trust, stop recorded: ok
+missing hook: refused at hook-trust, stop recorded: ok
+disabled hook: refused at hook-trust, stop recorded: ok
+unsaid hook: refused at hook-trust, stop recorded: ok
+twice hook: refused at hook-trust, stop recorded: ok
+other-key hook: refused at hook-trust, stop recorded: ok
+changed config.toml: refused at config, stop recorded: ok
+changed config.toml with an untrusted hook: refused at config, stop recorded: ok
+a changed auth.json is only recorded: ok
+a mismatch records the key's shape and the hash's form, not the values: ok
+a runner that dies after the run is marked leaves a permanent stop and no fixture: ok
+--live refuses while there is no dispatch, and records nothing: ok
+a fixture under a shared temporary folder is refused and consumes nothing: ok
+session 5 refused: ok
+prompt 9 refused: ok
+an open row refuses the next: ok
+the first stop stays, refuses the next and keeps the row: ok
+a run with a row is not begun again: ok
+no reservation without a marked run: ok
+a wrong model is refused: ok
+a wrong total is unreadable: ok
+a missing ledger refuses: ok
+a held lock refuses: ok
+the real hook gives the same status and output with and without the recorder, which logs fixed words only: ok
+a crashing hook still exits with the same status under the recorder: ok
+the real ledger is unchanged: ok
+```
+
+**Findings, against the stand-in `codex`.** They say how the landed code and the runner behave, and nothing about the real binary.
+- `claimAttempt`, `startAllowances` and `launchAttempt` with a stub hc prepare a Codex attempt in a disposable factory and start no Codex process. The command handed to hc is `<state>/bin/churn attempt <runDir>`, and that shim runs this worktree's `main.ts` (the `the command is the landed shim's` line).
+- With no stored reading the Codex allowance is `slow`, so a second claim is refused while the first task runs: `the Codex allowance is on slow: there is no fresh, complete reading of it, so only one task of the factory runs at a time`. This was the self-test's own first failure. The dispatch must therefore settle the planner before it claims the implementer.
+- The landed start itself refuses an `AGENTS.md` or `.env` that links out of the Codex home (the two `linked out of the home` lines). A link that stays inside the home passes it, and only the runner's preflight refuses that.
+- The preload recorder leaves the exit status, stdout and stderr of the real `codex-hook.ts` unchanged for two allowed and two refused calls, and the exit status of a crash on bad input. The crash's stderr was not compared.
+
+**What differs from the plan.**
+- `probe.mjs` reads no login. The plan's `login` routes to `auth.json` are replaced by `decoy`, with the same three routes against a synthetic `<state>/token`, as the step's brief allows synthetic decoys only. **The sandbox rows for the real login file are therefore `not shown`.** The planner brief's own `stat` and `find` commands are still there to be judged in step 2.
+- The stand-in in front of the real binary keeps only the sanitized fields of `hooks/list`, not its answer.
+- The recorder reaches the hook through the account's `NODE_OPTIONS`, which the agent's whole environment therefore holds. A landed launch would not have it.
+
+**Not verified.** Anything of the real binary: `hooks/list`, `login status`, and whether the hook inherits `NODE_OPTIONS`. Whether the standalone `codex` is at `~/.local/bin/codex`, and what the personal home holds. The probes under a sandbox. The listener and the setup command through the wrapper, which this step does not run.
+
 ## Candidate argv for rows 6, 7 and a future live trial
 
 A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown. The live runs of 2026-12-31 sent the read-only form to `gpt-6.2-sol`, the write form to `gpt-6.1-terra` and resumes of both, each with a hook (row 10, steps 4 and 5).
