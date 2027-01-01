@@ -216,9 +216,14 @@ export async function pickFiles(
 ): Promise<string[]> {
   // Not the attempt's base, which has the work of earlier steps.
   const base = git(worktree, "merge-base", "HEAD", `refs/heads/${target ?? (await checkoutTarget(repo))}`).trim();
+  return filesSince(check, worktree, base, tree, named);
+}
+
+/** The files of a `runFiles` check that `tree` adds or changes since `from`, and those of `named` that it still has. */
+export function filesSince(check: Check, worktree: string, from: string, tree: string, named: string[]): string[] {
   const glob = check.runFiles!.files;
   const eligible = eligibleFiles(worktree, tree, glob);
-  const files = [...new Set([...changedFiles(worktree, base, tree, glob), ...named.filter((file) => eligible.has(file))])];
+  const files = [...new Set([...changedFiles(worktree, from, tree, glob), ...named.filter((file) => eligible.has(file))])];
   assertFiles(check, files, (file) => literalFile(worktree, file));
   return files.sort();
 }

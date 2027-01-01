@@ -166,6 +166,7 @@ export async function executeSkillTrials(options: {
       `skill-eval: scenario ${trial.scenario.id}, arm ${trial.arm}, repeat ${trial.repeat} ${what}: ${reason.replace(/\s*\n\s*/g, " ")}`);
     try {
       await (options.run ?? runIsolatedRole)({ factory, repo, commit: trial.scenario.commit, role: trial.role,
+        checks: trial.scenario.checks,
         brief: renderBrief({ attemptId: `${trial.role.name}/${trial.repeat}`, sections: { assignment: trial.scenario.brief } }), signal,
         launched: () => { launched = true; },
         consume: async (settled, checkout) => {

@@ -195,8 +195,10 @@ test("available results receive one neutral read-only isolated review", async ()
       summary: { result: "reported", outcome: "done", denied: [], changedLines: 1, exitCode: 0, signal: null,
         startedAt: "", endedAt: "" } };
     const requests: { role: Role; brief: string; commit: string }[] = [];
+    const checked: [string, unknown][] = [];
     const run: typeof runIsolatedRole = async (input) => {
       requests.push({ role: input.role, brief: input.brief, commit: input.commit });
+      checked.push([input.role.name, input.checks]);
       const result = input.role.name === "reviewer" ? { ...settled, summary: { ...settled.summary, outcome: "approve" as const, findings: [] } } : settled;
       return input.consume(result, { id: "fresh", worktree: dir, runDir: "/private/trial" });
     };
@@ -207,6 +209,8 @@ test("available results receive one neutral read-only isolated review", async ()
       factory, run, checks: async () => [], skillUse: async () => "unknown" });
     const reviews = requests.filter((request) => request.role.name === "reviewer");
     assert.equal(reviews.length, 2);
+    // Only a trial's worker is given the scenario's checks.
+    for (const [name, checks] of checked) assert.deepEqual(checks, name === "reviewer" ? undefined : {});
     assert.equal(reviews[0]!.role.permissions.access, "read");
     assert.equal(reviews[0]!.commit, base);
     assert.equal(reviews[0]!.brief, reviews[1]!.brief);

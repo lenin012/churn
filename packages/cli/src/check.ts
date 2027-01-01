@@ -1,15 +1,19 @@
-// `churn check`: the checks of a running attempt's task, asked for by its worker (ADR 0033).
-import { readFileSync } from "node:fs";
+// `churn check`: the checks of a running attempt's task, asked for by its worker (ADR 0033), or those of a trial of a
+// skill evaluation, which record nothing.
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createHcDriver } from "@churn/hc";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import {
-  assertNamed, changedNamed, filesTree, passOrRun, pickFiles, readSelections, saveSelection,
+  assertNamed, changedNamed, type Check, filesSince, filesTree, guardedRunCheck, logName, passOrRun, pickFiles,
+  readSelections, saveSelection,
 } from "./checks.ts";
-import { featureOf, isStopped, lock, openDb, orderOfAttempt, unfinishedAttempts } from "./db.ts";
+import {
+  featureOf, isolatedRunLive, isStopped, lock, openDb, openDbForReading, orderOfAttempt, unfinishedAttempts,
+} from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
-import { pathsOfRun } from "./state.ts";
+import { pathsForNew, pathsOfRun } from "./state.ts";
 import { takeTurn } from "./test-line.ts";
 import { TAIL_BYTES } from "./codex-check-progress.ts";
 
@@ -77,20 +81,164 @@ export function boundedCheckOutput(send: (chunk: Buffer, done: () => void) => vo
   };
 }
 
-export function reportCheckFailure(results: Awaited<ReturnType<typeof passOrRun>>, rest: string[], codex: boolean, sink: (text: string) => void = console.log) {
+export function reportCheckFailure(results: { passed: boolean; logPath: string; mutationReason?: string }[], rest: string[], codex: boolean, sink: (text: string) => void = console.log) {
   const failed = results.find((result) => !result.passed);
   if (!failed) return false;
-  const mutationReason = "mutationReason" in failed && typeof failed.mutationReason === "string" ? failed.mutationReason : undefined;
-  if (codex && mutationReason) sink(mutationReason);
+  if (codex && failed.mutationReason) sink(failed.mutationReason);
   const output = excerpt(failed.logPath, TAIL_LINES);
   if (output) sink(output);
   if (rest.length) sink(`not run: ${rest.join(", ")}`);
   return true;
 }
 
+/** What a Codex worker's action server is told about a check. Each message is advisory, and only such a worker has any. */
+function codexMessages(harness: string | undefined) {
+  const connected = () => harness === "codex" && !!process.connected && !!process.send;
+  const tell = (message: object) => {
+    if (!connected()) return;
+    try { process.send!(message, () => {}); } catch { /* Progress is advisory. */ }
+  };
+  return {
+    connected,
+    current: (name: string) => tell({ type: "check-current", name }),
+    executing: () => tell({ type: "check-executing" }),
+    output: (name: string) => connected() ? boundedCheckOutput((chunk, done) => {
+      process.send!({ type: "check-output", name, data: chunk.toString("base64") }, done);
+    }) : undefined,
+    checkedTree: async (message: { type: "checked-tree"; tree?: string }) => {
+      if (!connected()) return;
+      await new Promise<void>((resolve) => {
+        try { process.send!(message, () => resolve()); } catch { resolve(); }
+      });
+    },
+  };
+}
+
+/** What `churn check` needs in a trial of a skill evaluation, which has no attempt record. */
+export type TrialChecks = Pick<AttemptRecord,
+  "id" | "repo" | "worktree" | "base" | "account" | "homeCommit" | "harness" | "checks" | "layered" | "testLine"> & {
+  factory: string;
+  /** The checks that the role may ask for by name. */
+  names: "any" | string[];
+};
+
+export const trialChecksPath = (runDir: string) => join(runDir, "trial-checks.json");
+
+function readTrialChecks(runDir: string): TrialChecks {
+  const invalid = "the checks of this trial are invalid";
+  let trial: TrialChecks | null;
+  try {
+    trial = JSON.parse(readFileSync(trialChecksPath(runDir), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("this worker has no checks");
+    throw new Error(invalid);
+  }
+  let checkout: string | undefined;
+  try { checkout = join(realpathSync(runDir), "checkout"); } catch { /* Then no worktree is its checkout. */ }
+  if (!checkout || trial?.worktree !== checkout || !Array.isArray(trial.checks)) throw new Error(invalid);
+  return trial;
+}
+
+/**
+ * The checks of a trial's worker, run in its own checkout. They are diagnostics: nothing is written to the database, no
+ * pass is kept and no turn is taken in the test line. Returns whether all that ran passed.
+ */
+export async function trialCheck(
+  runDir: string, checkEnv: string, name: string | undefined, files: string[], execute = guardedRunCheck,
+): Promise<boolean> {
+  const trial = readTrialChecks(runDir);
+  const checks = trial.checks.filter((check) =>
+    name === undefined ? check.workerDefault !== false : check.name === name);
+  if (name !== undefined) {
+    if (!checks.length) {
+      throw new Error(`unknown check "${name}"; the checks of this trial are: ${trial.checks.map((c) => c.name).join(", ")}`);
+    }
+    if (trial.names !== "any" && !trial.names.includes(name)) throw new Error(`this role may not name the check "${name}"`);
+  }
+  if (!checks.length) throw new Error("a bare `churn check` selects no check of this trial");
+  if (files.length && !checks[0]!.runFiles) throw new Error(`${name} takes no files`);
+  await assertAttemptAdmitted(trial);
+  const env: NodeJS.ProcessEnv = JSON.parse(checkEnv);
+  delete env.NODE_CHANNEL_FD;
+  delete env.NODE_CHANNEL_SERIALIZATION_MODE;
+
+  const unlock = lock(join(runDir, "check.lock"));
+  try {
+    let live = false;
+    try {
+      const db = openDbForReading(pathsForNew(trial.repo, trial.factory).db);
+      try { live = isolatedRunLive(db, trial.id, trial.repo, trial.worktree); } finally { db.close(); }
+    } catch { /* Without its record the trial is not known to run. */ }
+    if (!live) throw new Error("this trial is no longer running");
+
+    const tree = filesTree(trial.worktree, runDir);
+    if (files.length) assertNamed(checks[0]!, trial.worktree, tree, files);
+    const selections = readSelections(runDir);
+    const picked = new Map<string, string[]>();
+    for (const check of checks) {
+      if (!check.runFiles) continue;
+      const named = [...(selections.get(check.name) ?? []), ...(check.name === name ? files : [])];
+      picked.set(check.name, filesSince(check, trial.worktree, trial.base, tree, named));
+    }
+    const needsTurn = (check: Check) => picked.get(check.name)?.length !== 0 &&
+      (trial.layered ? check.level === "full" : !!trial.testLine && check.name !== "typecheck");
+    const blocked = checks.find(needsTurn);
+    if (blocked) {
+      const others = trial.checks
+        .filter((check) => !needsTurn(check) && (trial.names === "any" || trial.names.includes(check.name)))
+        .map((check) => check.name);
+      throw new Error(`check "${blocked.name}" needs a turn in the test line, and a trial has none; nothing was run. ` +
+        (others.length ? `The checks that can be named are: ${others.join(", ")}` : "No check can be named."));
+    }
+    // Only now, so that a refused call does not change what a later bare call runs.
+    if (name !== undefined && checks[0]!.runFiles) await saveSelection(runDir, name, files);
+
+    const codex = codexMessages(trial.harness);
+    const checkedTree = new CheckedTree();
+    const observe = () => {
+      try { return filesTree(trial.worktree, runDir); } catch { return undefined; }
+    };
+    const logDir = join(runDir, "checks", tree.slice(0, 7));
+    return await withCheckedTree(checkedTree, async () => {
+      for (const [i, check] of checks.entries()) {
+        codex.current(check.name);
+        const chosen = picked.get(check.name);
+        const run = async () => {
+          // Without a file, the command of `runFiles` would run everything.
+          if (chosen && !chosen.length) {
+            console.log(`${check.name} passed: no files to run`);
+            return [];
+          }
+          const logPath = join(logDir, logName(check.name, chosen));
+          const quiet = !codex.connected();
+          const result = await execute(check, trial.worktree, runDir, logPath, env, {
+            files: chosen, header: chosen && `tree ${tree}\nfiles ${JSON.stringify(chosen)}\n`, quiet,
+            onStart: codex.connected() ? codex.executing : undefined, onChunk: codex.output(check.name),
+          });
+          if (quiet && "mutationReason" in result) console.log(result.mutationReason);
+          const verdict = result.timedOut ? "timed out" : result.passed ? "passed" : "failed";
+          const on = chosen ? ` on ${chosen.length} files` : "";
+          console.log(`${check.name} ${verdict}${on}, log ${logPath}`);
+          return [{ ...result, logPath }];
+        };
+        const results = await (trial.harness === "codex" ? runWithCheckedTree(checkedTree, tree, observe, run) : run());
+        const rest = checks.slice(i + 1).map((c) => c.name);
+        if (reportCheckFailure(results, rest, codex.connected())) return false;
+      }
+      return true;
+    }, codex.checkedTree);
+  } finally {
+    unlock();
+  }
+}
+
 export async function check(name?: string, files: string[] = []): Promise<void> {
   const { CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: checkEnv } = process.env;
   if (!runDir || !checkEnv) throw new Error("`churn check` works only inside an attempt");
+  if (!existsSync(join(runDir, "attempt.json"))) {
+    if (!(await trialCheck(runDir, checkEnv, name, files))) process.exitCode = 1;
+    return;
+  }
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
   if (!record.checks.length) throw new Error("the task of this attempt has no checks");
   /** Such a check runs only when it is asked for with its files, which are not kept (ADR 0094). */
@@ -118,6 +266,7 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
   const observe = () => {
     try { return filesTree(record.worktree, runDir); } catch { return undefined; }
   };
+  const codex = codexMessages(record.harness);
   try {
     await withCheckedTree(checkedTree, async () => {
     // Before anything runs, so that the attempt's end has the selection even when this call is cut off.
@@ -127,9 +276,7 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
     }
     const selections = readSelections(runDir);
     for (const [i, check] of checks.entries()) {
-      if (record.harness === "codex" && process.connected && process.send) {
-        try { process.send({ type: "check-current", name: check.name }, () => {}); } catch { /* Progress is advisory. */ }
-      }
+      codex.current(check.name);
       const wait = async () => {
         turn ??= await takeTurn(db, paths, { orderId: orderOfAttempt(db, record.id).orderId, repo: record.repo });
       };
@@ -180,18 +327,12 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
             }
           },
         } : undefined;
-      const onChunk = record.harness === "codex" && process.connected && process.send
-        ? boundedCheckOutput((chunk, done) => {
-          process.send!({ type: "check-output", name: check.name, data: chunk.toString("base64") }, done);
-        }) : undefined;
       const results = await passOrRun(db, record.id, check, {
-        worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: !(record.harness === "codex" && process.connected),
-        onChunk,
-        onStart: record.harness === "codex" && process.connected ? async (pid) => {
+        worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: !codex.connected(),
+        onChunk: codex.output(check.name),
+        onStart: codex.connected() ? async (pid) => {
           await turn?.onStart(pid);
-          if (process.connected && process.send) {
-            try { process.send({ type: "check-executing" }, () => {}); } catch { /* Progress is advisory. */ }
-          }
+          codex.executing();
         } : turn?.onStart, checkIn,
       });
       return { picked, results };
@@ -208,17 +349,11 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
         console.log(`${check.name} ${verdict}${on}, log ${ran.logPath}`);
       }
       const rest = checks.slice(i + 1).map((c) => c.name);
-      if (!reportCheckFailure(results, rest, record.harness === "codex" && !!process.connected)) continue;
+      if (!reportCheckFailure(results, rest, codex.connected())) continue;
       process.exitCode = 1;
       break;
     }
-    }, async (message) => {
-      if (record.harness === "codex" && process.connected && process.send) {
-        await new Promise<void>((resolve) => {
-          try { process.send!(message, () => resolve()); } catch { resolve(); }
-        });
-      }
-    });
+    }, codex.checkedTree);
   } finally {
     await turn?.release();
     unlock();

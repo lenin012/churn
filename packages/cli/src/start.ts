@@ -401,6 +401,24 @@ async function landingSource(repo: string, { target, base, slices }: NonNullable
 }
 
 /**
+ * Of the declared checks, those that a role may run, and of `selected` those whose files it may name. An implementer
+ * proves only the typecheck, known by its name: no other field says that a check runs no test. With layered checks it
+ * also runs the files of the `selected` ones.
+ */
+export function workerChecks<C extends Check>(
+  role: Pick<FactoryDefinition["roles"][string], "kind">,
+  declared: C[],
+  layered: boolean | undefined,
+  selected: ("unit" | "integration")[],
+): { checks: C[]; named: ("unit" | "integration")[] } {
+  if (role.kind === "review") return { checks: [], named: [] };
+  if (role.kind !== "implement") return { checks: declared, named: [] };
+  const checks = declared.filter((check) =>
+    check.name === "typecheck" || (layered && selected.some((name) => name === check.name) && check.runFiles));
+  return { checks, named: selected.filter((name) => checks.some((check) => check.name === name)) };
+}
+
+/**
  * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
  * `not_started` and is thrown. Returns the terminal, or null if the owner stopped the attempt meanwhile.
  */
@@ -434,17 +452,16 @@ export async function launchAttempt(
       if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" of this task is no longer declared`);
       return { name, ...definition.checks[name]! };
     });
-    // An implementer proves only the typecheck, known by its name: no other field says that a check runs no test. With
-    // layered checks it also proves the files of "unit". The integration worker instead runs files of "integration",
-    // as diagnostics (ADR 0085), and an implementer of a lane may too, of files that the order changes (ADR 0094).
+    // With layered checks an implementer proves the files of "unit". The integration worker instead runs files of
+    // "integration", as diagnostics (ADR 0085), and an implementer of a lane may too, of files that the order changes
+    // (ADR 0094).
     const layered = definition.layeredChecks?.enabled || undefined;
     const integrating =
       (layered && role.kind === "implement" && role.name === "integration" && current.lane === "integration") ||
       undefined;
     const selected: ("unit" | "integration")[] =
       integrating ? ["integration"] : current.lane !== null ? ["unit", "integration"] : ["unit"];
-    const run = role.kind !== "implement" ? declared : declared.filter((check) =>
-      check.name === "typecheck" || (layered && selected.some((name) => name === check.name) && check.runFiles));
+    const { checks: run, named } = workerChecks(role, declared, layered, selected);
     const own = ownChecks(factory.shared, definition);
     const checks = withEvidence(run, own, { db, paths, order: current, definition });
     // With no check left, the attempt would pass with no proof.
@@ -597,9 +614,6 @@ export async function launchAttempt(
       ordinaryCommit: !conflict && !patch && !reviewing,
     });
 
-    const named = role.kind === "implement"
-      ? selected.filter((name) => checks.some((check) => check.name === name))
-      : [];
     const fileDiffs = listed ?? omitted;
     const asked: Omit<LaunchRequest, "role" | "account" | "sessionId"> = {
       runId: id,

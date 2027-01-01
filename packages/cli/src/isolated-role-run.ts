@@ -2,14 +2,15 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Role } from "@churn/contracts";
+import type { CheckSpec, Role } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { lateSessionBinding, observeRoleSettlement, placementFailure, runAgent } from "./attempt.ts";
+import { type TrialChecks, trialChecksPath } from "./check.ts";
 import { keepCodexMeter } from "./codex-meter.ts";
 import { isolatedCheckoutIntent, isolatedDiagnostic, isolatedLaunchState, openDb, reserveIsolatedRun, startIsolatedRun } from "./db.ts";
 import { orderGit } from "./order-git.ts";
-import { prepareFreshRoleLaunch, trustedAdapter, type AttemptRecord, type Factory } from "./start.ts";
+import { prepareFreshRoleLaunch, trustedAdapter, workerChecks, writeShim, type AttemptRecord, type Factory } from "./start.ts";
 import { pathsForNew } from "./state.ts";
 import { releaseIsolatedAndWake, startAllowances } from "./worker-allowance.ts";
 import { reviewOutcomes } from "./review.ts";
@@ -25,6 +26,8 @@ export async function runIsolatedRole<T>(options: {
   factory: Factory; repo: string; commit: string; role: Role; brief: string;
   signal?: AbortSignal;
   reviewPatch?: string;
+  /** The checks that the worker may ask for, as far as its role may run them. Without them it has none. */
+  checks?: Record<string, CheckSpec>;
   /** Told once the worker's process exists. */
   launched?: () => void;
   consume: (result: Awaited<ReturnType<typeof observeRoleSettlement>>, checkout: { id: string; worktree: string;
@@ -67,9 +70,14 @@ export async function runIsolatedRole<T>(options: {
         { input: options.reviewPatch, stdio: ["pipe", "pipe", "pipe"] });
       const briefPath = join(runDir, "brief.md");
       writeFileSync(briefPath, brief);
+      const layered = factory.definition.layeredChecks?.enabled || undefined;
+      // A trial is in no lane, so "unit" is the only check whose files an implementer may name.
+      const { checks, named } = workerChecks(role,
+        Object.entries(structuredClone(options.checks ?? {})).map(([name, spec]) => ({ name, ...spec })), layered, ["unit"]);
       const prepared = await prepareFreshRoleLaunch(factory, trusted, {
         repo, worktree: checkout.worktree, runDir, briefPath, message: "start", churnPath: paths.churn,
         actionsServer: fileURLToPath(new URL("./codex-worker-actions.ts", import.meta.url)), home: factory.home,
+        namesFilesOf: named.length ? named : undefined, isolatedChecks: checks.length ? true : undefined,
       }, () => ({ runId: id, sessionId: randomUUID() }));
       cancelled();
       const startedAt = new Date().toISOString();
@@ -77,13 +85,22 @@ export async function runIsolatedRole<T>(options: {
         id, role: role.name, harness: role.harness.type, model: role.harness.model, effort: role.harness.effort,
         gateway: factory.config.side === "work" && role.harness.type === "claude-code" || undefined,
         repo, worktree: checkout.worktree, branch: "", base: commit, definition: factory.hash, limits: role.limits,
-        checks: [], account: factory.definition.account, secrets: role.secrets, argv: prepared.launch.argv,
+        checks, account: factory.definition.account, secrets: role.secrets, argv: prepared.launch.argv,
         env: prepared.launch.env, setup: role.harness.type === "codex" && role.setupCommands.length ? role.setupCommands : undefined,
         transcriptPath: prepared.launch.transcriptPath,
         transcriptOffset: prepared.launch.transcriptPath ? statSync(prepared.launch.transcriptPath, { throwIfNoEntry: false })?.size : undefined,
         sessionId: prepared.sessionId, startedAt, homeCommit: factory.homeCommit,
         ...(options.reviewPatch !== undefined ? { review: { outcomes: reviewOutcomes, change: commit, findings: { version: 1 as const, earlier: [] } } } : {}),
       };
+      if (checks.length) {
+        const trial: TrialChecks = {
+          id, repo, worktree: checkout.worktree, base: commit, account: record.account, homeCommit: record.homeCommit,
+          harness: record.harness, checks, layered, testLine: role.kind === "verify" || undefined,
+          factory: factory.definition.id, names: role.kind === "implement" ? named : "any",
+        };
+        writeFileSync(trialChecksPath(runDir), `${JSON.stringify(trial, null, 2)}\n`, { mode: 0o600 });
+        writeShim(paths.churn);
+      }
       const late = "announcedSession" in trusted.adapter ? lateSessionBinding(trusted.adapter, async (session) => {
         Object.assign(record, session);
       }) : undefined;

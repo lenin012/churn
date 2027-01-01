@@ -31,6 +31,13 @@ export function isolatedLaunchState(db: Db, id: string, from: "never" | "pending
     .run(to, id, from).changes) throw new Error(`cannot update launch state for isolated run ${id}`);
 }
 
+/** Whether the worker of this run, in this checkout, may still be running. */
+export function isolatedRunLive(db: Db, id: string, repo: string, checkout: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM isolated_runs r JOIN isolated_run_lifecycle l ON l.run_id = r.run_id
+    WHERE r.run_id = ? AND r.repo = ? AND l.checkout = ? AND r.state = 'running' AND l.launch_state = 'pending'`)
+    .get(id, repo, checkout);
+}
+
 export function isolatedDiagnostic(db: Db, id: string, diagnostic: string): void {
   db.prepare("UPDATE isolated_run_lifecycle SET diagnostic = ? WHERE run_id = ?").run(diagnostic, id);
 }

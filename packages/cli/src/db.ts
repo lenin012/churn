@@ -49,7 +49,7 @@ export {
 } from "./db/metrics.ts";
 export { migrations } from "./db/migrations.ts";
 export { reserveIsolatedRun, recheckIsolatedRun, startIsolatedRun, releaseIsolatedRun, isolatedCheckoutIntent,
-  isolatedLaunchState, isolatedDiagnostic, formatIsolatedRecovery } from "./db/isolated-runs.ts";
+  isolatedLaunchState, isolatedDiagnostic, formatIsolatedRecovery, isolatedRunLive } from "./db/isolated-runs.ts";
 export {
   type BlockCause, blockOrder, createOrder, foremanOrder, hasOrder, hasRecords, mergedCommit, type Order, orderById,
   orderFiles, orderOfAttempt, orderPin, orderRevision, ordersInLane, type OwnerAction, type OwnerStep, type Provenance,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, type spawn } from "node:child_process";
@@ -262,8 +262,10 @@ test("the isolated runner releases its reservation before consuming and cleans i
         paths: () => paths, adapter: () => adapter,
         hc: () => ({ close: async () => { closed = true; } }) as ReturnType<typeof import("@churn/hc").createHcDriver>,
         admit: async (record) => { assert.equal(record.worktree, checkout); },
-        run: async (record, _dir, _hc, _note, _group, _setup, _claim, admit) => {
+        run: async (record, dir, _hc, _note, _group, _setup, _claim, admit) => {
           checkout = record.worktree;
+          assert.equal(existsSync(join(dir, "trial-checks.json")), false);
+          assert.deepEqual(record.checks, []);
           assert.equal(git("rev-parse", "HEAD"), commit);
           assert.equal(execFileSync("git", ["-C", checkout, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), commit);
           assert.equal(await admit!(), true);
@@ -292,6 +294,29 @@ test("the isolated runner releases its reservation before consuming and cleans i
       try { assert.equal(db.prepare("SELECT state FROM isolated_runs ORDER BY rowid DESC LIMIT 1").get()!.state, "released"); }
       finally { db.close(); }
     }
+    let request: LaunchRequest | undefined;
+    const spec = (name: string) => ({ run: name, timeoutMinutes: 1, required: true });
+    await runIsolatedRole({ factory: { ...factory,
+      definition: { ...factory.definition, layeredChecks: { enabled: true } } } as Factory, repo, commit, role, brief: "brief",
+      checks: { typecheck: spec("t"), unit: { ...spec("u"), runFiles: { files: "*.t", run: "u" } }, rules: spec("r") },
+      boundaries: {
+        paths: () => paths,
+        adapter: () => ({ ...adapter, prepare: async (asked: LaunchRequest) => { request = asked; return { argv: ["stub"], env: {} }; } }),
+        hc: () => ({ close: async () => {} }) as ReturnType<typeof import("@churn/hc").createHcDriver>,
+        admit: async () => {},
+        run: async (record, dir) => {
+          const path = join(dir, "trial-checks.json");
+          const context = JSON.parse(readFileSync(path, "utf8"));
+          assert.equal(statSync(path).mode & 0o777, 0o600);
+          assert.deepEqual(context.checks.map((check: { name: string }) => check.name), ["typecheck", "unit"]);
+          assert.deepEqual(record.checks, context.checks);
+          assert.deepEqual([context.names, context.worktree, context.base, context.factory], [["unit"], record.worktree, commit, "t"]);
+          assert.ok(existsSync(paths.churn));
+          return { exitCode: 0, signal: null, timedOut: false, worked: true, preTurn: false, closed: false };
+        },
+        observe: async (record, ended, started) => observeRoleSettlement(record, ended, started, { changed: () => 0 }),
+      }, consume: async () => {} });
+    assert.deepEqual([request?.namesFilesOf, request?.isolatedChecks], [["unit"], true]);
     const full = { ...factory, definition: { ...factory.definition, limits: { workers: 0, attempts: 1 } } };
     await assert.rejects(runIsolatedRole({ factory: full, repo, commit, role, brief: "brief",
       boundaries: { paths: () => paths, adapter: () => adapter }, consume: async () => {} }), /no free worker capacity/);
