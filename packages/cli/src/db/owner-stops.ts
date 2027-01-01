@@ -124,6 +124,9 @@ export function holdOrder(
 
     const at = now();
     const old = db.prepare("SELECT resume FROM holds WHERE order_id = ?").get(orderId);
+    db.prepare("UPDATE hold_intervals SET ended_at = ? WHERE order_id = ? AND end_known = 1 AND ended_at IS NULL")
+      .run(at, orderId);
+    db.prepare("INSERT INTO hold_intervals VALUES (?, ?, NULL, 1, ?, ?)").run(orderId, at, by, until ?? null);
     // By task, so that the newest attempt of one is what resumes it.
     const resume = new Map((JSON.parse((old?.resume as string | undefined) ?? "[]") as Resume[]).map((r) => [r.n, r]));
     const running = db
@@ -204,8 +207,11 @@ export function releaseOrder(db: Db, orderId: string): { slug: string; wake: boo
     if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
     db.prepare("DELETE FROM order_dependencies WHERE order_id = ? AND reason IS NOT NULL").run(orderId);
     // The roster counts how long the foreman has been deciding from updated_at, which must not include the wait.
-    db.prepare("UPDATE orders SET owner_released = 1, updated_at = ? WHERE order_id = ?").run(now(), orderId);
-    db.prepare("UPDATE holds SET released_at = ? WHERE order_id = ? AND released_at IS NULL").run(now(), orderId);
+    const at = now();
+    db.prepare("UPDATE orders SET owner_released = 1, updated_at = ? WHERE order_id = ?").run(at, orderId);
+    db.prepare("UPDATE holds SET released_at = ? WHERE order_id = ? AND released_at IS NULL").run(at, orderId);
+    db.prepare("UPDATE hold_intervals SET ended_at = ? WHERE order_id = ? AND end_known = 1 AND ended_at IS NULL")
+      .run(at, orderId);
     queueResume(db, orderId);
     return { slug, wake: state === "open" && !waitsFor(db, orderId).length && !heldForLead(db, orderId) };
   });
@@ -310,6 +316,8 @@ export function cancelOrder(
         .all(target)
         .map((row) => row.attempt_id as string));
       db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(target);
+      db.prepare("UPDATE hold_intervals SET ended_at = ? WHERE order_id = ? AND end_known = 1 AND ended_at IS NULL")
+        .run(at, target);
       db.prepare("DELETE FROM holds WHERE order_id = ?").run(target);
       db.prepare("DELETE FROM order_dependencies WHERE order_id = ?").run(target);
       db.prepare("UPDATE orders SET state = 'cancelled', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")

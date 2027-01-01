@@ -24,6 +24,8 @@ export const recordTables: [table: string, where: string][] = [
     .map((table): [string, string] => [table, isMoved("order_id")]),
   ["gate_runs", isMoved("order_id")],
   ["owner_gates", isMoved("order_id")],
+  ["hold_coverage", isMoved("order_id")],
+  ["hold_intervals", isMoved("order_id")],
   ["requests", isMoved("request_id")],
   ["pi_runs", `${isMoved("order_id")} OR ${isMoved("request_id")}`],
   ["request_entries", isMoved("request_id")],
@@ -173,7 +175,8 @@ export function copyRecords(from: Db, to: Db, ids: string[], newPath: (path: str
     deleteRecords(to, moved);
     for (const [table, where] of recordTables) {
       // Another repository may already use the keys of these two.
-      const insert = table === "command_keys" || table === "foreman_merges" ? "INSERT OR IGNORE" : "INSERT";
+      const insert = table === "hold_coverage" ? "INSERT OR REPLACE"
+        : table === "command_keys" || table === "foreman_merges" ? "INSERT OR IGNORE" : "INSERT";
       // In rowid order, by which events, attempts, and entries are read.
       for (const found of from.prepare(`SELECT * FROM ${table} WHERE ${where} ORDER BY rowid`).all(moved)) {
         const row = movedRow(table, found, newPath);

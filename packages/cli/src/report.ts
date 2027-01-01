@@ -1,12 +1,12 @@
 // `churn report`: what one project produced in a window of time. It only reads.
-import { driverSessionsOf, hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
+import { driverSessionsOf, hasRecords, migrations, openAsIs, openDbForReading, readSnapshot, reportRecords, SchemaMismatch } from "./db.ts";
 import { SAME } from "./landing-first-pass.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { priceChangeOf, priceChangeText } from "./report-price-change.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
 import { feedbackIn, feedbackText } from "./report-feedback.ts";
-import { coldStartsOf, gapFlagsOf, recordedImplementer, recordedLaunch, wasteFlagsOf, wasteText } from "./report-waste.ts";
+import { gapFlagsOf, ownerCoverageOf, recordedLaunch, wasteFlagsOf, wasteText } from "./report-waste.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
@@ -44,12 +44,18 @@ function recordsIn(path: string, repo: string) {
       if (!hasRecords(asIs, repo) && !(table && asIs.prepare("SELECT 1 FROM driver_sessions WHERE repo = ? LIMIT 1").get(repo)) &&
           !(asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_driver_sessions'").get() &&
             asIs.prepare("SELECT 1 FROM codex_driver_sessions WHERE repo = ? LIMIT 1").get(repo))) {
-        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [], resumeEvidence: [] };
+        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [], attemptArtifacts: [] };
       }
     } finally {
       asIs.close();
     }
-    const db = openDbForReading(path);
+    let db;
+    try {
+      db = openDbForReading(path);
+    } catch (error) {
+      if (!(error instanceof SchemaMismatch) || error.version !== migrations.length - 1) throw error;
+      db = openAsIs(path);
+    }
     try {
       const { records, sessions } = readSnapshot(db, () => ({ records: reportRecords(db, repo), sessions: driverSessionsOf(db, repo) }));
       const groups = [...timingGroups(records.orders)].map(([key, orders]) => {
@@ -69,7 +75,8 @@ function recordsIn(path: string, repo: string) {
         };
       });
       return { groups, fullRuns: records.fullRuns, runs: runsOf(records), sessions, feedback: records.feedback,
-        orders: records.orders, attempts: records.attempts, resumeEvidence: records.resumeEvidence };
+        orders: records.orders, attempts: records.attempts, attemptArtifacts: records.attemptArtifacts,
+        holdCoverage: records.holdCoverage, holdIntervals: records.holdIntervals };
     } finally {
       db.close();
     }
@@ -304,20 +311,9 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
   const orders = firstOfEach(found.flatMap((records) => records.orders ?? records.groups.flatMap((group) => group.orders)), (order) => order.orderId);
   const attempts = firstOfEach(found.flatMap((records) => records.attempts ?? records.groups.flatMap((group) => group.attempts)), (attempt) => attempt.attemptId);
   const commitFlags = wasteFlagsOf(orders, attempts, from, to, card);
-  const evidence = firstOfEach(found.flatMap((records) => records.resumeEvidence ?? []), (row) => row.attemptId);
-  const coldStarts = coldStartsOf(evidence.flatMap((row) => {
-    const attempt = attempts.find((item) => item.attemptId === row.attemptId);
-    const predecessor = attempts.find((item) => item.attemptId === row.predecessorId);
-    if (!attempt || attempt.result === "not_started" || !predecessor || predecessor.result !== "reported" ||
-        predecessor.outcome !== "done" || !predecessor.sessionId) return [];
-    return [{ orderId: attempt.orderId, taskId: attempt.taskId, role: attempt.role, attemptId: attempt.attemptId,
-      predecessorId: predecessor.attemptId, predecessorRole: predecessor.role, predecessorTaskId: predecessor.taskId,
-      roleKind: recordedImplementer(row.runDir, row.attemptId) ? "implement" : null, harness: attempt.harness,
-      predecessorHarness: predecessor.harness, taskNumber: row.taskNumber, eligibleRoute: row.eligibleRoute === 1,
-      resumed: attempt.resumed, launchAt: recordedLaunch(row.runDir, row.attemptId), reason: null }];
-  }), from, to);
+  const evidence = firstOfEach(found.flatMap((records) => records.attemptArtifacts ?? []), (row) => row.attemptId);
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
-  const wasteFlags = [...commitFlags, ...coldStarts.findings,
+  const wasteFlags = [...commitFlags,
     ...gapFlagsOf(orders, attempts.filter((attempt) => {
       const order = orders.find((item) => item.orderId === attempt.orderId);
       const terminal = order?.state === "merged" ? order.mergedAt : order?.state === "cancelled" ? order.updatedAt : null;
@@ -325,8 +321,17 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
       return !(Date.parse(attempt.startedAt) >= end);
     }).map((attempt) => {
       const row = evidence.find((item) => item.attemptId === attempt.attemptId);
-      return { ...attempt, startedAt: row ? recordedLaunch(row.runDir, row.attemptId) ?? "" : "" };
-    }), histories.flatMap((group) => group.gates), from, to)];
+      const launch = row ? recordedLaunch(row.runDir, row.attemptId) : null;
+      const time = launch ? Date.parse(launch) : NaN;
+      const claim = Date.parse(attempt.startedAt);
+      const end = attempt.endedAt ? Date.parse(attempt.endedAt) : to;
+      return { ...attempt, startedAt: Number.isFinite(time) && time >= claim && time <= end ? launch! : attempt.startedAt };
+    }), histories.flatMap((group) => group.gates), from, to, ownerCoverageOf({
+      ownerGates: histories.flatMap((group) => group.ownerGates),
+      changes: histories.flatMap((group) => group.changes),
+      events: histories.flatMap((group) => group.events),
+      holdIntervals: found.flatMap((records) => records.holdIntervals ?? []),
+    }, to))];
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.harness ?? "claude-code", session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
@@ -373,7 +378,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
     fullRuns,
     ...(feedback.length && { feedback }),
     usage,
-    ...(wasteFlags.length && { wasteFlags, ...(coldStarts.missingReasons && { missingResumeReasons: coldStarts.missingReasons }) }),
+    ...(wasteFlags.length && { wasteFlags }),
     ...(driver && { driver }),
     ...(prior && { previous: prior, priceChange: priceChangeOf(runs, card,
       { from: from - (to - from), to: from, ...prior.usage.window },
@@ -395,7 +400,7 @@ function textOf(key: string, value: unknown, indent: string): string[] {
 }
 
 export function reportText(
-  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback, wasteFlags, missingResumeReasons }: ReturnType<typeof reportOf>,
+  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback, wasteFlags }: ReturnType<typeof reportOf>,
 ): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
@@ -403,7 +408,6 @@ export function reportText(
     `repo: ${repo}`, `from: ${from}`, `to: ${to}`,
     ...usageText(usage),
     ...(wasteFlags ? wasteText(wasteFlags) : []),
-    ...(wasteFlags && missingResumeReasons ? [`  Cold follow-on starts with missing or unreadable reasons: ${missingResumeReasons}`] : []),
     ...(driver ? driverText(driver) : []),
     ...(previous ? previousText(previous) : []),
     ...(priceChange ? priceChangeText(priceChange) : []),

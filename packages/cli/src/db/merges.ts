@@ -264,6 +264,10 @@ export function setMerged(db: Db, orderId: string, commit: string | null, homeCo
   transaction(db, () => {
     const at = now();
     const { repo, state } = orderById(db, orderId);
+    if (state !== "merged") {
+      db.prepare("UPDATE hold_intervals SET ended_at = ? WHERE until_order = ? AND end_known = 1 AND ended_at IS NULL")
+        .run(at, orderId);
+    }
     db.prepare(
       `UPDATE orders SET state = 'merged', reason = NULL, owner_action = NULL, merged_commit = ?, landed_home_commit = ?,
          updated_at = ?

@@ -273,3 +273,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0136](0136-start-a-codex-driver-session.md) | The owner may select Codex for a driver session | proposed |
 | [0142](0142-guard-driver-mcp-relays.md) | Guard driver MCP relays against runtime switches | proposed |
 | [0143](0143-record-task-replacement-replays.md) | Record successful task replacement replays | proposed |
+| [0147](0147-preserve-owner-hold-intervals.md) | Preserve owner-hold intervals and their coverage for reporting | proposed |

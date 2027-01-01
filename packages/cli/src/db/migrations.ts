@@ -783,4 +783,18 @@ export const migrations = [
      result_task_id TEXT NOT NULL REFERENCES tasks,
      PRIMARY KEY (order_id, event_id, targets)
    );`,
+  `CREATE TABLE hold_coverage (order_id TEXT PRIMARY KEY REFERENCES orders, since TEXT NOT NULL);
+   CREATE TABLE hold_intervals (
+     order_id TEXT NOT NULL REFERENCES orders, started_at TEXT NOT NULL, ended_at TEXT,
+     end_known INTEGER NOT NULL, held_by TEXT NOT NULL, until_order TEXT
+   );
+   INSERT INTO hold_coverage SELECT order_id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM orders;
+   INSERT INTO hold_intervals
+     SELECT h.order_id, h.at,
+       CASE WHEN target.state = 'merged' THEN NULL ELSE h.released_at END,
+       CASE WHEN target.state = 'merged' THEN 0 ELSE 1 END, h.held_by, h.until
+     FROM holds h LEFT JOIN orders target ON target.order_id = h.until;
+   CREATE TRIGGER hold_coverage_on_order AFTER INSERT ON orders BEGIN
+     INSERT INTO hold_coverage VALUES (NEW.order_id, NEW.created_at);
+   END;`,
 ];

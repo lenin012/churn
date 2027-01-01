@@ -292,20 +292,24 @@ export function reportRecords(db: Db, repo: string) {
     const records = timingRecords(db);
     const orders = records.orders.filter((order) => order.repo === repo);
     const ids = new Set(orders.map((order) => order.orderId));
+    const hasHistory = !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hold_intervals'").get();
     return {
       orders,
+      holdCoverage: hasHistory
+        ? all<{ orderId: string; since: string | null }>(`SELECT order_id AS orderId, since FROM hold_coverage WHERE order_id IN ${ofRepo} ORDER BY rowid`)
+        : orders.map(({ orderId }) => ({ orderId, since: null as string | null })),
+      holdIntervals: hasHistory
+        ? all<{ orderId: string; startedAt: string; endedAt: string | null; endKnown: number; heldBy: string; untilOrder: string | null }>(
+          `SELECT order_id AS orderId, started_at AS startedAt, ended_at AS endedAt, end_known AS endKnown,
+             held_by AS heldBy, until_order AS untilOrder FROM hold_intervals WHERE order_id IN ${ofRepo} ORDER BY rowid`)
+        : all<{ orderId: string; startedAt: string; endedAt: string | null; endKnown: number; heldBy: string; untilOrder: string | null }>(
+          `SELECT h.order_id AS orderId, h.at AS startedAt, CASE WHEN target.state = 'merged' THEN NULL ELSE h.released_at END AS endedAt,
+             CASE WHEN target.state = 'merged' THEN 0 ELSE 1 END AS endKnown, h.held_by AS heldBy, h.until AS untilOrder
+           FROM holds h LEFT JOIN orders target ON target.order_id = h.until WHERE h.order_id IN ${ofRepo} ORDER BY h.rowid`),
       attempts: records.attempts.filter((attempt) => ids.has(attempt.orderId)),
-      resumeEvidence: all<{
-        attemptId: string; orderId: string; taskNumber: number; runDir: string; transcriptPath: string | null;
-        predecessorId: string | null; eligibleRoute: number;
-      }>(
-        `SELECT a.attempt_id AS attemptId, a.order_id AS orderId, t.n AS taskNumber, a.run_dir AS runDir,
-           a.transcript_path AS transcriptPath,
-           (SELECT b.attempt_id FROM attempts b WHERE b.order_id = a.order_id AND b.rowid < a.rowid
-             AND b.result != 'not_started' ORDER BY b.rowid DESC LIMIT 1) AS predecessorId,
-           NOT EXISTS (SELECT 1 FROM feature_slices s WHERE s.order_id = a.order_id)
-             AND NOT EXISTS (SELECT 1 FROM features f WHERE f.landing_order_id = a.order_id) AS eligibleRoute
-         FROM attempts a JOIN tasks t USING (task_id, order_id) WHERE a.order_id IN ${ofRepo} ORDER BY a.rowid`,
+      attemptArtifacts: all<{ attemptId: string; runDir: string }>(
+        `SELECT attempt_id AS attemptId, run_dir AS runDir FROM attempts
+         WHERE order_id IN ${ofRepo} ORDER BY rowid`,
       ),
       gates: records.gates.filter((gate) => ids.has(gate.orderId)),
       piRuns: records.piRuns.filter((run) => run.repo === repo),
