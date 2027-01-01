@@ -281,7 +281,9 @@ const descriptions: Record<Name, string> = {
   order: "Read an order in this project.",
   request: "Read a request in this project.",
   diff: "Read an order's changed files or one file's patch.",
-  relay: "Relay an allowed operation under the project's live driver grant.",
+  relay: "Relay an allowed operation under the project's live driver grant. " +
+    Object.entries(relayFields).map(([operation, fields]) =>
+      `${operation}: required ${[...schemas.relay.required, ...fields.required].join(", ")}; optional ${fields.optional.length ? fields.optional.join(", ") : "none"}.`).join(" "),
 };
 
 const names = Object.keys(schemas) as Name[];
@@ -290,13 +292,6 @@ const tools = names.map((name) => ({
   inputSchema: {
     type: "object", properties: Object.fromEntries(Object.entries(schemas[name].properties).map(([key, type]) => [key, { type }])),
     required: schemas[name].required, additionalProperties: false,
-    ...(name === "relay" ? { oneOf: Object.entries(relayFields).map(([operation, fields]) => ({
-      properties: { operation: { const: operation } },
-      required: fields.required,
-      not: { anyOf: Object.keys(schemas.relay.properties)
-        .filter((key) => !["operation", "key", ...fields.required, ...fields.optional].includes(key))
-        .map((key) => ({ required: [key] })) },
-    })) } : {}),
   },
 }));
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);

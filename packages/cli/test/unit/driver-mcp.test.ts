@@ -365,8 +365,23 @@ test("driver MCP speaks JSON-RPC and validates before dispatch", async () => {
   assert.equal(initialized.result.protocolVersion, "2025-03-26");
   assert.deepEqual(initialized.result.capabilities, { tools: {} });
   assert.equal(await send({ jsonrpc: "2.0", method: "notifications/initialized" }), undefined);
-  assert.deepEqual((await send(request("list", "tools/list"))).result.tools.map((tool: { name: string }) => tool.name),
-    ["floor", "order", "request", "diff", "relay"]);
+  const listed = (await send(request("list", "tools/list"))).result.tools as { name: string; description: string; inputSchema: Record<string, unknown> }[];
+  assert.deepEqual(listed.map((tool) => tool.name), ["floor", "order", "request", "diff", "relay"]);
+  for (const tool of listed) {
+    assert.equal(tool.inputSchema.type, "object");
+    for (const keyword of ["oneOf", "anyOf", "allOf"]) assert.equal(Object.hasOwn(tool.inputSchema, keyword), false);
+  }
+  const relay = listed.find((tool) => tool.name === "relay")!;
+  assert.deepEqual(relay.inputSchema.required, ["operation", "key"]);
+  assert.equal(relay.inputSchema.additionalProperties, false);
+  for (const fields of [
+    "answer: required operation, key, id, text, revision; optional none.",
+    "hand-in: required operation, key, id, revision; optional lane.",
+    "reply: required operation, key, id, text, revision; optional none.",
+    "hold: required operation, key, id, revision; optional until.",
+    "release: required operation, key, id, revision; optional none.",
+    "retire-task: required operation, key, id, revision, task, reason; optional none.",
+  ]) assert.ok(relay.description.includes(fields));
   assert.equal((await send(request(0, "ping"))).id, 0);
   assert.equal(JSON.parse((await handle("{"))!).error.code, -32700);
   assert.equal((await send({ jsonrpc: "1.0", id: 1, method: "ping" })).error.code, -32600);
