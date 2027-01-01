@@ -49,6 +49,7 @@ export function parseBacklog(snapshot: BacklogSnapshot): BacklogEntry[] {
   const entries: BacklogEntry[] = [];
   const seen = new Map<string, number>();
   let section: string | undefined;
+  let fence: { marker: string; length: number } | undefined;
   let current: { title: string; ref: string; line: number; start: number } | undefined;
   const content = (line: string) => line.replace(/(?:\r\n|\n|\r)$/, "");
   const finish = (end: number) => {
@@ -60,14 +61,25 @@ export function parseBacklog(snapshot: BacklogSnapshot): BacklogEntry[] {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = content(lines[i]!);
+    if (fence) {
+      const close = /^(`+|~+)\s*$/.exec(line);
+      if (close && close[1]![0] === fence.marker && close[1]!.length >= fence.length) fence = undefined;
+      continue;
+    }
+    const opening = /^(`{3,}|~{3,})/.exec(line);
+    if (opening) {
+      finish(i);
+      fence = { marker: opening[1]![0]!, length: opening[1]!.length };
+      continue;
+    }
     if (current && line.trim() && !/^\s/.test(line)) finish(i);
     const heading = /^##(?:\s+(.*?)\s*#*\s*)?$/.exec(line);
     if (heading) { finish(i); section = heading[1] ?? ""; continue; }
     if (/^###(?:\s|$)/.test(line)) { finish(i); continue; }
-    if (!/^\d+[.)](?:\s|$)/.test(line)) continue;
+    if (section === undefined || !/^\d+[.)](?:\s|$)/.test(line)) continue;
     finish(i);
-    const entry = /^\d+\.\s+\*\*(.+?)\*\*(?:\s|$)/.exec(line);
-    if (section === undefined || !entry) throw new Error(`${snapshot.path}:${i + 1}: malformed backlog entry`);
+    const entry = /^\d+\.\s+\*\*(.+?)\*\*(?:\s|:|$)/.exec(line);
+    if (!entry) throw new Error(`${snapshot.path}:${i + 1}: malformed backlog entry`);
     const sectionSlug = slug(section);
     const titleSlug = slug(entry[1]!);
     if (!sectionSlug || !titleSlug) throw new Error(`${snapshot.path}:${i + 1}: empty backlog reference component`);

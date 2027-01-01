@@ -58,6 +58,27 @@ test("entries retain their order, title and exact interior Markdown", () => {
   assert.throws(() => findBacklogEntry(snapshot, "missing"), /backlog list/);
 });
 
+test("numbered introductions and fenced examples do not create entries or sections", () => {
+  const input = { ...snapshot, text: [
+    "1. **Introduction** valid looking", "2) malformed introduction", "```md", "## Fake", "1. **Fake**", "```",
+    "## Real Section", "1. **Before**", "   detail", "~~~example", "## False Section", "2) malformed",
+    "~~", "```", "~~~ trailing text", "3. **Still fenced**", "~~~~  ",
+    "2. **Colon title**: description", "   first", "", "   second", "", "### Group", "3. **Last**",
+  ].join("\n") };
+  const entries = parseBacklog(input);
+  assert.deepEqual(entries.map((entry) => entry.ref), ["real-section:before", "real-section:colon-title", "real-section:last"]);
+  assert.equal(entries[0]!.markdown, "1. **Before**\n   detail");
+  const markdown = "2. **Colon title**: description\n   first\n\n   second";
+  assert.equal(entries[1]!.markdown, markdown);
+  const db = openDb(join(root, "colon.sqlite"));
+  const id = persistBacklogRequest(db, "/repo", input, "real-section:colon-title");
+  const stored = requestById(db, id);
+  assert.equal(stored.text, markdown);
+  assert.deepEqual(stored.backlogSource, { path: input.path, ref: "real-section:colon-title", commit });
+  db.close();
+  assert.throws(() => parseBacklog({ ...input, text: `${input.text}\n4) malformed` }), /docs\/backlog\.md:25: malformed backlog entry/);
+});
+
 test("malformed entries, empty slugs and collisions identify their locations", () => {
   assert.throws(() => parseBacklog({ ...snapshot, text: "## Product\n1. missing title\n" }), /docs\/backlog.md:2.*malformed/);
   assert.throws(() => parseBacklog({ ...snapshot, text: "## !!!\n1. **Title**\n" }), /:2.*empty/);
