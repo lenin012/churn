@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { addPiRun, createOrder, driverSessionsOf, openDb, recordDriverSession } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
-import { driverSection } from "../../src/report-driver.ts";
+import { driverSection, driverText } from "../../src/report-driver.ts";
 import { migrations } from "../../src/db/migrations.ts";
 
 test("a Codex launch without measured usage reports unavailable tokens", () => {
@@ -14,7 +14,38 @@ test("a Codex launch without measured usage reports unavailable tokens", () => {
   assert.ok(section);
   assert.equal(section.tokens, null);
   assert.equal(JSON.parse(JSON.stringify(section)).tokens, null);
+  assert.equal(JSON.parse(JSON.stringify(section)).withoutModel, null);
+  assert.match(driverText(section).join("\n"), /  tokens: not recorded/);
+  assert.match(driverText(section).join("\n"), /  withoutModel: not recorded/);
   assert.equal(section.partial, true);
+  assert.deepEqual(section.codexNotCounted, ["launch"]);
+  assert.match(section.codexDisclosure!, /Codex sessions not counted/);
+});
+
+test("unreadable Claude sessions report unavailable usage, with or without Codex observations", () => {
+  const claude = { repo: "/repo", sessionId: "missing", startedAt: "2026-01-02T00:00:00Z" };
+  const codex = { repo: "/repo", sessionId: "launch", harness: "codex" as const, startedAt: claude.startedAt };
+  for (const sessions of [[claude], [claude, codex]]) {
+    const section = driverSection(sessions, Date.parse("2026-01-01T00:00:00Z"),
+      Date.parse("2026-01-03T00:00:00Z"), { path: "test", models: {} });
+    assert.ok(section);
+    const serialized = JSON.parse(JSON.stringify(section));
+    assert.equal(serialized.tokens, null);
+    assert.equal(serialized.withoutModel, null);
+    const text = driverText(section).join("\n");
+    assert.match(text, /  tokens: not recorded/);
+    assert.match(text, /  withoutModel: not recorded/);
+    assert.match(text, /  unreadableSessions: missing/);
+    assert.equal(section.partial, true);
+    assert.equal(section.sessions, sessions.length);
+    assert.deepEqual(section.unreadableSessions, ["missing"]);
+    if (sessions.length === 2) {
+      assert.deepEqual(section.codexNotCounted, ["launch"]);
+      assert.match(text, /Codex sessions not counted/);
+    } else {
+      assert.equal(section.codexNotCounted, undefined);
+    }
+  }
 });
 
 test("older usage is reported before first observation and pricing is per entry", () => {
@@ -141,6 +172,10 @@ test("driver usage is windowed, priced by entry, and separate from factory usage
     assert.ok(first.driver);
     assert.equal(first.driver.sessions, 2);
     assert.equal(first.driver.tokens!.input, 20);
+    assert.equal(first.driver.tokens!.output, 4);
+    assert.ok(first.driver.withoutModel);
+    assert.equal(first.driver.withoutModel.sessions, 0);
+    assert.equal(first.driver.withoutModel.tokens.input, 0);
     assert.equal(first.driver.listPriceUsd, 25);
     assert.equal(first.driver.tokens!.cacheCreation5m, 1);
     assert.equal(first.driver.tokens!.cacheCreation1h, 2);
@@ -164,6 +199,7 @@ test("driver usage is windowed, priced by entry, and separate from factory usage
     assert.equal(reportOf(repo, Date.parse(at(4)), Date.parse(at(5)), card).driver!.tokens!.input, 20);
     const inactive = reportOf(repo, Date.parse(at(5)), Date.parse(at(6)), card);
     assert.equal(inactive.driver, undefined);
+    assert.equal("driver" in JSON.parse(JSON.stringify(inactive)), false);
     assert.doesNotMatch(reportText(inactive), /\nDriver\n/);
     const other = reportOf("no-such-repo", Date.parse(at(2)), Date.parse(at(4)), card, true);
     assert.equal(other.driver, undefined);

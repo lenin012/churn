@@ -63,10 +63,10 @@ export function driverSection(sessions: DriverSession[], from: number, to: numbe
   return {
     basis: "API list-price equivalents, not a bill. Unsplit Claude Code cache writes that were priced use the 1-hour rate.",
     ...summarize(entries, unreadableSessions.length + codexNotCounted.length),
-    ...(!entries.length && codexNotCounted.length > 0 && !unreadableSessions.length && { tokens: null }),
+    ...(entries.length === 0 && { tokens: null }),
     unreadableSessions: unreadableSessions.sort(),
     byModel: Object.fromEntries(models.map((model) => [model, summarize(entries.filter((entry) => entry.usage.model === model), 0)])),
-    withoutModel: !entries.length && codexNotCounted.length > 0 && !unreadableSessions.length ? null :
+    withoutModel: entries.length === 0 ? null :
       summarize(entries.filter((entry) => entry.usage.model === null), 0),
     ...(codexNotCounted.length && { codexNotCounted: codexNotCounted.sort(),
       codexDisclosure: "Codex sessions not counted: interactive timestamp, baseline and model attribution are not established." }),
