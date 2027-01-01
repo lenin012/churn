@@ -29,6 +29,7 @@ import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated
 import { assertProposal, exportHome, homeSection, patchFixDiff } from "./home-patch.ts";
 import { assertNotLineAssembly, definitionReference, isLineAssembly } from "./line-assembly.ts";
 import { orderGit } from "./order-git.ts";
+import { linkedPlan } from "./plan-outline.ts";
 import { RuntimeUpdatePending, waitMessage } from "./pending-runtime-update.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
@@ -579,14 +580,19 @@ export async function launchAttempt(
       const { change } = shown;
       fixBody = shown.fix;
       if (feature) {
-        const slices = feature.slices.map((slice) =>
-          ({ ...slice, report: newestPassedReport(db, slice.orderId, implementers) }));
+        const slices = feature.slices.map((slice) => {
+          let report = newestPassedReport(db, slice.orderId, implementers);
+          if (files && report?.trim()) report = `In the file \`${files.add("report", `slice-${slice.sliceId}`, report)}\`.`;
+          return { ...slice, report };
+        });
         Object.assign(sections, featureSections({ brief: feature.brief, slices, change }));
       } else {
-        Object.assign(sections, reviewSections({ goal, plan: newestPlan(db, orderId, definition)?.summary, change }));
+        let plan = newestPlan(db, orderId, definition)?.summary;
+        if (files) plan = linkedPlan(plan, reviewing, files);
+        Object.assign(sections, reviewSections({ goal, plan, change }));
       }
       const reviewed = whole && role.kind === "verify" ? reviewReport(db, orderId) : undefined;
-      if (reviewed) sections.wholeReview = wholeReviewSection(reviewed, revisions);
+      if (reviewed) sections.wholeReview = wholeReviewSection(reviewed, revisions, files);
     }
     if (reviewing) {
       if (previous && proposal) {
@@ -597,7 +603,7 @@ export async function launchAttempt(
         Object.assign(sections, repeatReviewSection({ ...previous, commit: tree, head: proposal.tree, diff, patch: true }));
       } else if (previous) {
         const listed = Boolean(sections.changedFiles);
-        Object.assign(sections, repeatReviewSection({ ...previous, head: base, diff: fix, listed, fixBody }));
+        Object.assign(sections, repeatReviewSection({ ...previous, head: base, diff: fix, listed, fixBody, files }));
       }
       // Also once a revision is done, so that a later review does not reject its work as outside the plan.
       if (revisions.length) sections.directions = ownerRevisionSection(revisions);

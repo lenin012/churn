@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createOrder, createRequest, openDb, setOneOrderFeature } from "../../src/db.ts";
-import { sectionOf } from "../brief-layout.ts";
+import { referencesOf, sectionOf } from "../brief-layout.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
 import { pending, waking } from "../wait-state.ts";
@@ -105,6 +105,11 @@ const ended = (attemptId: string) =>
 // A report line starts with its marker. The script line that says it starts with "say".
 const report = (...lines: string[]) => `say Report.\\n${lines.join("\\n")}\\nOUTCOME: done`;
 const count = (brief: string, marker: string) => brief.match(new RegExp(`^${marker}`, "gm"))?.length ?? 0;
+/** What the files that a brief links hold. */
+const linked = (brief: string) => referencesOf(brief).map(({ content }) => content.toString()).join("\n");
+/** That no line of the brief starts with the marker, and that one of its files has it, once. */
+const onlyLinked = (brief: string, marker: string) =>
+  assert.deepEqual([count(brief, marker), count(linked(brief), marker)], [0, 1], brief);
 const withLink = (brief: string, stage: string) =>
   assert.match(brief, new RegExp(`### ${stage}\\n\\nFull result: \\S+attempt-result\\.json`), brief);
 
@@ -152,8 +157,8 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   await ended("alone/tester-fixer/1");
 
   const first = briefOf("alone/reviewer/1");
-  assert.equal(count(first, "PLAN-BODY"), 1, first);
-  assert.match(first, /\n## Plan\n\nReport\.\nPLAN-BODY/);
+  onlyLinked(first, "PLAN-BODY");
+  assert.match(first, /\n## Plan\n\nThe whole plan is in the file `/);
   withLink(first, "plan");
   assert.equal(count(first, "WORK-ONE"), 1, first);
   assert.doesNotMatch(sectionOf(first, "Reports of earlier stages"), /COMMIT: feat: add initial files/);
@@ -166,11 +171,11 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   withLink(cold, "review");
 
   const repeat = briefOf("alone/reviewer/2");
-  assert.equal(count(repeat, "PLAN-BODY"), 1, repeat);
-  assert.equal(count(repeat, "FINDINGS"), 1, repeat);
+  onlyLinked(repeat, "PLAN-BODY");
+  onlyLinked(repeat, "FINDINGS");
 
   const fixer = briefOf("alone/tester-fixer/1");
-  assert.equal(count(fixer, "PLAN-BODY"), 1, fixer);
+  onlyLinked(fixer, "PLAN-BODY");
   withLink(fixer, "plan");
 
   // A first review reads the whole diff. A repeat with a baseline, and the tester-fixer, get the changed files.
@@ -224,7 +229,9 @@ for (const [slug, change, baseline] of [
     // Only a first review leaves patches out.
     assert.match(brief, new RegExp(`\\n\\+locked-${slug}\\n`));
     assert.doesNotMatch(brief, /## Files not pasted/);
-    assert.match(brief, /## The previous review\n[\s\S]+^FINDINGS/m);
+    // Only the report without records stays in the brief.
+    if (baseline) assert.match(brief, /## The previous review\n[\s\S]+^FINDINGS/m);
+    else onlyLinked(brief, "FINDINGS");
     // A legacy report keeps its text without finding ids, and its commit still gives the fix diff.
     assert.equal(brief.includes('"text": "As the summary says."'), !baseline, brief);
     assert.equal(brief.includes("The fix diff is unavailable"), !baseline, brief);
@@ -245,14 +252,17 @@ test("a repeat review at another stage of the reviewer holds the previous review
 
   const brief = briefOf("again/reviewer/2");
   assert.match(brief, /Stage: recheck\n/);
-  assert.match(brief, /## The previous review\n[\s\S]+^FINDINGS/m);
-  assert.equal(count(brief, "FINDINGS"), 1, brief);
+  assert.match(brief, /## The previous review\n[\s\S]+ It is in the file `/);
+  onlyLinked(brief, "FINDINGS");
   withLink(brief, "review");
 });
 
 test("the reviewer and the tester-fixer of a one-order feature get the plan and the review once", options, async () => {
   seed("whole", foreman((prompt) => {
-    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
+    if (prompt.includes("a new work order")) {
+      return ["planner", report("PLAN-BODY: add a file.", "## Step 1: Add it", "**Goal:** Add the file.",
+        "**Files to change:** `src/fixed.ts`", "## Step 2: Check it", "**Files only to read:** none")];
+    }
     if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE", "COMMIT: feat: add fixed file")}`];
     if (prompt.includes("(implementer) ended.")) return ["reviewer", "say FINDINGS: a is wrong.\\nOUTCOME: approve"];
     return prompt.includes("(reviewer) ended.") ? ["tester-fixer", report("FIXED")] : undefined;
@@ -260,15 +270,24 @@ test("the reviewer and the tester-fixer of a one-order feature get the plan and 
   await ended("whole/tester-fixer/1");
 
   const review = briefOf("whole/reviewer/1");
-  assert.equal(count(review, "PLAN-BODY"), 1, review);
-  assert.match(review, /\n## Plan\n\nReport\.\nPLAN-BODY/);
+  onlyLinked(review, "PLAN-BODY");
+  const unread = "could not be read from the plan, so open the step";
+  assert.ok(sectionOf(review, "Plan").includes([
+    "- Step 1, lines 3-5 of that file: Add the file.", "  - Files to change: `src/fixed.ts`", `  - Files only to read: ${unread}`,
+    "- Step 2, lines 6-7 of that file: Check it", `  - Files to change: ${unread}`, "  - Files only to read: none",
+  ].join("\n")), review);
+  const [plan] = referencesOf(sectionOf(review, "Plan"));
+  assert.deepEqual(plan!.content.toString().split("\n").slice(2, 5),
+    ["## Step 1: Add it", "**Goal:** Add the file.", "**Files to change:** `src/fixed.ts`"]);
   withLink(review, "plan");
   assert.equal(count(review, "WORK-ONE"), 1, review);
 
   const brief = briefOf("whole/tester-fixer/1");
-  assert.equal(count(brief, "PLAN-BODY"), 1, brief);
-  assert.equal(count(brief, "FINDINGS"), 1, brief);
-  assert.match(brief, /## The review of the whole change[\s\S]+FINDINGS/);
+  onlyLinked(brief, "PLAN-BODY");
+  assert.doesNotMatch(sectionOf(brief, "Plan"), /Step 1/);
+  onlyLinked(brief, "FINDINGS");
+  assert.match(sectionOf(brief, "The review of the whole change"),
+    /Its report is in the file `[^`]+`\.\n\nIts findings, as data:\n\n```json\n\[\]\n```/);
   withLink(brief, "plan");
   withLink(brief, "review");
 });
@@ -309,6 +328,6 @@ test("a report that equals the plan's text is still shown under its own stage", 
   await ended("equal/reviewer/1");
 
   const brief = briefOf("equal/reviewer/1");
-  assert.equal(count(brief, "SAME-TEXT"), 2, brief);
+  assert.deepEqual([count(brief, "SAME-TEXT"), count(linked(brief), "SAME-TEXT")], [1, 1], brief);
   assert.match(brief, /### work\n\nFull result: \S+\n\nReport\.\nSAME-TEXT/);
 });

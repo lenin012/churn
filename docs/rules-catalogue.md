@@ -590,8 +590,8 @@ A retry under a grant counts against the grant's retries and does not start the 
 - Tests: `packages/cli/test/integration/delegated-blockers.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`, `packages/cli/test/integration/supervision-recovery.test.ts`
 
 ### retries-20
-A review after one that asked for changes, or while a change that the owner sent back is open, gets the previous report word for word and the diff since the commit that it read; when that commit is unknown or gone, the brief says so and guesses none. The review of a one-order feature gets neither. A repeat review gets the changed files list in place of the whole diff only when the previous report has finding records and its commit is still there; else, and for a home patch, it gets the whole diff.
-- ADR: `docs/adr/0086-follow-up-reviews-check-findings-and-fixes.md`, `docs/adr/0091-send-back-an-order-waiting-for-the-owners-merge.md` for a change that is sent back
+A review after one that asked for changes, or while a change that the owner sent back is open, gets the previous report in full (through a file of the run folder when it has finding records) and the diff since the commit that it read, inline or through a patch file; when that commit is unknown or gone, the brief says so and guesses none. The review of a one-order feature gets neither. A repeat review gets the changed files list in place of the whole diff only when the previous report has finding records and its commit is still there; else, and for a home patch, it gets the whole diff.
+- ADR: `docs/adr/0086-follow-up-reviews-check-findings-and-fixes.md`, `docs/adr/0091-send-back-an-order-waiting-for-the-owners-merge.md` for a change that is sent back, `docs/adr/0151-bound-review-and-tester-fixer-briefs.md`
 - Code: `packages/cli/src/start.ts:430-437`, `packages/cli/src/review.ts:175-180`, `packages/cli/src/review.ts:193-227`
 - Tests: `packages/cli/test/unit/review-sections.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 

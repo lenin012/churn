@@ -10,7 +10,7 @@ import { statePaths } from "@churn/journal";
 import { addMerge, createRequest, latestReview, openDb, setOneOrderFeature } from "../../src/db.ts";
 import { mergeRun } from "../../src/merge.ts";
 import { changeId, reviewRole, verdicts, verifyRole } from "../../src/review.ts";
-import { sectionOf } from "../brief-layout.ts";
+import { referencesOf, sectionOf } from "../brief-layout.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
 import { waking } from "../wait-state.ts";
@@ -118,7 +118,8 @@ test("a review reads the goal, the plan, and the whole diff, and records its ver
   const approved = await run("reviewer", "say Fine.\\nOUTCOME: approve");
   const brief = readFileSync(join(approved, "brief.md"), "utf8");
   assert.match(brief, /\n## Goal\n\n# Work on change\n/);
-  assert.match(brief, /\n## Plan\n\n1\. Add two files\.\n/);
+  assert.match(brief, /\n## Plan\n\nThe whole plan is in the file `[^`]+`\. [\s\S]+\n- Step 1, lines 1-1 of that file: Add two files\.\n/);
+  assert.equal(referencesOf(brief)[0]!.content.toString(), "1. Add two files.\n");
   assert.match(brief, /\n````diff\ndiff --git /);
   for (const added of ["+yes", "+``` first hunk", "+second hunk"]) assert.ok(brief.includes(`\n${added}\n`), added);
   assert.doesNotMatch(brief, /only-on-dev|COMMIT/);
@@ -304,7 +305,7 @@ test("the findings reach the fix and its retry word for word", { timeout: TEST_L
   for (const other of ["implementer/1", "reviewer/1", "reviewer/2"]) {
     assert.doesNotMatch(briefs[other]!, /The review asked for changes/);
   }
-  assert.ok(briefs["reviewer/2"]!.includes(findings), briefs["reviewer/2"]);
+  assert.ok(linked(briefs["reviewer/2"]!).includes(findings), briefs["reviewer/2"]);
 
   const prompts = model.prompts.fixes!;
   assert.match(prompts[0]!, /^Review: none yet$/m);
@@ -316,6 +317,8 @@ test("the findings reach the fix and its retry word for word", { timeout: TEST_L
 });
 
 const loopOptions = { timeout: TEST_LIMIT_MS };
+/** What the files that a brief links hold. */
+const linked = (brief: string) => referencesOf(brief).map(({ content }) => content.toString()).join("\n");
 const joined = (lines: string[]) => lines.join("\n");
 const add = (role: string, brief: string): Call => ["add_task", { role, brief }];
 /** Adds a task and starts it. Its number follows those that the prompt shows. */
@@ -371,7 +374,7 @@ test("a rejected change is fixed, read again, approved, and merged by the forema
   assert.doesNotMatch(briefOf("loop/reviewer/1"), /## The previous review|## The fix diff/);
   const firstRun = String(rows("SELECT run_dir FROM attempts WHERE attempt_id = 'loop/reviewer/1'")[0]!.run_dir);
   const repeated = briefOf("loop/reviewer/2");
-  assert.ok(repeated.includes("Finding 1."), repeated);
+  assert.ok(linked(repeated).includes("Finding 1."), repeated);
   assert.ok(repeated.includes(`It read the commit \`${json(firstRun, "attempt.json").base}\`.`), repeated);
   const listed = sectionOf(repeated, "Changed files");
   const fix = sectionOf(repeated, "The fix diff");

@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createOrder, createRequest, openDb, setOneOrderFeature } from "../../src/db.ts";
-import { assertLayout, sectionOf } from "../brief-layout.ts";
+import { assertLayout, referencesOf, sectionOf } from "../brief-layout.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
 import { pending, waking } from "../wait-state.ts";
@@ -179,7 +179,7 @@ test("each brief of a lane order, through a repeat review and a failed merge", o
   assertLayout(review, [
     "Assignment", "Stage", "Findings format 1", "Outcomes", "Report", "Goal", "Plan", "Reports of earlier stages", "Diff",
   ]);
-  assert.match(sectionOf(review, "Plan"), /PLAN-BODY/);
+  assert.match(referencesOf(sectionOf(review, "Plan"))[0]!.content.toString(), /PLAN-BODY/);
 
   const fix = briefOf("alone/implementer/2");
   assertLayout(fix, [
@@ -227,6 +227,7 @@ test("the planner, the reviewer and the tester-fixer of a one-order feature", op
     "Assignment", "Stage", "The review of the whole change", "Outcomes", "Report", "Goal", "Plan",
     "Reports of earlier stages", "Changed files",
   ]);
-  assert.match(sectionOf(fixer, "The review of the whole change"), /FINDINGS: a is wrong\./);
+  const [whole] = referencesOf(sectionOf(fixer, "The review of the whole change"));
+  assert.match(whole!.content.toString(), /FINDINGS: a is wrong\./);
   assert.ok(fixer.includes(resultOf("whole/reviewer/1")), fixer);
 });

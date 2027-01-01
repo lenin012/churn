@@ -19,6 +19,7 @@ import { issueGrant } from "../../src/delegation.ts";
 import { reportOf } from "../../src/report.ts";
 import { loadFactory, previousReview } from "../../src/start.ts";
 import { project as projectStates } from "../../src/supervision-state.ts";
+import { referencesOf } from "../brief-layout.ts";
 
 const pick = <T>(random: (n: number) => number, from: readonly T[]): T => from[random(from.length)]!;
 
@@ -559,7 +560,8 @@ for (const baseline of ["unknown", "gone"] as const) {
     assert.match(brief, /runtime rule takes precedence/);
     assert.ok(brief.includes("Needs a fix"), brief);
     assert.deepEqual(record.review!.findings!.earlier, [finding]);
-    assert.ok(brief.includes(`\n${report}\n`), brief);
+    const linked = referencesOf(brief).find(({ path }) => path.endsWith("previous-review.md"))!.content.toString();
+    assert.equal(linked, `${report}\n\nrequired [other] a.ts:1-1 F1: Needs a fix`);
     assert.match(brief, /The fix diff is unavailable, .*Review the whole diff afresh\./);
     assert.equal(brief.includes("The commit that it read is not recorded."), baseline === "unknown");
     assert.equal(brief.includes(`It read the commit \`${read}\`.`), baseline === "gone");

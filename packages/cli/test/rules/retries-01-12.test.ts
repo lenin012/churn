@@ -12,6 +12,7 @@ import {
 import { changeId } from "../../src/review.ts";
 import { eventPrompt } from "../../src/prompt.ts";
 import foremanTools from "../../src/foreman.ts";
+import { referencesOf } from "../brief-layout.ts";
 
 type Records = ReturnType<typeof records>;
 
@@ -469,6 +470,10 @@ test("retries-02: failed merges are taken up to the cap, which only the owner's 
 
 const findings = "a.ts:1 says `mine`, not \"theirs\".\n\n```ts\nconst x = $HOME;\n```\n\n## b.ts\n  - $& and $1\tstay  as they are\n    * so does `~~~~`";
 
+/** The file that a brief links for the one review of a one-order feature. */
+const wholeReport = (brief: string) =>
+  referencesOf(brief).find(({ path }) => path.endsWith("whole-review.md"))!.content.toString();
+
 test("retries-03: every third rejection since the owner's last input blocks with its findings, and no other review does", (t) => {
   const { db, orderId, run, review, delegated } = records(t);
   let blocks = 0;
@@ -575,7 +580,7 @@ for (const outcome of ["approve", "changes_requested"]) {
     await worker("implementer", "OUTCOME: done");
     await worker(reviewer, `${findings}\nOUTCOME: ${outcome}`);
     const { brief } = await worker(fixer, "OUTCOME: failed");
-    assert.ok(brief.includes(`\n${findings}\n`), brief);
+    assert.ok(wholeReport(brief).startsWith(`${findings}\n`), brief);
     assert.match(brief, outcome === "approve" ? /The reviewer approved the change\./ : /The reviewer found faults\./);
   });
 }
@@ -898,6 +903,6 @@ test("retries-12: the tester-fixer of a one-order feature, and its retry, reads 
   await worker(reviewer, `${findings}\nOUTCOME: changes_requested`);
   for (const retry of [undefined, 3]) {
     const { brief } = await worker(fixer, "OUTCOME: failed", { retry });
-    assert.ok(brief.includes(`\n${findings}\n`), brief);
+    assert.ok(wholeReport(brief).startsWith(`${findings}\n`), brief);
   }
 });
