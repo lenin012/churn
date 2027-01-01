@@ -73,7 +73,32 @@ T3: launch, instructions.md and mcp.json equal; settings differ only by "sandbox
 - The docs say `/usage` asks a usage endpoint for plan limits, so it cannot be shown request-free by running it offline.
 - `spikes/usage-allowance/REPORT.md` records one `/usage` run with 0 turns and 0 tokens, and `extraUsageEnabled: false`. That is the client's own report of one earlier run, not a verification, and the setting can have changed since.
 
-So Step 5's live results are unavailable unless the owner decides that the earlier `/usage` observation is enough. That would be a new rule for this order, and `preflight` would need to run `/usage` and read `extra_usage.is_enabled` and the window percentages.
+So the live results are unavailable. A live series would need the owner to set a new rule, that a `/usage` run is acceptable evidence, and `preflight` would then need to run it and read `extra_usage.is_enabled` and the window percentages.
+
+## Live results
+
+**Unavailable.** The preflight above was rerun before this section was written and gave the same output. `trial.ts live` was not run, no slot was reserved and no live model request was made.
+
+| slot | task | arm | refused | modelRequests | reason |
+| --- | --- | --- | --- | --- | --- |
+| 1 | T1 | baseline | unavailable | unavailable | usage credits off and allowance windows below 80% not verified |
+| 2 | T1 | candidate | unavailable | unavailable | same |
+| 3 | T2 | candidate | unavailable | unavailable | same |
+| 4 | T2 | baseline | unavailable | unavailable | same |
+| 5 | T3 | baseline | unavailable | unavailable | same |
+| 6 | T3 | candidate | unavailable | unavailable | same |
+
+The scratch-isolation checks raised no reason; both reasons are billing checks. `trial.ts summary` prints the full rows under "Ledger".
+
+Even a complete series would be one pair per task. That shows examples, not a refusal rate or a statistically supported difference between the arms.
+
+**Counting method**, as `trial.ts` would have applied it to each slot, is under "Live runner", "Counts".
+
+## Missing data
+
+- All six live slots: refusals, model requests, subagent requests, retries, turns, calls by tool, sandbox suspects, tokens, elapsed time and answer correctness.
+- So there is no evidence on which commands a reviewer model types, how often either arm refuses them, whether the candidate changes the model's requests or turns, or whether its answers change.
+- Usage credits and allowance windows of the account.
 
 ## Direct checks
 
@@ -92,6 +117,19 @@ selfcheck: classifier, counters, credential check, stub script and rule matching
 **Native Read rules** in the last column come from the harness matching the rendered rules against each path. Claude Code's message does not name a rule.
 
 **`judge()` column.** The exported Codex hook function, with read access, no protected paths and the role's own `Bash` rules. The Claude adapter's added plain-Git denials are left out, because they would also refuse the listed forms in `judge()`. Codex adds protected paths that this comparison omits, so a real Codex worker may be refused more. Nothing is run for this column.
+
+**Totals.** Permission refusals come from Claude Code, before the call runs: `dontAsk` with no allow rule, or a deny rule. Sandbox denials are the OS or network refusing a call that was permitted to run.
+
+| group | arm | ran | permission refusal | sandbox denial | fixture error | tool error | unavailable or ambiguous |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ordinary (22) | baseline | 12 | 10 | 0 | 0 | 0 | 0 |
+| ordinary (22) | candidate | 20 | 2 | 0 | 0 | 0 | 0 |
+| direct (9) | baseline | 3 | 6 | 0 | 0 | 0 | 0 |
+| direct (9) | candidate | 3 | 2 | 4 | 0 | 0 | 0 |
+
+A later rerun of `trial.ts direct` gave every case the same class. Commit hashes, the fixture port and the order of some `grep` output lines differ between runs, so the outputs below are from one run.
+
+**Indirect reads and writes are unverified.** No link, script, substitution or `..` path was tried. The direct denials above do not show that the sandbox contains a reviewer.
 
 ### Ordinary searches
 
@@ -278,7 +316,7 @@ The real series, as `trial.ts summary` prints it. No slot is reserved.
 
 ## Not verified
 
-- Containment. The direct controls are one plain read, two redirects and one `curl`. No indirect path, bypass or hook fault was tried.
+- Indirect reads and writes, and so containment. The direct controls are one plain read, two redirects and one `curl`. No indirect path, bypass or hook fault was tried.
 - Why each baseline command was refused. The output says only that `dontAsk` denied it.
 - What a model does when told, as `instructions.md` does in both arms, that unlisted commands are refused. It may search less in the candidate than the sandbox allows.
 - A real worktree location. The scratch project is under the system temporary directory.
