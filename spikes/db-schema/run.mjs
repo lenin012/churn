@@ -1,6 +1,6 @@
 // Reruns every measurement of REPORT.md in a fresh scratch directory. It needs the npm registry.
 //   node spikes/db-schema/run.mjs            (re-executes itself with Node 24 from ~/.nvm, or from $NODE24)
-//   UPDATE=1 node spikes/db-schema/run.mjs   rewrites the two checked-in migration.sql files
+//   UPDATE=1 node spikes/db-schema/run.mjs   rewrites the checked-in primary/migration.sql
 // It reads packages/cli/src and writes nothing in the repository without UPDATE=1. Run `npm ci` at the root first: the
 // release-switch and release-info cases load the workspace packages.
 import assert from "node:assert/strict";
@@ -42,6 +42,13 @@ const thrown = (run) => {
     return error;
   }
   assert.fail("nothing was thrown");
+};
+// For a rollback probe: an earlier failure inside `run` is another error, and fails the run.
+const rolledBack = (run) => {
+  const meant = new Error("meant to roll back");
+  assert.strictEqual(thrown(() => run(() => {
+    throw meant;
+  })), meant);
 };
 
 section("versions and scratch install");
@@ -91,7 +98,7 @@ show("prisma 7 generated files", readdirSync(join(scratch, "prisma7/generated"),
 console.log(grep(join(scratch, "prisma7/generated/internal/class.ts"), /^\s*\$transaction</));
 show("prisma 7 adapter dependencies", JSON.parse(readFileSync(join(seven, "@prisma/adapter-better-sqlite3/package.json"), "utf8")).dependencies);
 
-for (const file of ["home-patches.ts", "outbox.ts", "primary/schema.ts", "secondary/schema.ts"]) {
+for (const file of ["home-patches.ts", "outbox.ts", "primary/schema.ts"]) {
   mkdirSync(dirname(join(scratch, file)), { recursive: true });
   cpSync(join(here, file), join(scratch, file));
 }
@@ -109,7 +116,7 @@ const checkArtifact = (path, text) => {
   show("matches the checked-in file", path);
 };
 const removePatchPath = (text) => {
-  const edited = text.replace(/^ *(patchPath: text\("patch_path"\),|patch_path: \{ type: "TEXT" \},)\n/m, "");
+  const edited = text.replace(/^ *patchPath: text\("patch_path"\),\n/m, "");
   assert.notEqual(edited, text);
   return edited;
 };
@@ -174,16 +181,20 @@ show("repeat", repeat);
 
 const patchNow = () => db.prepare("SELECT patch_path AS p FROM home_patches").get().p;
 const rewrite = (path) => writePatch(db, "t/o", "t/o/a/2", path, "later");
-thrown(() => once(db, "say", "throws", () => {
+rolledBack((fail) => once(db, "say", "throws", () => {
   rewrite("lost.diff");
-  throw new Error("no");
+  assert.deepEqual([patchNow(), keys()], ["lost.diff", 1]);
+  fail();
 }));
 assert.deepEqual([patchNow(), keys(), db.isTransaction], ["patch.diff", 1, false]);
 show("a throw in the callback", "neither the key nor the write stayed");
-thrown(() => transaction(db, () => {
-  once(db, "say", "inner", () => rewrite("lost.diff"));
+rolledBack((fail) => transaction(db, () => {
+  assert.deepEqual(once(db, "say", "inner", () => {
+    rewrite("lost.diff");
+    return "done";
+  }), { result: "done", repeated: false });
   assert.deepEqual([patchNow(), keys()], ["lost.diff", 2]);
-  throw new Error("outer");
+  fail();
 }));
 assert.deepEqual([patchNow(), keys()], ["patch.diff", 1]);
 show("an outer rollback after a successful inner call", "neither stayed");
@@ -203,6 +214,7 @@ const nothing = thrown(() => once(db, "say", "undefined", () => {
   rewrite("lost.diff");
 }));
 assert.deepEqual([patchNow(), keys()], ["patch.diff", 2]);
+assert.match(nothing.cause.message, /NOT NULL constraint failed: command_keys\.result/);
 show("a keyed callback that returns undefined throws, and neither stays", nothing.cause?.message ?? nothing.message);
 db.exec("UPDATE home_patches SET reviewed = 1, proposed_path = 'p', tree = 't'");
 const reviewed = homePatchOf(db, "t/o");
@@ -229,15 +241,16 @@ assert.match(nested.cause?.message ?? nested.message, /within a transaction/);
 show("inside transaction()", nested.cause?.message ?? nested.message);
 let release;
 const held = new Promise((done) => (release = done));
+const meant = new Error("meant to roll back");
 const pending = orm(db).transaction(async (tx) => {
   await held;
   tx.insert(commandKeys).values(row("async")).run();
-  throw new Error("meant to roll back");
+  throw meant;
 }, { behavior: "immediate" });
 assert.equal(db.isTransaction, false);
 show("async callback: in a transaction after transaction() returned", db.isTransaction);
 release();
-await pending.catch(() => {});
+await assert.rejects(pending, (error) => error === meant);
 const survived = Boolean(savedResult(db, "say", "async"));
 assert.equal(survived, true);
 show("async callback: its write stayed although it threw", survived);
@@ -286,7 +299,7 @@ assert.equal(homePatchOf(other, "t/o").patch, "newer.diff");
 show("readSnapshot", "typed reads stayed on one state");
 assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
 assert.equal(db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
-thrown(() => db.exec("INSERT INTO home_patches (order_id, base_commit) VALUES ('none', 'b')"));
+assert.match(thrown(() => db.exec("INSERT INTO home_patches (order_id, base_commit) VALUES ('none', 'b')")).message, /FOREIGN KEY/);
 show("WAL and foreign keys", "on, and a row without its order is refused");
 
 section("lock file, on its own database");
@@ -314,24 +327,6 @@ const { openDb } = await load("connection.ts");
 const foreign = thrown(() => openDb(join(scratch, "migrator.sqlite"))).message;
 assert.match(foreign, /is not a factory database/);
 show("openDb of the product on that file", foreign.replace(scratch, "<scratch>"));
-
-section("secondary: the in-repo generator");
-write("secondary/schema1.ts", removePatchPath(readFileSync(join(scratch, "secondary/schema.ts"), "utf8")));
-const second = await load("secondary/schema.ts");
-const { schema: schema1 } = await load("secondary/schema1.ts");
-const own = [second.diff({}, schema1).join("\n"), second.diff(schema1, second.schema).join("\n")];
-console.log(artifact(...own));
-checkArtifact("secondary/migration.sql", artifact(...own));
-const small = open("secondary.sqlite");
-small.exec(own[0]);
-seed(small);
-small.exec(own[1]);
-assert.equal(small.prepare("SELECT patch_path FROM home_patches").get().patch_path, null);
-const changed = structuredClone(second.schema);
-delete changed.orders.columns.repo.notNull;
-const byHand = thrown(() => second.diff(second.schema, changed)).message;
-assert.match(byHand, /write this migration by hand/);
-show("a changed column", byHand);
 
 section("a rename, without a terminal");
 write("primary/renamed.ts", revision2.replace("tree: text(),", 'tree: text("tree_sha"),'));
@@ -378,7 +373,7 @@ transaction(patched, () => {
 patched.exec("PRAGMA foreign_keys = ON");
 assert.equal(patched.prepare("SELECT \"notnull\" AS n FROM pragma_table_info('orders') WHERE name = 'repo'").get().n, 0);
 assert.equal(patched.prepare("SELECT count(*) AS n FROM home_patches JOIN orders USING (order_id)").get().n, 1);
-thrown(() => patched.exec("INSERT INTO home_patches (order_id, base_commit) VALUES ('none', 'b')"));
+assert.match(thrown(() => patched.exec("INSERT INTO home_patches (order_id, base_commit) VALUES ('none', 'b')")).message, /FOREIGN KEY/);
 show("the same SQL with foreign keys off outside the transaction", "applies, rows stay, foreign_key_check is empty");
 patched.close();
 
@@ -386,7 +381,7 @@ section("restated baseline: version, DDL, prefixes, newer refusal, rollback");
 const one = await runtime("one", [baseline]);
 const broken = await runtime("broken", [baseline, `${diff}\nnot sql;`]);
 one.openDb(join(scratch, "floor.sqlite")).close();
-thrown(() => broken.openDb(join(scratch, "floor.sqlite")));
+assert.match(thrown(() => broken.openDb(join(scratch, "floor.sqlite"))).message, /syntax error/);
 const kept = one.openDb(join(scratch, "floor.sqlite"));
 assert.equal(one.schemaVersion(kept), 1);
 assert(!kept.prepare("PRAGMA table_info(home_patches)").all().some((c) => c.name === "patch_path"));
@@ -447,6 +442,16 @@ const facts = (db) => {
     checkTexts: tables.flatMap((t) => checksOf(t.sql).map((c) => `${t.name}:${c}`)).sort(),
     indexTexts: indexes.map((i) => normal(i.sql)).sort(),
     autoincrement: tables.filter((t) => /AUTOINCREMENT/.test(t.sql)).length,
+    // Every unique or indexed key, with the automatic indexes of inline UNIQUE and PRIMARY KEY, which have no SQL text.
+    keys: each("index_list", (i) => [i.unique, i.partial, db.prepare(`PRAGMA index_xinfo("${i.name}")`).all()
+      .filter((c) => c.key).map((c) => `${c.name ?? "<expression>"} ${c.coll}${c.desc ? " DESC" : ""}`).join(",")].join("|")),
+    columnOrder: tables.map((t) => `${t.name}:${db.prepare(`PRAGMA table_xinfo("${t.name}")`).all().map((c) => c.name)}`).sort(),
+    tableOptions: tables.map((t) => db.prepare("SELECT * FROM pragma_table_list WHERE name = ? AND schema = 'main'").get(t.name))
+      .map((t) => `${t.name}:strict=${t.strict},withoutRowid=${t.wr}`).sort(),
+    foreignKeyActions: each("foreign_key_list", (f) => [f.from, f.table, f.on_update, f.match].join("|")),
+    clauses: tables.flatMap((t) => [...t.sql.matchAll(/\b(ON\s+CONFLICT\s+\w+|COLLATE\s+\w+|DEFERRABLE(\s+INITIALLY\s+\w+)?|GENERATED\s+ALWAYS)/gi)]
+      .map((m) => `${t.name}:${m[0]}`)).sort(),
+    triggersAndViews: db.prepare("SELECT name FROM sqlite_schema WHERE type IN ('trigger', 'view')").all().map((r) => r.name),
     indexes: indexes.length,
     partialIndexes: indexes.filter((i) => /\bWHERE\b/.test(i.sql)).length,
     expressionIndexes: indexes.filter((i) => /json_extract/.test(i.sql)).length,
@@ -463,7 +468,8 @@ for (const key of Object.keys(real)) {
   if (key === "columns" && missing.length) {
     console.log(`  regenerated instead: ${made[key].filter((v) => !real[key].includes(v)).join("  ")}`);
   }
-  if (missing.length) console.log(`  e.g. ${missing.slice(0, 4).join("  ")}`);
+  if (key === "keys") console.log(missing.map((v) => `  ${v}`).join("\n"));
+  else if (missing.length) console.log(`  e.g. ${missing.slice(0, 4).join("  ")}`);
 }
 
 section("keeping the migrations: Kit diffs against the snapshot that pull wrote, with no new baseline");
@@ -485,6 +491,68 @@ console.log(addition);
 assert.match(addition, /^ALTER TABLE `orders` ADD `spike_column` text;$/);
 replayed.exec(addition);
 show("the added migration applies to the replayed database", true);
+
+section("the baseline: correct the schema, not the SQL, and keep Kit's folder");
+const key = /columns: \[table\.operationId, table\.repo\]/;
+assert.match(pulled, key);
+// `pull` also drops inline UNIQUE constraints: put back each one that the regenerated database lacks.
+const uniques = (db) => db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().flatMap((t) =>
+  db.prepare(`PRAGMA index_list("${t.name}")`).all().filter((i) => i.origin === "u").map((i) =>
+    `${t.name}:${db.prepare(`PRAGMA index_info("${i.name}")`).all().map((c) => c.name)}`));
+const lost = uniques(replayed).filter((u) => !uniques(regenerated).includes(u));
+const camel = (name) => name.replaceAll(/_(\w)/g, (_, letter) => letter.toUpperCase());
+let corrected = pulled.replace(key, "columns: [table.repo, table.operationId]");
+for (const entry of lost) {
+  const [table, columns] = entry.split(":");
+  const constraint = `unique().on(${columns.split(",").map((c) => `table.${camel(c)}`)}), `;
+  const start = corrected.indexOf(`sqliteTable("${table}", {`);
+  const end = corrected.indexOf("\n\n", start);
+  const block = corrected.slice(start, end < 0 ? undefined : end);
+  const edited = block.includes("(table) => [") ? block.replace("(table) => [", `(table) => [${constraint}`)
+    : block.replace(/\n\}\);\s*$/, `\n},\n(table) => [${constraint}]);`);
+  assert(start >= 0 && edited !== block, entry);
+  corrected = corrected.replace(block, () => edited);
+}
+show("inline UNIQUE constraints put back", lost);
+write("checkout/schema.ts", corrected);
+generate("checkout/schema.ts", "committed");
+const [baselineFolder] = folders("committed");
+const kitBaseline = sqlOf("committed", 0);
+const fixed = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
+fixed.exec(kitBaseline);
+const madeFixed = facts(fixed);
+for (const name of Object.keys(real)) assert.deepEqual(madeFixed[name], real[name], name);
+show("corrected baseline", "every compared property equals the replayed database");
+show("files of the folder", readdirSync(join(scratch, "committed", baselineFolder)).map((f) => `${f} ${readFileSync(join(scratch, "committed", baselineFolder, f)).length} bytes`));
+// A clean checkout: the schema file and whichever folders were committed, in a directory that Kit has not written to.
+const checkout = (label, source, keep) => {
+  write(`${label}/schema.ts`, source);
+  mkdirSync(join(scratch, label, "out"), { recursive: true });
+  for (const folder of keep) cpSync(join(scratch, "committed", folder), join(scratch, label, "out", folder), { recursive: true });
+  const output = generate(`${label}/schema.ts`, `${label}/out`);
+  const added = (existsSync(join(scratch, label, "out")) ? folders(`${label}/out`) : []).filter((f) => !keep.includes(f));
+  return { output: output.trim().split("\n").at(-1), added, sql: added.map((f) => readFileSync(join(scratch, label, "out", f, "migration.sql"), "utf8").trim()).join("\n") };
+};
+const same = checkout("clean-same", corrected, [baselineFolder]);
+assert.deepEqual(same.added, []);
+show("unchanged schema, baseline folder kept", same.output);
+await new Promise((done) => setTimeout(done, 1100));
+const withColumn = corrected.replace(/sqliteTable\("orders", \{\n/, '$&\tspikeColumn: text("spike_column"),\n');
+const one_ = checkout("clean-one", withColumn, [baselineFolder]);
+assert.equal(one_.sql, "ALTER TABLE `orders` ADD `spike_column` text;");
+show("one added column, baseline folder kept", one_.sql);
+const none = checkout("clean-none", withColumn, []);
+assert.equal(none.sql.match(/^CREATE TABLE/gm).length, real.tables);
+show("the same change, no folder kept", `${none.sql.match(/^CREATE TABLE/gm).length} CREATE TABLE statements, not a diff`);
+// Is the latest folder enough? Commit the second folder, then append with it alone.
+cpSync(join(scratch, "clean-one/out", one_.added[0]), join(scratch, "committed", one_.added[0]), { recursive: true });
+await new Promise((done) => setTimeout(done, 1100));
+const withTwo = withColumn.replace(/sqliteTable\("orders", \{\n/, '$&\tspikeSecond: text("spike_second"),\n');
+for (const [label, keep] of [["clean-all", folders("committed")], ["clean-latest", [one_.added[0]]]]) {
+  const result = checkout(label, withTwo, keep);
+  assert.equal(result.sql, "ALTER TABLE `orders` ADD `spike_second` text;");
+  show(`second added column, ${keep.length} folder(s) kept`, result.sql);
+}
 
 section("query shapes of the cost drivers, on the schema that pull wrote and the replayed database");
 write("shapes/ops.ts", `import type { DatabaseSync } from "node:sqlite";
@@ -530,7 +598,6 @@ assert.equal(info.schema.length, migrations.length);
 assert.deepEqual(info.schema, schemaOf(migrations));
 show("release-info of the worktree", { protocol: info.protocol, digests: info.schema.length, first: info.schema[0] });
 // A source checkout whose migrations are the restated baseline: a copy of packages/cli/src with only that file changed.
-const kitBaseline = sqlOf("pulled-out", 0);
 const appendedColumn = "ALTER TABLE orders ADD spike_column text;";
 cpSync(product, join(scratch, "floor/src"), { recursive: true });
 symlinkSync(resolve(product, "../../../node_modules"), join(scratch, "floor/node_modules"));
@@ -597,7 +664,16 @@ old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO sc
 old.exec("DROP INDEX " + old.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL").get().name);
 old.close();
 const accepted = await take(low, { ...a }, "src", undefined);
-console.log("first update over a differing database at version 1: selected " + accepted.current.id + ", not refused");
+console.log("first update over the new baseline less one index, at version 1: selected " + accepted.current.id + ", not refused");
+
+// An existing file without schema_version never reaches the prefix comparison.
+const blank = join(top, "blank");
+mkdirSync(blank, { recursive: true });
+process.env.CHURN_STATE_DIR = blank;
+new DatabaseSync(join(blank, "churn.sqlite")).close();
+const refused = await refusal(take(blank, { ...a }, "src", undefined));
+assert.match(refused, /no such table: schema_version/);
+console.log("first update over an existing empty SQLite file: " + refused);
 `);
 process.stdout.write(execFileSync(process.execPath, ["release-cases.mjs"], { cwd: scratch, env: churnEnv("release"), encoding: "utf8" }));
 
@@ -606,7 +682,7 @@ const base = JSON.parse(readFileSync(resolve(here, "../../tsconfig.base.json"), 
 const tsconfig = (name, include, extra = {}) =>
   write(name, JSON.stringify({ compilerOptions: { ...base, ...extra }, include }));
 const tsc = (args) => spawnSync(process.execPath, ["node_modules/typescript/bin/tsc", ...args], { cwd: scratch, env, encoding: "utf8" });
-const prototype = ["connection.ts", "migrations.ts", "home-patches.ts", "outbox.ts", "primary/schema.ts", "secondary/schema.ts"];
+const prototype = ["connection.ts", "migrations.ts", "home-patches.ts", "outbox.ts", "primary/schema.ts"];
 tsconfig("tsconfig.json", prototype);
 const checked = tsc(["--noEmit", "--project", "tsconfig.json"]);
 assert.equal(checked.status, 0, checked.stdout);

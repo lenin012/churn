@@ -8,7 +8,8 @@ Backlog item 25 (the plan calls it 26; the entry was renumbered). 2027-01-01. AP
 - **The catch is that it is a release candidate.** Stable `drizzle-orm` 0.45.4 has no `node:sqlite` driver.
 - **Use Kit only to write SQL.** Keep our `migrations` array, `openDb` and `transaction()`.
 - **Prisma is excluded**: its transaction API is async.
-- **An in-repo generator is not enough**: a small one types rows but not queries.
+- **An in-repo generator was not prototyped**: typed reads and writes need a query builder of our own. Drizzle is the only prototype.
+- **`drizzle-kit pull` is not a faithful start**: it drops seven inline `UNIQUE` constraints and reorders one primary key. The schema file needs those eight corrections.
 - **The move is eight work orders**, and signatures can stay. It is not free for callers: a wrapped error breaks a check in `admission.ts`.
 
 The [recommendation](#recommendation) is below. Whether to adopt is a separate product decision, which this report does not make.
@@ -18,7 +19,7 @@ The [recommendation](#recommendation) is below. Whether to adopt is a separate p
 ```sh
 npm ci                                   # at the repository root; the release cases load the workspace packages
 node spikes/db-schema/run.mjs            # re-executes itself with ~/.nvm Node 24.20.0, or set NODE24
-UPDATE=1 node spikes/db-schema/run.mjs   # also rewrites the two migration.sql files
+UPDATE=1 node spikes/db-schema/run.mjs   # also rewrites primary/migration.sql
 ```
 
 It needs the npm registry, makes a fresh directory under `$TMPDIR` on each run and leaves it there. It prints that path as `scratch:`, and the typecheck can be repeated there:
@@ -27,7 +28,7 @@ It needs the npm registry, makes a fresh directory under `$TMPDIR` on each run a
 cd <scratch> && node node_modules/typescript/bin/tsc --noEmit --project tsconfig.json
 ```
 
-The script runs that command itself. Typed separately in the last verification run's scratch directory, it exits 0 under Node 24.20.0 and under 26.14.0, with no output. Each run of the script quoted below ended `All assertions passed.` with exit 0. The `packages/cli` compile times, the count of test lines, the `rowid` count and the `errcode` search were measured by hand. "Local" means a command showed it; "documented" means a page says it and no command here checked it. The documentation rows were read by the second attempt and not fetched again.
+The script runs that command itself. Typed separately in the last verification run's scratch directory, it exits 0 under Node 24.20.0 and under 26.14.0, with no output. Each run of the script quoted below ended `All assertions passed.` with exit 0. The `packages/cli` compile times, the count of test lines, the `rowid` count and the `errcode` search were measured by hand. "Local" means a command showed it; "documented" means a page says it and no command here checked it. The Prisma 8 pages were fetched on 2027-01-01 by the fifth attempt, through a subagent that reads web pages; two long pages were cut off after about 40,000 characters, and the claims above are from the part quoted verbatim or from the other pages. The Node and Drizzle rows were read by the second attempt and not fetched again.
 
 ## Versions
 
@@ -51,18 +52,18 @@ Also `typescript` 7.1.2 and `@types/node` 24.19.5, as in the repository.
 
 ## Comparison
 
-| | Prisma 8 (`orm-sqlite` 8.0.1-ea.0) | Drizzle 1.0.0-rc.6 | In-repo generator |
+| | Prisma 8 (`orm-sqlite` 8.0.1-ea.0) | Drizzle 1.0.0-rc.6 | In-repo generator (not prototyped) |
 |---|---|---|---|
-| Writes the SQL diff | `prisma migration plan` (documented) | `drizzle-kit generate`, from snapshots (local) | `diff()` in `secondary/schema.ts` (local) |
+| Writes the SQL diff | `prisma migration plan` (documented) | `drizzle-kit generate`, from snapshots (local) | our own code (not built) |
 | Applies it | `prisma db migrate` (documented) | our `openDb` (local); its migrator is not used | our `openDb` |
 | Owns the connection | Prisma, from a path (local, source) | us (local) | us |
 | Owns the transaction | Prisma: async, plain `BEGIN` (local, source) | us; its own `transaction()` must not be used (local) | us |
 | Generation | `prisma contract emit` (documented) | `generate --dialect sqlite --schema ... --out ...` (local) | none |
 | Artifacts | `contract.json`, `contract.d.ts`, migration folders (documented) | `<time>_<name>/{migration.sql,snapshot.json}` (local) | SQL text |
-| Runtime dependencies | several `@prisma/orm-*` packages | `drizzle-orm`, no dependencies, 10 MB (local) | none |
-| Development dependencies | `prisma` CLI | `drizzle-kit`, no dependencies, 7.5 MB (local) | none |
-| Build step | emit before commit, none at start (documented) | none (local) | none |
-| Verdict | excluded | primary prototype | second prototype, not enough |
+| Runtime dependencies | `@prisma/orm-sqlite` and `orm-target-sqlite` 8.0.1-ea.0; `orm-family-sql`, `orm-framework` and `orm-toolchain` 8.0.1; `temporal-polyfill` 1.0.9; each package has its own dependencies | `drizzle-orm`, no dependencies, 10 MB (local) | none |
+| Development dependencies | `prisma` CLI 8.0.x | `drizzle-kit`, no dependencies, 7.5 MB (local) | none |
+| Build step | `contract emit` before commit (documented); direct Node 24 execution of the emitted artifacts **unverified** | none (local) | none |
+| Verdict | excluded | the prototype | blocked, see [below](#the-in-repo-generator) |
 
 ### Evidence for excluding Prisma
 
@@ -77,7 +78,7 @@ npm view @prisma/orm-sqlite dist-tags: {"latest":"8.0.1-ea.0","next":"8.0.1-ea.0
   this.db.exec("BEGIN");
 ```
 
-So Prisma 8 for SQLite is early access, is async, takes a path and not our handle, and begins deferred transactions. Prisma 7.10.1 generates a client (9 `.ts` files for a one-model schema), its `$transaction` returns a promise, and its local SQLite adapter depends on `better-sqlite3`, a native module. Neither Prisma version was run against a database. That Prisma 8 needs no generation at release start is documented, not tested; the exclusion does not rest on it.
+So Prisma 8 for SQLite is early access, is async, takes a path and not our handle, and begins deferred transactions. Prisma 7.10.1 generates a client (9 `.ts` files for a one-model schema), its `$transaction` returns a promise, and its local SQLite adapter depends on `better-sqlite3`, a native module. Neither Prisma version was run against a database. No Prisma 8 contract was emitted, so that Node 24 loads the emitted `contract.json` and `contract.d.ts` setup without a build step is unverified. The exclusion does not rest on it.
 
 Commands that failed while looking, each exit 1: `npm view @prisma/orm-sqlite@8.0.1 version` (`E404 No match found for version 8.0.1`), the same for 8.0.0, and `npm view @prisma/adapter-node-sqlite versions` (`E404 Not Found`).
 
@@ -87,12 +88,14 @@ Commands that failed while looking, each exit 1: `npm view @prisma/orm-sqlite@8.
 |---|---|---|
 | [Node 24 SQLite](https://nodejs.org/docs/latest-v24.x/api/sqlite.html) | release candidate (1.2); synchronous; `timeout`, `enableForeignKeyConstraints` | agrees |
 | [Node 24 TypeScript](https://nodejs.org/docs/latest-v24.x/api/typescript.html) | type stripping stable; no enums or parameter properties; no `.ts` under `node_modules`; extensions required | prototype ran with empty `execArgv` |
-| [Prisma SQLite](https://www.prisma.io/docs/orm/overview/databases/sqlite), [Migrate](https://www.prisma.io/docs/orm/prisma-migrate) | the fetched pages describe Prisma **7** | Prisma 8 claims here come from Context7 (`/websites/prisma_io`) and the package |
+| Prisma 8: [supported databases](https://www.prisma.io/docs/orm/supported-databases), [maturity](https://www.prisma.io/docs/versioning-and-support) | SQLite is Early Access, on `node:sqlite`; the `@prisma/orm-*` packages above; any release may break it | package versions agree |
+| Prisma 8: [data contract](https://www.prisma.io/docs/orm/contract-authoring/the-data-contract), [coming from 7](https://www.prisma.io/docs/orm/coming-from-prisma-orm-7) | `prisma contract emit` writes `contract.json` and `contract.d.ts`; `migration plan` writes a migration; `db migrate` applies it | not run |
+| Prisma 8: [migration files](https://www.prisma.io/docs/orm/reference/migration-api) | a folder has `migration.ts`, `ops.json`, `migration.json`; Node 24.11 or newer runs `migration.ts` with no build step. The page says nothing of the emitted contract under type stripping | not run |
 | [Drizzle node:sqlite](https://orm.drizzle.team/docs/connect-node-sqlite) | install `@rc`; existing client; sync and async APIs | agrees |
 | [Drizzle generate](https://orm.drizzle.team/docs/drizzle-kit-generate) | snapshot diff, rename prompts | agrees; without a terminal a rename exits 2 and wants `--hints` |
 | [Drizzle transactions](https://github.com/drizzle-team/drizzle-orm-docs/blob/main/src/content/docs/sqlite/transactions.mdx) (Context7) | `await db.transaction(async ...)` | **unsafe here**, see below |
 
-A second prototype was justified by one question: can a generator with no dependency meet the goal, so that no release candidate is needed? The answer is no (see below).
+Only Drizzle is prototyped. The one question for a second prototype, whether a generator with no dependency could meet the goal so that no release candidate is needed, is answered by argument and not by a measurement (see [below](#the-in-repo-generator)).
 
 ## The prototype
 
@@ -135,6 +138,8 @@ locked() while held: true after 0.1 ms
 after release: false
 ```
 
+Each rollback probe now requires the very error it throws to come out, so an earlier failure fails the run. This found a wrong result of earlier attempts: the inner call of the outer-rollback probe returned `undefined`, its key insert failed on `NOT NULL`, and the probe took that error for its own. The inner call now returns a value and is asserted to succeed before the outer throw. The outcome in the output above is from that corrected probe.
+
 The read, write and keyed operations have no cast on a row field. `once` has one cast, `saved as T`, on the decoded JSON, as the product does. All are synchronous: `first.then` is undefined.
 
 `tsc --noEmit` with the repository's options (`erasableSyntaxOnly`) exits 0. With the `@ts-expect-error` lines removed, it rejects all six: an unknown column, a number in a text column, a missing required column, an unknown result field, a nullable read into `string`, and a result used as a promise.
@@ -150,7 +155,7 @@ The read, write and keyed operations have no cast on a row field. `once` has one
 
 ### The in-repo generator
 
-`secondary/schema.ts` makes the same revision 1 and diff, applies them, and refuses a changed column (`write this migration by hand`). It gives a row type, but `SELECT no_such_column ...` still compiles. It has no composite key, CHECK, default or index. Typed queries would mean writing a query builder, so it does not meet the goal.
+Not prototyped. **Blocker:** `node:sqlite` returns rows of unknown columns, and a statement is a string that `tsc` does not check. To type reads and writes from one schema, the generator would also need a query builder that ties selected columns, conditions and written values to that schema, for the query shapes of the [inventory](#inventory) (joins, `json_*`, upserts, recursion). That is a library of our own, not something to show in one session, and a diff with row types alone would not meet the goal. This is a judgement from the API's shape, not a measured result. Hand-written SQL diffs and a builder's cost were not estimated. Its earlier partial artifacts and runner section are removed.
 
 ## Migrations
 
@@ -168,18 +173,23 @@ indexTexts: replayed 3, regenerated 3, not reproduced 0
 autoincrement: replayed 2, regenerated 2
 ```
 
-The one loss: the primary key of `operations` comes back as `(operation_id, repo)` and must be `(repo, operation_id)`. Fix it by hand. Run by hand, `pull` logs `0 check constraints fetched`, but all 34 are in the result. Not compared: column order within a table, collations and conflict clauses. Enum lists in `text({ enum })` are types only and make no CHECK.
+`pull` is **not** equivalent. Two of the properties differ:
+
+- The primary key of `operations` comes back as `(operation_id, repo)` and must be `(repo, operation_id)`.
+- 8 of 51 keys are missing. One is that primary key. The other seven are inline `UNIQUE` constraints, which `pull` leaves out of the schema file: `orders(repo, slug)`, `tasks(order_id, n)`, `proofs(order_id, name, commit_sha)`, `intents(subject_id, state_key, kind)`, `packets(subject_id, state_key)`, `milestones(subject_id, name)` and `features(repo, target)`. Without them, for example, two orders could get one slug. Earlier attempts compared only indexes that have SQL text and missed all seven.
+
+The correction goes in the **schema file**, not in the SQL: the runner swaps the key columns and adds the seven `unique().on(...)`. Kit's baseline from the corrected schema then equals the replayed database in every property compared: tables; each column's name, type, `NOT NULL`, default and primary key position; column order; foreign keys and their actions; CHECK texts; index texts; every unique or indexed key with its collation and direction; `AUTOINCREMENT`; `STRICT` and `WITHOUT ROWID`; `ON CONFLICT`, `COLLATE`, `DEFERRABLE` and generated-column clauses (none on either side); triggers and views (none). The claim is bounded to those. SQL text outside them, and behavior, were not compared. Enum lists in `text({ enum })` are types only and make no CHECK. Run by hand, `pull` logs `0 check constraints fetched`, but all 34 are in the result.
 
 ### Two routes
 
 | Route | Evidence (local) | Cost |
 |---|---|---|
-| Keep the 71 migrations and append Kit's diffs, with the pulled snapshot as its start | unchanged schema: `No schema changes`; one added column: `ALTER TABLE orders ADD spike_column text;`, which applies to the replayed database | none for existing databases |
+| Keep the 71 migrations and append Kit's diffs, starting from a snapshot of the corrected schema | measured with the uncorrected pulled snapshot: unchanged schema: `No schema changes`; one added column: `ALTER TABLE orders ADD spike_column text;`, which applies to the replayed database | none for existing databases |
 | Restate one baseline | prefixes below | every existing database must be moved away first |
 
 The owner has decided that every floor starts fresh at the first update, so restating is open and matches backlog item 25. **The fresh-floor assumption covers that first update only.** After it, every migration is appended and existing databases are upgraded.
 
-The baseline would be Kit's SQL from the pulled schema, with the `operations` key fixed, as one string. Version and DDL commit together because `openDb` runs the migrations and the `UPDATE schema_version` in one `BEGIN IMMEDIATE` transaction. Protocol 1 is unchanged: one digest of the exact bytes of each string, so any edit of an earlier string, even whitespace, is a changed prefix. A schema file does not change a digest; only the stored SQL does.
+The baseline would be Kit's SQL from the corrected schema, as one string. Version and DDL commit together because `openDb` runs the migrations and the `UPDATE schema_version` in one `BEGIN IMMEDIATE` transaction. Protocol 1 is unchanged: one digest of the exact bytes of each string, so any edit of an earlier string, even whitespace, is a changed prefix. A schema file does not change a digest; only the stored SQL does.
 
 ```
 a failing migration: version stays 1 and the column it added is gone
@@ -203,14 +213,40 @@ with restore: selects floor, database at 1, rows written after the switch kept: 
 first update over a differing database at version 1: selected floor, not refused
 ```
 
-The last line corrects the earlier attempt's "the release switch enforces fresh". The copied `opens()` cases above compare with the digests of the old release, but the first update has no selection: `take` then uses `by = schemaOf(migrations)` of the running code, which is the candidate's own. **At the first update only the version count refuses a legacy database.** With a one-string baseline, every database at version 2 or more is refused, so an installation at the current schema (71) is safe. Two limits remain:
+The switch makes two checks, and they must be kept apart:
 
-- A legacy database at version 0 or 1 is accepted whatever its schema.
-- `openDb` compares counts too. Once the new list is 71 strings long, a legacy database at 71 that is copied back would be taken as current. (Read from the code; not run.) Numbering the new list above the legacy count, or a new database file name, would close this.
+1. **It reads each database's version.** `dbDirs` lists every database file that exists, and `versionOf` queries `schema_version`. An existing empty SQLite file has no such table, so the update is refused here, before any comparison (local: `cannot read <state>/blank/churn.sqlite: no such table: schema_version`).
+2. **The prefix predicate `opens()`.** The copied cases above compare with the digests of an old release. The first update has no selection, so `take` uses `by = schemaOf(migrations)` of the running code, which is the candidate's own. The prefixes then always agree, and of the predicate **only `version <= target.length` can refuse**.
+
+So at the first update a legacy database with a readable version of 2 or more is refused by a one-string baseline, which covers an installation at the current schema (71). The accepted case that was run is narrow: a database at version 1 made from the new baseline with one index removed. It shows that the predicate does not compare a database's actual schema. It does not show that a database of any schema gets through: other checks or statements may fail on it. By reading the code, a legacy database at version 0 or 1 that has `schema_version` also passes the predicate; that was not run.
+
+`openDb` compares counts too. Once the new list is 71 strings long, a legacy database at 71 that is copied back would be taken as current. (Read from the code; not run.) Numbering the new list above the legacy count, or a new database file name, would close this.
 
 The existing case "a database of a newer schema version is refused" in `curate.test.ts` was read only. A checkout that runs without a selected release would refuse its old database as soon as the restated baseline is checked out.
 
-A migration is appended by copying Kit's SQL into `migrations.ts` as a new string. A test should check that the array and the schema agree, and one should apply each new migration to a database with rows (see the rebuild failure above). Never edit or regenerate an earlier string.
+### Appending a migration
+
+**The product retains Kit's snapshot.** `generate` diffs the schema file against the `snapshot.json` of an earlier folder, not against `migrations.ts` or a database. On a clean checkout (the runner copies only the schema file and the chosen folders into an empty directory):
+
+```
+files of the folder: ["migration.sql 22000 bytes","snapshot.json 123268 bytes"]
+unchanged schema, baseline folder kept: No schema changes, nothing to migrate
+one added column, baseline folder kept: ALTER TABLE `orders` ADD `spike_column` text;
+the same change, no folder kept: 47 CREATE TABLE statements, not a diff
+second added column, 2 folder(s) kept: ALTER TABLE `orders` ADD `spike_second` text;
+second added column, 1 folder(s) kept: ALTER TABLE `orders` ADD `spike_second` text;
+```
+
+Recommended procedure:
+
+1. Once, commit the schema file with its eight corrections, and the folder that `generate` writes from it. Its `migration.sql` is the baseline string, so SQL and snapshot agree. Never fix the SQL by hand alone: the snapshot would keep the old shape, and a later diff or rebuild would start from it.
+2. To change the schema, edit the schema file, run `generate` against the committed folder, copy the new `migration.sql` into `migrations.ts` as a new string, and commit the new folder in place of the old. The latest folder was enough here, and keeps one 123 KB snapshot rather than one for each migration.
+3. On the keep-the-migrations route, commit the folder of the corrected schema but append none of its SQL.
+4. If a migration's SQL must be written or edited by hand, change the schema file and snapshot to match (`generate` still writes the snapshot; replace only the SQL).
+
+Regenerating the predecessor in scratch from the previous commit's schema file would also give Kit a snapshot, but makes each migration depend on Git history and on the same Kit version, so it is not recommended. It was not tried.
+
+A check should fail when `generate` on the committed schema and folder does not say `No schema changes`, when the array lags the folder, and should apply each new migration to a database with rows (see the rebuild failure above). The first of these starts a process, which the repository's rules count as an integration test, and new integration work is paused: where it runs is for order 1 to settle. Never edit or regenerate an earlier string. Not tried: two branches that each add a migration, and hand-edited SQL beside a generated snapshot.
 
 Not run: `churn update`, a real release clone or its checks, or integration tests.
 
@@ -222,7 +258,7 @@ Not run: `churn update`, a real release clone or its checks, or integration test
 | When | Adopt now only if the owner accepts a pinned release candidate as a dependency of every release. Otherwise wait for 1.0 and change nothing | `drizzle-orm` 0.45.4 has no `node:sqlite` driver; the generator of our own does not type queries |
 | Transactions | Only `transaction()`, `readSnapshot()` and `openDb` of `connection.ts` | local: Drizzle's async `transaction()` committed a write although its callback threw |
 | Table rebuilds | Order 1 adds the test on a filled database. Change `openDb` with the first migration that rebuilds a table, or in order 1 if the owner wants it ready | local: the generated rebuild fails in `openDb` |
-| Baseline | Restate it in order 1 if that lands before the first update. Afterwards, keep the chain and append | the first update is the only fresh floor |
+| Baseline | Correct the pulled schema and commit Kit's folder in order 1. Restate the baseline there if that lands before the first update. Afterwards, keep the chain and append | the first update is the only fresh floor |
 | Raw SQL | Keep it where the table is not known or the database may be old | see [Callers](#callers) |
 
 An ADR is needed for the dependency (ADR 0003 pins versions). It is not written here. If the release candidate is refused, nothing in the repository has to change.
@@ -256,7 +292,7 @@ These stay string exports, and a typed query takes one as `sql.raw(isSettled)` (
 
 | Order | Content | Modules | `prepare`/`exec` calls |
 |---|---|---|---|
-| 1 | ADR, pinned dependencies, schema file, `orm`, baseline decision, schema-agrees and filled-database tests | `migrations connection locks` | 15 (they stay raw) |
+| 1 | ADR, pinned dependencies, schema file with the eight corrections, Kit's folder, `orm`, baseline decision, schema-agrees and filled-database tests | `migrations connection locks` | 15 (they stay raw) |
 | 2 | Shared operations | `outbox events metrics proofs test-line full-runs repository-records runtime-waits` | 92 |
 | 3 | Attempts | `attempts attempt-claims` | 70 |
 | 4 | Orders and features | `orders features tasks home-patches lead` | 82 |
@@ -345,7 +381,9 @@ Same compiler and options, 7 runs in each run of the script. Median total second
 
 The minimum and maximum of single compiles over those runs were 0.020 and 0.132 s.
 
-The last verification run, on the final tree, gave medians of 0.030 (raw), 0.068 (Drizzle, three operations: above the range in the table), 0.056 (47 tables) and 0.063 s (hard shapes). Its counts were those of the table except for 8,083 and 23,521 (47 tables) and 7,808 and 17,794 (hard shapes), after a column was added to the product's schema. Elapsed times this small vary with the machine's load, so read them as tens of milliseconds, not as a ratio. Raw and Drizzle with three operations are the like-for-like pair.
+The fifth attempt's last run gave medians of 0.025 (raw), 0.051 (Drizzle, three operations), 0.047 (47 tables) and 0.042 s (hard shapes), with the counts of the next paragraph, and start-up medians of 27 and 53 ms.
+
+The fourth attempt's run gave medians of 0.030 (raw), 0.068 (Drizzle, three operations: above the range in the table), 0.056 (47 tables) and 0.063 s (hard shapes). Its counts were those of the table except for 8,083 and 23,521 (47 tables) and 7,808 and 17,794 (hard shapes), after a column was added to the product's schema. Elapsed times this small vary with the machine's load, so read them as tens of milliseconds, not as a ratio. Raw and Drizzle with three operations are the like-for-like pair.
 
 `packages/cli` today, three runs of `node_modules/.bin/tsc -p packages/cli/tsconfig.json --extendedDiagnostics`: 0.219 to 0.244 s, 202,272 instantiations, 224 MB. Three runs with `--noEmit` on the final tree: 0.234 to 0.282 s, 203,480 instantiations, 225 MB.
 
@@ -356,9 +394,11 @@ Start-up (15 runs, median, same four runs): a process that imports `node:sqlite`
 ## Not verified
 
 - Behavior of 1.0 final, or of later release candidates.
+- Any Prisma 8 command, and Node 24 loading of its emitted contract.
 - Concurrent writers in separate processes; contention was two handles in one process.
 - Conversion of any module beyond the four sampled functions.
 - A generated migration that renames or drops a column.
+- Equivalence of the corrected baseline beyond the properties listed under [Start from the real schema](#start-from-the-real-schema).
 - A first update or rollback with real release folders, `npm ci` and checks.
 - A legacy database copied back once the new list is as long as the old one.
 
@@ -372,10 +412,8 @@ unit passed: no files to run
 rules passed: no files to run
 ```
 
-That is the record of the third attempt. The fourth ran bare `churn check` on the final artifacts, with no integration file selected: the same three lines. Only this report's text changed after that run.
-
-The fourth attempt verified the final artifacts. The tree had moved to 71 migrations (the counts of 70 came from earlier attempts), so the figures above were updated; no code or SQL artifact changed. `git diff --check` and `git diff --check main...HEAD` printed nothing, and `git diff --stat main...HEAD` lists only the eight files of `spikes/db-schema/`. No integration test was run, added or repaired in this attempt or selected for its check.
+The fifth attempt fixed review findings F1 to F6. It changed `run.mjs` and this report, removed the two `secondary/` files, and ran bare `churn check` with no integration file selected on the final artifacts: the same three lines. `run.mjs` ended `All assertions passed.`, and `tsc --noEmit --project tsconfig.json` in its scratch project exited 0. No integration test was run, added or repaired.
 
 ## Scratch and failed attempts
 
-Manual installs and probes are in `/tmp/dbspike.VbmKOU`; each run of `run.mjs` adds a `db-schema-*` directory under `$TMPDIR`. Nothing was installed into the repository beyond `npm ci`. One run of `run.mjs` stopped with `npm error code ERESOLVE` because it pinned `temporal-polyfill` 1.0.1 below the peer range `^1.0.8`; it now pins 1.0.9. The third attempt added `db-schema-*` directories under `$TMPDIR` and nothing else outside the repository but redirected run logs there. The fourth attempt's run used `$TMPDIR/db-schema-lTVFcy` (`$TMPDIR` was `/var/folders/q5/jwy1zxvn3r7gyh7wsgtrbm3r0000gp/T`). API credit: 0.
+Manual installs and probes are in `/tmp/dbspike.VbmKOU`; each run of `run.mjs` adds a `db-schema-*` directory under `$TMPDIR`. Nothing was installed into the repository beyond `npm ci`. One run of `run.mjs` stopped with `npm error code ERESOLVE` because it pinned `temporal-polyfill` 1.0.1 below the peer range `^1.0.8`; it now pins 1.0.9. The third attempt added `db-schema-*` directories under `$TMPDIR` and nothing else outside the repository but redirected run logs there. The fourth attempt's run used `$TMPDIR/db-schema-lTVFcy` (`$TMPDIR` was `/var/folders/q5/jwy1zxvn3r7gyh7wsgtrbm3r0000gp/T`). The fifth attempt's runs added `db-schema-*` directories there (the last: `db-schema-SA3CG6`) and put its run log and edit scripts under `/tmp/db-*`. API credit: 0.
