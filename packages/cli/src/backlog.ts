@@ -66,10 +66,11 @@ export function parseBacklog(snapshot: BacklogSnapshot): BacklogEntry[] {
       if (close && close[1]![0] === fence.marker && close[1]!.length >= fence.length) fence = undefined;
       continue;
     }
-    const opening = /^(`{3,}|~{3,})/.exec(line);
+    const opening = /^(`{3,})[^`]*$|^(~{3,})/.exec(line);
     if (opening) {
       finish(i);
-      fence = { marker: opening[1]![0]!, length: opening[1]!.length };
+      const markers = opening[1] ?? opening[2]!;
+      fence = { marker: markers[0]!, length: markers.length };
       continue;
     }
     if (current && line.trim() && !/^\s/.test(line)) finish(i);

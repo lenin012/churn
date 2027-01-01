@@ -102,6 +102,11 @@ test("numbered introductions and fenced examples do not create entries or sectio
   assert.throws(() => parseBacklog({ ...input, text: `${input.text}\n4) malformed` }), /docs\/backlog\.md:25: malformed backlog entry/);
 });
 
+test("a backtick inline span does not open a fence", () => {
+  const entries = parseBacklog({ ...snapshot, text: "## Product\n```example```\n1. **Ship**" });
+  assert.deepEqual(entries.map((entry) => entry.ref), ["product:ship"]);
+});
+
 test("malformed entries, empty slugs and collisions identify their locations", () => {
   assert.throws(() => parseBacklog({ ...snapshot, text: "## Product\n1. missing title\n" }), /docs\/backlog.md:2.*malformed/);
   assert.throws(() => parseBacklog({ ...snapshot, text: "## !!!\n1. **Title**\n" }), /:2.*empty/);
