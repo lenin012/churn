@@ -68,6 +68,22 @@
   ],
   "items": [
     {
+      "id": "release-cleanup",
+      "title": "Cleanup from the code review of 2027-01-01, before the first release",
+      "stage": "running",
+      "theme": "product",
+      "kind": "fix",
+      "estimate": "2 to 3 h for all nine orders",
+      "summary": "Estimate: 2 to 3 h for all nine orders. Sent and handed in on 2027-01-01. A review of the 134 commits since the parking found the code uneven: dead code, tests built on records that production never writes, and faults the first release would meet. Nine orders, unit and rules tests only: `churn/make-churn-report-s-waste-flags-reflect` (the waste flags that can work are fixed, the missed-resume flag and the transcript code go); `churn/fix-driver-usage-price-change-output-and` (driver report zeros, `remainder`, the backlog reader's introduction, `backlogSource` shown); `churn/fix-driver-mcp-schemas-release-locking-a` (no top-level `oneOf` in the `relay` tool, an open driver session does not block `churn update`, the skill text matches ADR 0132); `churn/enforce-driver-grant-limits-and-recover` (Hand in only on the draft's own lane, the grant's stored actions checked, a wake that survives a replay); `churn/remove-unused-driver-merge-code-and-shar` (the half-built driver merge goes, one compact floor); `churn/harden-codex-git-reads-and-honor-the-exp` (the two-commit diff cannot print an environment file, `git mv` honored, no file name of this repository in the product); `churn/simplify-the-codex-worker-check-server` (one record of the active check); `churn/complete-task-replacement-and-retirement` (a standalone order's tester-fixer can be replaced, the dashboard knows a retired task); `churn/record-first-release-tags-and-make-plain` (an update records a tag the selected commit gained, a plain update only moves forward).",
+      "detail": "Why it is here: The owner asked for an honest assessment before the first release. Three of the faults would meet the first live driver session or the first cut: the `relay` schema, the update lock, and the version that is not recorded. Why this estimate: Nine small orders in parallel; two wait for the MCP server fix because they change the same files.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
       "id": "skill-eval",
       "title": "A skill is evaluated before a factory takes it",
       "stage": "running",
@@ -113,6 +129,25 @@
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
         }
+      ]
+    },
+    {
+      "id": "one-tree-guard",
+      "title": "One guard for a changed tree around a check",
+      "stage": "later",
+      "theme": "product",
+      "kind": "fix",
+      "estimate": "2 to 3 h, after the integration cleanup",
+      "summary": "Estimate: 2 to 3 h, after the integration cleanup. Three mechanisms ask whether files changed while a check ran: `trackedSnapshot` and `held` in `packages/cli/src/checks.ts`, and `CheckedTree` in `packages/cli/src/check.ts`; `verify` is written twice in `packages/cli/src/attempt.ts` and `packages/cli/src/merge.ts`. One check on Codex builds the tree about five times and reads every tracked file twice. One mechanism replaces them, and its refusal names the file. `merge.ts` and `attempt.ts` have clean seams for a split (the proofs, the agent process) and are split in the same work if they are touched.",
+      "detail": "Why it is here: From the code review of 2027-01-01. It changes the merge gate, so it waits until the integration tests prove the gate again. Why this estimate: About 150 changed lines in four files, plus the integration cases of merges and proofs.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "waitsFor": [
+        "integration-cleanup"
       ]
     },
     {
@@ -269,7 +304,7 @@
       "kind": "fix",
       "estimate": "1 to 2 days, after the backlog clears",
       "summary": "Estimate: 1 to 2 days, after the backlog clears. A few full runs, then repairs: the contract tests of the `wt` and `hc` stand-ins first, then what has gone stale. The ledgers `merge-integration-coverage.md`, `lanes-integration-coverage.md` and `features-integration-coverage.md` in `docs/architecture/` list the rules that only an integration case proves.",
-      "detail": "Why it is here: The owner's plan for the end of the parking. Until then nothing proves what only a real process shows: crash recovery, signals, two merges at once, and real Git, `wt` and `hc`. Why this estimate: Unknown until the first run. Every failure then has the whole backlog as its possible cause, so the range is wide. `docs/architecture/integration-tests-parked.md` lists the repairs owed since the parking; four fixtures call a plain `churn update`, which refuses without a version tag since `d7fcaf4`, and the first `churn update` runs the candidate's integration check.",
+      "detail": "Why it is here: The owner's plan for the end of the parking. Until then nothing proves what only a real process shows: crash recovery, signals, two merges at once, and real Git, `wt` and `hc`. Why this estimate: Unknown until the first run. Every failure then has the whole backlog as its possible cause, so the range is wide. `docs/architecture/integration-tests-parked.md` lists the repairs owed since the parking; four fixtures call a plain `churn update`, which refuses without a version tag since `d7fcaf4`, and the first `churn update` runs the candidate's integration check. A static reading on 2027-01-01 found 14 integration files stale of 144 and expects 15 to 20: the four `churn update` fixtures, `driver-skill`, `codex-worker-actions`, `onboard-starter`, `onboard-landing`, `retire-task`, `owner-action`, `proofs`, `foreman-stand-in`, `allowance-admission` and `load` in `packages/definition`. Merges and proofs now need a worktree that matches its head, so any case that leaves a file behind may fail too. Three behaviors have no real-process case and get one each: `churn driver-mcp` as a server on standard input and output, a cut and then an update by tag through the command, and the launch of `churn driver --harness codex`.",
       "sources": [
         {
           "label": "Backlog",
