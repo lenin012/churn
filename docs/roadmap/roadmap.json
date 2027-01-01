@@ -70,7 +70,7 @@
     {
       "id": "roster-filter",
       "title": "The driver's skill reads the short floor, not the whole roster",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 0.5 h",
@@ -86,7 +86,7 @@
     {
       "id": "hc-failed-start",
       "title": "The hc driver reports a failed start of `hc`",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 0.5 h",
@@ -102,7 +102,7 @@
     {
       "id": "check-repeat-verdict",
       "title": "A repeated `churn_check` after an edit gives a new verdict",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 0.5 h",
@@ -118,30 +118,31 @@
     {
       "id": "codex-check-progress",
       "title": "Progress from a long check for a Codex worker",
-      "stage": "later",
+      "stage": "next",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 1 h",
       "summary": "Estimate: about 1 h. A Codex worker gets nothing from `churn_check` until the check ends.",
-      "detail": "Why it is here: On the commit-subjects order the tester-fixer ran four times for 33.9 minutes, and three of the runs were wasted while long checks gave no sign of life. The owner approved the idea on 2027-01-01 and then held it. Why this estimate: The request is written. The change is in the same tool as the check-in for a long command, which landed as one order. Waits for a decision: the owner holds the request.",
-      "needsOwner": true,
+      "detail": "Why it is here: On the commit-subjects order the tester-fixer ran four times for 33.9 minutes, and three of the runs were wasted while long checks gave no sign of life. The owner released the held request on 2027-01-01. It goes after the order for a repeated check, because both change `codex-worker-actions.ts`. Why this estimate: The request is written. The change is in the same tool as the check-in for a long command, which landed as one order.",
       "sources": [
         {
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
         }
+      ],
+      "waitsFor": [
+        "check-repeat-verdict"
       ]
     },
     {
       "id": "codex-one-at-a-time",
-      "title": "Codex workers run side by side after a pause",
-      "stage": "later",
+      "title": "A reading of the Codex allowance stays fresh for one hour",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
-      "estimate": "about 1 h",
-      "summary": "Estimate: about 1 h. A reading of the Codex allowance is fresh for five minutes after a Codex session ends. After a longer pause the next start is on `slow`, however little of the allowance is used.",
-      "detail": "Why it is here: On 2027-01-01 two planners waited behind a third while 3 % of the weekly allowance was used and the limit was 4 workers. It costs wall time, not tokens, and it is worst after a stage that runs on Claude Code. Why this estimate: One function, `evaluateCodexMeter`, its tests and a new ADR. The owner decides what counts as fresh, for example a reading far below the hold. Waits for a decision: it changes ADR 0121.",
-      "needsOwner": true,
+      "estimate": "about 0.5 h",
+      "summary": "Estimate: about 0.5 h. A reading is fresh for five minutes after a Codex session ends. After a longer pause the next start is on `slow`, however little of the allowance is used. The owner decided on 2027-01-01: fresh for 60 minutes, and the rest of ADR 0121 stays.",
+      "detail": "Why it is here: On 2027-01-01 two planners waited behind a third while 3 % of the weekly allowance was used and the limit was 4 workers. It costs wall time, not tokens, and it is worst after a stage that runs on Claude Code. Why this estimate: One constant in `codex-meter.ts`, its tests and a new ADR. On the floor since 2027-01-01.",
       "sources": [
         {
           "label": "Backlog",
@@ -151,20 +152,20 @@
     },
     {
       "id": "incomplete-steps",
-      "title": "An incomplete implementer step keeps its work",
+      "title": "The next attempt is told that the earlier work is in the worktree",
       "stage": "later",
       "theme": "product",
       "kind": "fix",
-      "estimate": "1 to 1.5 h",
-      "summary": "Estimate: 1 to 1.5 h. An implementer that reports its step incomplete leaves its work uncommitted, and three such attempts block the order, though each added correct work.",
-      "detail": "Why it is here: On 2027-01-01 one order blocked three times and used nine implementer attempts this way, and was cancelled. The causes were a plan that asked for more than the request and a brief that marked a needed file as read-only. Each block also cost an owner's reply. Why this estimate: It touches how an attempt is settled and what the foreman does next. The commit-subjects order changed the same code and landed in 78 minutes with 64 files; this is narrower. Waits for a decision: whether partial work is committed and charged.",
-      "needsOwner": true,
+      "estimate": "about 1 h",
+      "summary": "Estimate: about 1 h. A step that does not end `done` is not committed, but its work stays in the order's worktree and the next attempt starts from it. The brief says so only after an allowance ending or a switch of harness, and each try counts against the limit of three.",
+      "detail": "Why it is here: On 2027-01-01 one order blocked three times and used nine implementer attempts, and was cancelled. The causes were a plan that asked for more than the request and a brief that marked a needed file as read-only. Each block also cost an owner's reply. The owner left this out of the run of 2027-01-01. Why this estimate: A section of the brief in `start.ts` and, if the owner wants it, the count in `claimTask`. Checked against the code on 2027-01-01: the work is not lost, which the earlier entry claimed. Waits for a decision: whether a try that added work counts against the limit.",
       "sources": [
         {
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
         }
-      ]
+      ],
+      "needsOwner": true
     },
     {
       "id": "tester-fixer-dead-end",
@@ -172,21 +173,21 @@
       "stage": "later",
       "theme": "product",
       "kind": "fix",
-      "estimate": "1 to 1.5 h",
-      "summary": "Estimate: 1 to 1.5 h. Nothing reviews or fixes after the tester-fixer, so the order stays blocked until the owner cancels it.",
-      "detail": "Why it is here: On the commit-subjects order the tester-fixer failed three times and the owner had to change the database by hand to go on. No owner of a work repository can be asked to do that. Why this estimate: One new route after the third failure and a new ADR, because it changes the decision of ADR 0063. Waits for a decision: it changes ADR 0063.",
-      "needsOwner": true,
+      "estimate": "about 1 h",
+      "summary": "Estimate: about 1 h. After the third failure the tester-fixer's task cannot start again, and the owner's reply does not reset its attempts. The way on that exists is roundabout: a reply that makes the foreman add another task, and `churn retire-task` for the failed one once a later task passed.",
+      "detail": "Why it is here: On the commit-subjects order the tester-fixer failed three times and the owner changed the database by hand to go on. No owner of a work repository can be asked to do that. The owner left this out of the run of 2027-01-01. Why this estimate: One route after the third failure and a new ADR. Checked against the code on 2027-01-01: cancel is not the only exit, which the earlier entry claimed. Waits for a decision: it changes ADR 0063.",
       "sources": [
         {
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
         }
-      ]
+      ],
+      "needsOwner": true
     },
     {
       "id": "allowed-commands",
       "title": "A Codex worker reads its own diff and Git refs",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 1 h",
@@ -202,7 +203,7 @@
     {
       "id": "cost-decomposition",
       "title": "`churn report` explains a change in cost",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "feature",
       "estimate": "1 to 1.5 h",
@@ -218,7 +219,7 @@
     {
       "id": "check-edits-files",
       "title": "A proof names the tree that its check left",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 1 h",
@@ -232,30 +233,14 @@
       ]
     },
     {
-      "id": "signing-key",
-      "title": "A signing key that asks for a touch does not stall a merge",
-      "stage": "later",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "about 1 h",
-      "summary": "Estimate: about 1 h. A key that asks for a passphrase or a touch stops a merge or an attempt's start at the 2 minute limit.",
-      "detail": "Why it is here: Work repositories often require signed commits with a hardware key. The stall looks like a hung merge, with no reason shown. It has not happened in this repository. Why this estimate: Name the cause when the limit is reached. The estimate is less sure than the others, because no test can hold a real key.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "role-effort",
-      "title": "Reasoning effort and a sub-agent model for each role",
-      "stage": "later",
+      "title": "A role declares a model for its sub-agents",
+      "stage": "running",
       "theme": "product",
       "kind": "feature",
-      "estimate": "1.5 to 2 h",
-      "summary": "Estimate: 1.5 to 2 h. A role declares both, and the launch applies them. A sub-agent model is for search only: a small model never plans, reviews or writes code.",
-      "detail": "Why it is here: Output and reasoning tokens cost five times the input rate on the models in use. Churn records reasoning tokens since `91d29ea`, so the effect of a setting can be measured. Uber names the sub-agent default its strongest lever and defaults reasoning to medium. Why this estimate: A field of the definition, its validation, and both launch adapters. Smaller than the Codex alternates of the five switchable roles.",
+      "estimate": "1 to 1.5 h",
+      "summary": "Estimate: 1 to 1.5 h. A role on Claude Code declares `x-churn.subagentModel`, and the launch applies it to that role's session. A sub-agent model is for search and reading only: a small model never plans, reviews or writes code. A role can already declare its reasoning effort (`harness.reasoningLevel`), so that half of the earlier entry is done.",
+      "detail": "Why it is here: A search or a file survey does not need the model that plans or writes code. Uber names the sub-agent default its strongest lever. Codex sub-agents are off, so this is for Claude Code roles. Why this estimate: A field of the definition, its validation, and one launch adapter. On the floor since 2027-01-01.",
       "sources": [
         {
           "label": "Backlog",
@@ -265,13 +250,13 @@
     },
     {
       "id": "waste-report",
-      "title": "A waste report from recorded sessions",
+      "title": "The report flags waste that only a transcript shows",
       "stage": "later",
       "theme": "product",
       "kind": "feature",
       "estimate": "2 to 3 h",
-      "summary": "Estimate: 2 to 3 h. `churn report` flags each pattern of waste with its cost and a remedy: attempts that ended incomplete, a large tool result billed again on every turn, a fixed prefix that is too big, a cold start where a warm one was possible, and refused calls.",
-      "detail": "Why it is here: The nine wasted implementer attempts and the three wasted tester-fixer runs of 2027-01-01 were found by a person reading reports. Uber's analyzer names 16 patterns, each with its cost, in place of one total. The owner wants measurement before any limit on spend. Why this estimate: It reads the transcripts of two harnesses and adds a part to the report. Three or four implementer steps, so one feature order at the long end of those that landed.",
+      "summary": "Estimate: 2 to 3 h. `churn report` already shows failed attempts, refused calls, cold and resumed runs, and cache writes at the wrong lifetime. It does not show a large tool result that is billed again on every turn, a fixed prefix that is too big, or a cold start where a warm one was possible. Each flag gets its cost and a remedy.",
+      "detail": "Why it is here: On the lanes order of 2027-01-01 all 12 implementer runs on Codex started cold, and handoffs were 37 of its 77 minutes; a person found both by reading `churn timing`. Uber's analyzer names 16 patterns, each with its cost. The owner wants measurement before any limit on spend. Why this estimate: It reads the transcripts of two harnesses and adds a part to the report. It waits until the three report orders of 2027-01-01 have landed, because it changes the same files.",
       "sources": [
         {
           "label": "Backlog",
@@ -282,7 +267,7 @@
     {
       "id": "agent-feedback",
       "title": "Feedback from the agents",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "feature",
       "estimate": "2 to 3 h",
@@ -298,12 +283,12 @@
     {
       "id": "codex-driver-cost",
       "title": "The driver's cost in the report, then a Codex driver",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "feature",
       "estimate": "2 h, then 3 to 4 h",
       "summary": "Estimate: 2 h, then 3 to 4 h. `churn driver` starts only a Claude Code session, and no driver session's tokens are recorded. `churn report` also has runs with no price, which the baseline must not hide.",
-      "detail": "Why it is here: The owner asked for it on 2026-12-31. The driver's session is the longest of a project and is the only one whose cost is invisible; on a work installation every token is billed. To find out: how a Codex driver learns that the factory needs it; whether the driver's cost is its own line or part of the price per landing; and whether a filter on command output, such as rtk, lowers it. Why this estimate: Recording a Claude Code driver reuses the transcript reader, about 2 h. A Codex driver needs a way to be woken and a live trial, 3 to 4 h more. Waits for a decision: a live Codex trial needs the owner's word.",
+      "detail": "Why it is here: The owner asked for it on 2026-12-31. The driver's session is the longest of a project and is the only one whose cost is invisible; on a work installation every token is billed. To find out: how a Codex driver learns that the factory needs it; whether the driver's cost is its own line or part of the price per landing; and whether a filter on command output, such as rtk, lowers it. Why this estimate: Recording a Claude Code driver reuses the transcript reader, about 2 h. A Codex driver needs a way to be woken and a live trial, 3 to 4 h more. Waits for a decision: the second part, a live Codex trial, needs the owner's word.",
       "needsOwner": true,
       "sources": [
         {
@@ -382,13 +367,12 @@
     {
       "id": "driver-mcp",
       "title": "An MCP server for the driver",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "feature",
       "estimate": "3 to 5 h",
       "summary": "Estimate: 3 to 5 h. The driver talks to Churn through a server with a few typed tools, in place of shell commands and a skill that explains their JSON. One call answers a whole question, such as why an order is blocked and what the owner can do about it, so the driver does not take several turns of roster, request list and logs to get there. A tool returns a digest, and the full record only when asked.",
-      "detail": "Why it is here: The owner asked for it on 2027-01-01, in place of the owner's client for now. On that day each event of the factory cost the driver two to four commands and a filter written by hand. Uber found that a tool which runs the whole loop and returns a summary saves 55 % to 100 % of the tokens, and that tool schemas are paid for on every turn, so the tools must be few. Any later client can use the same server. Why this estimate: Churn already serves two MCP tools to Codex workers, and `churn driver-floor` is the digest of one project. A server with about six tools over commands that exist. The owner decides what it may do: never `churn home approve`, `churn update` or a push. Waits for a decision: which actions the driver may take through it.",
-      "needsOwner": true,
+      "detail": "Why it is here: The owner asked for it on 2027-01-01, in place of the owner's client for now. On that day each event of the factory cost the driver two to four commands and a filter written by hand. Uber found that a tool which runs the whole loop and returns a summary saves 55 % to 100 % of the tokens, and that tool schemas are paid for on every turn, so the tools must be few. Any later client can use the same server. Why this estimate: Churn already serves two MCP tools to Codex workers, and `churn driver-floor` is the digest of one project. A server with about six tools over commands that exist. The owner decided on 2027-01-01: it reads and relays, with the actions that the skill allows today, and never `churn home approve`, `churn update` or a push.",
       "sources": [
         {
           "label": "Backlog",
@@ -480,7 +464,7 @@
     {
       "id": "db-schema",
       "title": "One typed schema for the database, with generated migrations",
-      "stage": "evaluate",
+      "stage": "running",
       "theme": "product",
       "kind": "evaluation",
       "estimate": "a spike of 2 to 3 h, then 1 to 2 days",
@@ -532,8 +516,8 @@
       "theme": "product",
       "kind": "fix",
       "estimate": "none",
-      "summary": "Estimate: none. A `.factory/` may declare settings that this runtime does not act on, and the loader's warnings are shown only by `churn onboard`.",
-      "detail": "Why it is here: From the Open Factory Spec spike of 2026-12-26. `docs/ONBOARDING.md` names this limit. Why this estimate: What is still true of it has not been checked since lanes got owner gates.",
+      "summary": "Estimate: none. A `.factory/` may declare settings that this runtime does not act on. `churn validate-definition` prints the loader's warnings, and `churn onboard` prints them when it registers a home. Every other load drops them.",
+      "detail": "Why it is here: From the Open Factory Spec spike of 2026-12-26. `docs/ONBOARDING.md` names this limit. Why this estimate: No design is chosen for where else a warning belongs.",
       "sources": [
         {
           "label": "Spike report",
@@ -576,23 +560,6 @@
       ]
     },
     {
-      "id": "park-integration",
-      "title": "Park the integration tests",
-      "stage": "running",
-      "theme": "repository",
-      "kind": "fix",
-      "estimate": "about 0.5 h, and one full run of 15 minutes at the owner's merge",
-      "summary": "Estimate: about 0.5 h, and one full run of 15 minutes at the owner's merge. No merge and no background run executes an integration test, and no order writes or repairs one. `unit` and `rules` still run at every merge. The change is two settings of `.factory/factory.yaml` and a few sentences of `AGENTS.md`.",
-      "detail": "Why it is here: The owner's decision of 2027-01-01. Mapping the merge, lanes and features areas took three landed orders at US$21 of list price, with a fourth still running, and cut the 15 minute full run by about 3 %. The waiting is in orders that rework integration files while features still change: 16 minutes at one gate and 34 in its tester-fixer. Why this estimate: A definition and instructions change with no code. The merge of a changed check runs the whole layer once. Waits for a decision: the owner merges it, because it changes protected paths.",
-      "needsOwner": true,
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "integration-cleanup",
       "title": "Clean up the integration layer after the backlog clears",
       "stage": "later",
@@ -601,9 +568,6 @@
       "estimate": "1 to 2 days, after the backlog clears",
       "summary": "Estimate: 1 to 2 days, after the backlog clears. A few full runs, then repairs: the contract tests of the `wt` and `hc` stand-ins first, then what has gone stale. The ledgers `merge-integration-coverage.md`, `lanes-integration-coverage.md` and `features-integration-coverage.md` in `docs/architecture/` list the rules that only an integration case proves.",
       "detail": "Why it is here: The owner's plan for the end of the parking. Until then nothing proves what only a real process shows: crash recovery, signals, two merges at once, and real Git, `wt` and `hc`. Why this estimate: Unknown until the first run. Every failure then has the whole backlog as its possible cause, so the range is wide.",
-      "waitsFor": [
-        "park-integration"
-      ],
       "sources": [
         {
           "label": "Backlog",
