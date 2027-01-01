@@ -1,11 +1,11 @@
 // `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the stand-in foreman against a fake model.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { finished, git, hc, repo, churn, started, until } from "../env.ts";
 import { interruptPush } from "../git-fault.ts";
 import {
-  commitOnMain, hasBranch, head, merge, mergeLog, options, order, proofs, refused, rosterOrder, sql, task, worktree,
+  commitOnMain, hasBranch, head, merge, mergeLog, move, options, order, proofs, refused, rosterOrder, sql, task, worktree,
 } from "../merge-env.ts";
 
 test("a passed order lands as the branch's own commits, and the worktree and branch go", options, async () => {
@@ -23,6 +23,31 @@ test("a passed order lands as the branch's own commits, and the worktree and bra
   assert.doesNotMatch(mergeLog("clean"), /running fixed/);
   assert.deepEqual([rosterOrder("clean").mergeable, rosterOrder("clean").mergedCommit], [false, tip.slice(0, 7)]);
   refused("clean", /the work order is merged/);
+});
+
+test("a moved target is rebased onto, and the new head is proved and lands", options, async () => {
+  await task("moved", "moved-a");
+  const before = head("churn/moved");
+  commitOnMain("elsewhere", "x\n");
+  await merge("moved");
+
+  const landed = head("main");
+  assert.notEqual(landed, before);
+  assert.deepEqual(order("moved"), { state: "merged", reason: null, merged_commit: landed }, mergeLog("moved"));
+  assert.equal(git(repo, "log", "-2", "--format=%s", "main"), "test: add moved-a\nmain: elsewhere");
+  assert.deepEqual(proofs("moved", landed), [{ name: "fixed", passed: 1 }]);
+});
+
+test("a target that moves while the checks run is rebased onto again", options, async () => {
+  await task("again", "again-a");
+  commitOnMain("sooner", "x\n");
+  writeFileSync(move, "");
+  await merge("again");
+
+  assert.equal(order("again").state, "merged", mergeLog("again"));
+  assert.equal(order("again").merged_commit, head("main"));
+  assert.equal(git(repo, "log", "-3", "--format=%s", "main"), "test: add again-a\nmoved\nmain: sooner");
+  assert.equal(mergeLog("again").match(/running fixed/g)!.length, 2);
 });
 
 test("a check that fails after the rebase blocks the order, and the target stays", options, async () => {

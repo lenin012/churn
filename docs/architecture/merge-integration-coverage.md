@@ -12,19 +12,19 @@ The historical baseline is commit `7932b5c70e394736ccee20d25c5f0f07dfa984a5`, re
 
 | Suite | Baseline registrations | Parent | After | Removed nested variants | Historical case-seconds | Estimated savings in summed case-seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| merge | 11 | 11 | 6 | 0 | 102.655 | 43.920 |
+| merge | 11 | 11 | 8 | 0 | 102.655 | 21.418 |
 | merge-2 | 13 | 13 | 12 | 0 | 175.102 | 14.372 |
 | merge-3 | 20 | 20 | 20 | 0 | 267.913 | 0 |
 | merge-candidate-checks | 15 | 15 | 15 | 0 | 205.543 | 0 |
 | layered-merge | 13 | 13 | 9 | 1 | 216.884 | 66.634 |
 | conflict | 11 | 11 | 11 | 0 | 92.278 | 0 |
-| Total | 83 | 83 | 73 | 1 | 1,060.375 | 124.927 |
+| Total | 83 | 83 | 75 | 1 | 1,060.375 | 102.425 |
 
 The planner's displayed suite figures sum to 1,060.375, not its reported 1,060.374: rounding each suite before adding loses precision. The unrounded historical total is reported as 1,060.374. The baseline and parent registrations match; retained cases exceed the planner's proposed counts because their audits found missing assertions or real boundaries. No suite was deleted. Only fully removed registrations earn savings; the untimed nested `foreman` variant earns zero because its registration survives. Separately registered variants have their own times. These are estimated savings in summed case-seconds, not measured wall time. Sum milliseconds before rounding:
 
 | Suite | Removed titles in ledger order and their logged milliseconds |
 | --- | --- |
-| merge | moved target 9560.666750; target moves while checks run 12941.771542; uncommitted changes 6067.100500; unresolved conflict 7619.958292; policy manual 7730.617208 |
+| merge | uncommitted changes 6067.100500; unresolved conflict 7619.958292; policy manual 7730.617208 |
 | merge-2 | without a declared check 14372.035250 |
 | merge-3 | none |
 | layered-merge | task or earlier failure 11832.563917; station proof 15017.354500; turned-on 19678.577292; one-level 20105.969834 |
@@ -34,7 +34,7 @@ The abbreviated titles above refer to the exact original titles in the rows belo
 ## Ranked findings
 
 1. Layered merge removes four registrations, saving an estimated 66.634 summed case-seconds; the untimed foreman variant is also removed. Real selection with no eligible changed file remains.
-2. Merge removes five registrations, saving an estimated 43.920 summed case-seconds. Fresh owner cleanup remains through completion.
+2. Merge removes three registrations, saving an estimated 21.418 summed case-seconds. Fresh owner cleanup, proof persistence after rebase and retry history remain.
 3. Merge-2 removes one registration, saving an estimated 14.372 summed case-seconds. Admission after landing, the protected roster state and persisted landed proofs remain.
 4. Merge-3 retains both real restart cases. Candidate checks and conflict retain their registrations; their gaps and real boundaries need further direct evidence before pruning.
 5. The lane combinations and missing-lane remedy below need direct coverage; the requests are not submitted.
@@ -46,8 +46,8 @@ Rows are not registration counts: `void`, `buried`, `ordinary`, and the all-full
 | Original case | Outcome | Evidence or distinctive behavior |
 | --- | --- | --- |
 | a passed order lands as the branch's own commits, and the worktree and branch go | Kept, whole flow | Owner merge reuses worker proof, lands both exact commits, removes real branch and worktree, updates roster and refuses a repeat. |
-| a moved target is rebased onto, and the new head is proved and lands | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-04: the commit that lands is the rebased one that the checks ran on”: new head, check commit, landed commit and parent equal to old target. Real Git: `packages/wt/test/integration/wt.test.ts`, “rebase reports unchanged, then rebased”; `packages/cli/test/integration/merge-candidate-checks.test.ts`, “a target that moves under the gate is proved again from the start” asserts the real landed head and proof. |
-| a target that moves while the checks run is rebased onto again | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-05: a target that moves during the checks is rebased onto and proved again”: two rebases and checks on first and landed heads. Real boundary: `packages/cli/test/integration/merge-candidate-checks.test.ts`, “a target that moves under the gate is proved again from the start” checks both command sequences and landed proofs. |
+| a moved target is rebased onto, and the new head is proved and lands | Kept, needs a process or a tool | Ordinary owner merge with unchanged declarations persists the passing fixed proof on the exact rebased commit landed. |
+| a target that moves while the checks run is rebased onto again | Kept, needs a process or a tool | Real retry checks twice and lands the order commit directly above the concurrent target commit and earlier target commit. |
 | a check that fails after the rebase blocks the order, and the target stays | Gap (kept) | L08 does not assert failed proof identity and reason after a rebase; `packages/cli/test/integration/merge-candidate-checks.test.ts`, “the owner's merge runs every command of the candidate, whatever passed before” checks the failure reason and unchanged target without a rebase. Add a direct L08 proof of the rebased failure and its recorded failed proof before pruning this original. |
 | a rebase conflict blocks the order with the files | Gap (kept) | L08; direct test lacks exact `conflict with main in clash` diagnostic and unchanged heads. |
 | a worktree with uncommitted changes blocks the order | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-07: a worktree that is dirty does not land, and nothing is done to it” asserts reason, unchanged target and head, no rebase or checks. Real boundary: `packages/cli/test/integration/owner-action.test.ts`, “a dirty worktree is to be fixed, by the command of whoever asked” checks the exact path diagnostic for both actors. |
@@ -179,4 +179,4 @@ These original proofs remain in `packages/cli/test/integration/lane-landing.test
 
 **Not submitted — remaining gaps:** Add direct assertions for every Gap row above, including exact diagnostics, actor and roster states, retry sequences, candidate selection, proof identity, changed-line accounting and path refusals. The conditional lanes-07 remedy now has a direct unit proof; retain the roster and real recovery case. Audit real boundaries separately before pruning.
 
-The earlier assessment links to `merge.test.ts#L31`, `merge-2.test.ts#L207`, and `merge-3.test.ts#L406`; line numbers moved and the first case was removed. That assessment is outside this step.
+The earlier assessment links to `merge.test.ts#L31`, `merge-2.test.ts#L207`, and `merge-3.test.ts#L406`; line numbers moved. That assessment is outside this step.
