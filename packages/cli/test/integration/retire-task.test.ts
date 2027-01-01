@@ -262,12 +262,11 @@ test("a refused retirement changes nothing", () => {
     assert.throws(() => retireTask(db, orderId, n, options), expected);
     assert.deepEqual(records(db), before);
   };
-  run(true); // 1: a lower passed task does not supersede.
+  run(true); // 1
   run(false); // 2
   refuses(9, /has no task 9/);
-  refuses(1, /only a failed task/);
+  refuses(1, /task 1 is passed, and only a waiting or failed task is retired/);
   refuses(2, /needs a reason/, { ...owner, reason: "  " });
-  refuses(2, /no later task that passed/);
   run(false, { role: "reviewer" }); // 3
   run(true); // 4
   refuses(3, /is a review/);
@@ -283,6 +282,29 @@ test("a refused retirement changes nothing", () => {
     db.prepare("UPDATE orders SET state = ? WHERE order_id = ?").run(state, orderId);
     refuses(2, new RegExp(`is ${state}`));
   }
+});
+
+test("a failed task retires without a later pass, and keeps its state and history", () => {
+  const { db, orderId, claim, run } = setup();
+  const failed = run(false);
+  recordProof(db, failed, {
+    name: "unit", commit: "b", command: "false", exitCode: 1, passed: false, timedOut: false, logPath: "/log",
+    outputSha256: "s",
+  });
+  const task = () => ({ ...db.prepare("SELECT * FROM tasks WHERE n = 1").get()! });
+  const kept = () => [rows(db, "SELECT * FROM attempts"), rows(db, "SELECT * FROM proofs")];
+  const before = task();
+  const history = kept();
+  assert.equal(mergeRefusal(db, orderId, "owner"), "task 1 is failed");
+
+  const { retired } = retireTask(db, orderId, 1, { ...owner, reason: " no longer needed " });
+  assert.deepEqual(task(),
+    { ...before, retired_by: "owner", retired_at: retired.at, retired_reason: "no longer needed" });
+  assert.equal(task().state, "failed");
+  assert.deepEqual(kept(), history);
+  assert.equal(mergeRefusal(db, orderId, "owner"), undefined);
+  assert.equal(mergeRefusal(db, orderId, "owner", true), "the change has no review");
+  assert.deepEqual(claim(1, "again"), { refused: "task 1 is retired" });
 });
 
 const stateOf = (slug: string) => query(`SELECT state, reason, merged_commit FROM orders WHERE slug = '${slug}'`)[0]!;
