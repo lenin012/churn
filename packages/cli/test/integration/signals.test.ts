@@ -47,7 +47,7 @@ git(repo, "config", "commit.gpgsign", "true");
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 const options = { timeout: 120_000 };
 
-const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
+const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nCOMMIT: fix: write fixed marker\\nOUTCOME: done";
 const startsOne = (prompt: string): Call[] =>
   prompt.includes("a new work order")
     ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]

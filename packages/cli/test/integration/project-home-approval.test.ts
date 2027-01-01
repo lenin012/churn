@@ -129,7 +129,7 @@ async function passed(slug: string) {
   model.scripts[slug] = (prompt) =>
     prompt.includes("a new work order")
       ? [
-          ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite ${slug}.txt x\nsay Did it.\\nOUTCOME: done` }],
+          ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite ${slug}.txt x\nsay Did it.\\nCOMMIT: feat: add ${slug} file\\nOUTCOME: done` }],
           ["start_attempt", { task: 1 }],
         ]
       : [];

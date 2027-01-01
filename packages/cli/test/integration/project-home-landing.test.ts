@@ -235,7 +235,7 @@ async function land(slug: string, file: string, pin: string | null) {
   model.scripts[slug] = (prompt) =>
     prompt.includes("a new work order")
       ? [
-          ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite ${file} yes\nsay Did it.\\nOUTCOME: done` }],
+          ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite ${file} yes\nsay Did it.\\nCOMMIT: feat: add ${file}\\nOUTCOME: done` }],
           ["start_attempt", { task: 1 }],
         ]
       : [];

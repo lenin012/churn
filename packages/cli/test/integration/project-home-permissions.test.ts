@@ -58,14 +58,14 @@ const marker = join(repo, ".ai-memory.toml");
 
 /** An order whose one stub worker passes, and its merge. */
 async function land(slug: string) {
-  const { terminal } = started("implementer", slug, `write fixed ${slug}\nsay Did it.\\nCOMMIT: add ${slug}\\nOUTCOME: done`);
+  const { terminal } = started("implementer", slug, `write fixed ${slug}\nsay Did it.\\nCOMMIT: feat: add ${slug} marker\\nOUTCOME: done`);
   await finished(terminal);
   await hc.rm(terminal);
   rmSync(calls, { force: true });
   const merged = churn(["merge", `t/${slug}`]);
   assert.equal(merged.status, 0, merged.stderr);
   await until(() => landed(`t/${slug}`) && !waking(`t/${slug}`), `the merge of ${slug}`);
-  assert.equal(git(repo, "log", "-1", "--format=%s", "main"), `add ${slug}`);
+  assert.equal(git(repo, "log", "-1", "--format=%s", "main"), `feat: add ${slug} marker`);
 }
 
 test("a worker gets the home's guidance and hooks, and may not edit the home", async () => {

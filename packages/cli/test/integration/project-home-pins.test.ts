@@ -156,7 +156,7 @@ async function attempt(order: string, script: string, meanwhile: () => void = ()
 }
 
 const go = join(root, "go");
-const done = "say Did it.\\nOUTCOME: done";
+const done = "say Did it.\\nCOMMIT: feat: add picked file\\nOUTCOME: done";
 
 test("a retry and a named check keep the pin, and a new order gets the new commit", { timeout: TEST_LIMIT_MS }, async () => {
   register(old);

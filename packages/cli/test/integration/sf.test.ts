@@ -448,7 +448,7 @@ test("committed, changed, and untracked lines count toward diffLines", async () 
   assert.equal((await finished(over.terminal)).labels["churn.result"], "over_diff");
   assert.equal(json(over.runDir, "attempt-result.json").changedLines, 4);
 
-  const within = started("small", "little", "write README.md changed\nsay Little.\\nOUTCOME: done");
+  const within = started("small", "little", "write README.md changed\nsay Little.\\nCOMMIT: docs: update readme\\nOUTCOME: done");
   assert.equal((await finished(within.terminal)).labels["churn.result"], "reported");
   assert.equal(json(within.runDir, "attempt-result.json").changedLines, 3);
 });

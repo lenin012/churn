@@ -490,7 +490,7 @@ test("a work order kept in a project directory runs to merged", options, async (
   createOrder(db, { factory: "t", repo, slug: "kept", title: "kept", goal: "g", direct: true, definitionHash: "h" });
   db.close();
 
-  const brief = "Do it.\n\nstub:\nwrite fixed yes\nchurn check\nsay Did it.\\nOUTCOME: done";
+  const brief = "Do it.\n\nstub:\nwrite fixed yes\nchurn check\nsay Did it.\\nCOMMIT: fix: write fixed marker\\nOUTCOME: done";
   model.scripts.kept = (prompt) => {
     if (prompt.includes("a new work order")) return [["block", { reason: "Which way?" }]];
     if (!prompt.includes("the owner says:")) return [];
@@ -744,7 +744,7 @@ for (const [name, record] of Object.entries(sharedRecords)) {
 
 test("two projects run one slug at once, each with its own queue", options, async () => {
   const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-  const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
+  const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nCOMMIT: fix: write fixed marker\\nOUTCOME: done";
   model.scripts.twin = (prompt) =>
     prompt.includes("a new work order")
       ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]
