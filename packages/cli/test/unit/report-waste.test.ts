@@ -242,6 +242,10 @@ test("assembled handoff uses launch inside the window when the claim precedes it
         n === 1 ? "2026-01-01T01:00:00Z" : "2026-01-01T04:00:00Z",
         n === 1 ? "2026-01-01T02:00:00Z" : "2026-01-01T09:00:00Z");
     }
+    db.prepare(`INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+      VALUES ('t/gap#3', 't/gap', 3, 'build', '', 'waiting', '[]', '2026-01-01', '2026-01-01')`).run();
+    db.prepare(`INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at)
+      VALUES ('gap3', 't/gap', 't/gap#3', 1, ?, 'running', 1, '2026-01-01T11:00:00Z')`).run(join(root, "gap3"));
     db.close();
     const report = reportOf(repo, Date.parse("2026-01-01T06:00:00Z"), Date.parse("2026-01-01T10:00:00Z"), card);
     const gap = report.wasteFlags!.find((flag) => flag.kind === "inter_task_gap");

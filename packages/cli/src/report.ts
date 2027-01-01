@@ -316,7 +316,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
   }), from, to);
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const wasteFlags = [...commitFlags, ...coldStarts.findings,
-    ...gapFlagsOf(orders, attempts.map((attempt) => {
+    ...gapFlagsOf(orders, attempts.filter((attempt) => !(Date.parse(attempt.startedAt) >= to)).map((attempt) => {
       const row = evidence.find((item) => item.attemptId === attempt.attemptId);
       return { ...attempt, startedAt: row ? recordedLaunch(row.runDir, row.attemptId) ?? "" : "" };
     }), histories.flatMap((group) => group.gates), from, to)];
