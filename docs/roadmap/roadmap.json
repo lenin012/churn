@@ -84,22 +84,6 @@
       ]
     },
     {
-      "id": "driver-idle-compact",
-      "title": "The driver compacts its session after 4.5 minutes idle",
-      "stage": "running",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "1 to 2 h",
-      "summary": "Estimate: 1 to 2 h. Sent and handed in on 2027-01-01 as a feature of two slices: `churn/prove-whether-a-scheduled-claude-prompt` (a spike) and `churn/enable-idle-compaction-for-the-claude-co`. Nothing outside a running Claude Code session can start a compaction, so the session schedules it itself: when the driver ends a turn and owes nothing but its wait helper, and `driver.idleCompactSeconds` pass (default 270, 0 turns it off) with no event and no owner's message, it compacts once and keeps the helper's cursor, open questions, decisions and the owner's limits. The spike must first show in one real session that a scheduled prompt can run `/compact`; if it cannot, nothing is built.",
-      "detail": "Why it is here: The owner asked for it on 2027-01-01. On a route whose prompt cache lives 5 minutes (an API key or a gateway), a wake after a longer pause reads the whole conversation at full price; a compact at 4.5 minutes runs while the cache is warm. On a subscription the cache lives one hour and Claude Code compacts after about an hour idle by itself, so the gain there is smaller. Why this estimate: A spike of one short session, then the driver's launch, skill text and one setting, with unit tests.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "foreman-session-limit",
       "title": "A foreman's session does not outgrow its model",
       "stage": "later",
