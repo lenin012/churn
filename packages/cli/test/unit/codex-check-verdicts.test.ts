@@ -59,6 +59,29 @@ test("an unchanged running repeat followed by an edit after completion starts on
   assert.match(answer.output, /replacement[\s\S]*Checked tree: new.*current/);
 });
 
+test("a failed attachment probe does not block replacement after an edit", () => {
+  let tree = "old";
+  let failProbe = false;
+  let starts = 0;
+  const checks = new CheckVerdicts(() => { if (failProbe) throw new Error("probe failed"); return tree; });
+  const invocation = { waiting: new Set<unknown>(), ids: new Set<unknown>() };
+  const running = new Map<unknown, typeof invocation>();
+  const call = (id: number) => selectCheck(checks, "a", id, () => { starts++; return invocation; }, () => attachRunning(invocation, id, running));
+  const first = call(1);
+  failProbe = true;
+  assert.equal(call(2).selected.kind, "wait");
+  invocation.waiting.delete(2); // another running notice
+  failProbe = false;
+  checks.finish("a", first.selected.pending, { output: "original", isError: false, tree }, [], true);
+  tree = "new";
+  const replacement = call(3);
+  assert.equal(replacement.selected.kind, "start");
+  assert.equal(starts, 2);
+  const answer = checks.finish("a", replacement.selected.pending, { output: "replacement", isError: false, tree }, [3], false).get(3)!;
+  assert.match(answer.output, /earlier verdict was dropped.*files changed/);
+  assert.match(answer.output, /replacement[\s\S]*Checked tree: new.*current/);
+});
+
 test("failed startup rolls back the pending request", () => {
   const checks = new CheckVerdicts(() => "tree");
   assert.throws(() => selectCheck(checks, "a", 1, () => { throw new Error("startup"); }, () => {}), /startup/);

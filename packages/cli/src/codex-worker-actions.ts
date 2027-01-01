@@ -30,7 +30,7 @@ export class CheckVerdicts {
     let dropped = false;
     if (pending?.verdict) {
       const current = this.tree();
-      if (pending.observations.some((observed) => observed === undefined || observed !== pending!.verdict!.tree)) {
+      if (pending.verdict.tree && pending.observations.some((observed) => observed !== undefined && observed !== pending!.verdict!.tree)) {
         this.pending.delete(key);
         return { kind: "result", pending, verdict: this.describe(pending, pending.verdict, current) };
       } else if (pending.verdict.tree && current && pending.verdict.tree !== current) {
