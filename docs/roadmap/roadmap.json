@@ -68,22 +68,6 @@
   ],
   "items": [
     {
-      "id": "cost-leaner-review-briefs",
-      "title": "A reviewer's and a tester-fixer's brief carries less",
-      "stage": "running",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "2 to 4 h",
-      "summary": "Running as `churn/make-reviewer-and-tester-fixer-briefs-sm`. At most 32 KiB of diff in a brief; the rest and the earlier reports as files in the run folder.",
-      "detail": "Why it is here: these briefs are the two costliest things a worker reads, US$58 in 96 hours; the reviewer's median is 61 KB. Why this estimate: four slices and an ADR.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "cost-bash-sandbox-trial",
       "title": "Claude Code's Bash sandbox as the boundary of a read-only worker",
       "stage": "evaluate",
