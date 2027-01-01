@@ -59,8 +59,8 @@ test("a symlink alias and a linked worktree of an admitted checkout work", async
   for (const registered of [repo, alias]) {
     sided("personal", registered);
     assert.equal(await admission(alias), undefined, registered);
-    for (const of of [repo, alias, linked]) {
-      const result = outbox(of);
+    for (const repositoryPath of [repo, alias, linked]) {
+      const result = outbox(repositoryPath);
       assert.equal(result.status, 0, result.stderr);
     }
   }

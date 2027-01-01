@@ -536,11 +536,11 @@ test("time shares are of the lead time, clipped to it, and each measure may over
 });
 
 test("a wait or a run that the records cannot bound gives no share", () => {
-  for (const of of ["/direct", "/failed", "/pending", "/early"]) {
-    const { timeShares, rework } = full(of);
-    assert.equal(timeShares.waitingForOwner, null, of);
-    assert.equal(timeShares.mergeGate, null, of);
-    assert.deepEqual(rework.reviewChangesByOrder, [{ orderId: `t/${of.slice(1)}`, count: 0 }]);
+  for (const fixturePath of ["/direct", "/failed", "/pending", "/early"]) {
+    const { timeShares, rework } = full(fixturePath);
+    assert.equal(timeShares.waitingForOwner, null, fixturePath);
+    assert.equal(timeShares.mergeGate, null, fixturePath);
+    assert.deepEqual(rework.reviewChangesByOrder, [{ orderId: `t/${fixturePath.slice(1)}`, count: 0 }]);
   }
   assert.deepEqual(full("/direct").timeShares.workersByRole, { implementer: null });
   const none = full("/shares", 150, 200);
