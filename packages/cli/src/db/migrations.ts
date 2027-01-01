@@ -775,4 +775,12 @@ export const migrations = [
      SELECT order_id, pid, asked_at, doing, asked_by, started, restarted FROM merges;
    DROP TABLE merges;
    ALTER TABLE merges_new RENAME TO merges;`,
+  // Exact successful replacement requests are replayable without repeating retirement (ADR 0143).
+  `CREATE TABLE task_replacements (
+     order_id TEXT NOT NULL REFERENCES orders,
+     event_id TEXT NOT NULL REFERENCES events,
+     targets TEXT NOT NULL,
+     result_task_id TEXT NOT NULL REFERENCES tasks,
+     PRIMARY KEY (order_id, event_id, targets)
+   );`,
 ];

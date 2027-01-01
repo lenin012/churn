@@ -6,11 +6,11 @@ export {
   markStopped, newestAttempt, newestPassedReport, newestPassedRun, orderTitle, type PiRun, recordResult, setAttemptGroup,
   setBaseCommit, setHeadCommit, setLaunched, setNotStarted, setPreTurn, setStarter, setTerminal, settleLost,
   settleNotStarted, settleRejected, settleStopped, settleUnbegun, stageReports, type StopCause, type Usage,
-  pendingStops, unfinishedAttempts, earlierFindings, previousAttempt, reviewReport, setLateSession, setSession,
+  pendingStops, unfinishedAttempts, earlierFindings, previousAttempt, reviewReport, reviewState, setLateSession, setSession,
   type DriverSession, recordDriverSession, driverSessionsOf,
 } from "./db/attempts.ts";
 export {
-  type Db, openAsIs, openDb, openDbForReading, openDbToResolve, readSnapshot, SchemaMismatch, schemaVersion, transaction,
+  type Db, now, openAsIs, openDb, openDbForReading, openDbToResolve, readSnapshot, SchemaMismatch, schemaVersion, transaction,
 } from "./db/connection.ts";
 export {
   boundGrants, confirmationById, countRetries, delegatedLandings, delegatedRepos, delegatedSubjects, type DelegatedWork,
@@ -19,7 +19,7 @@ export {
   type StoredOperation, unfinishedWork, updateGrant, useConfirmation, workOf, targetOf,
 } from "./db/delegation.ts";
 export {
-  type Event, type GateInput, nextEvent, originEvent, recordDecision, settleEvent, wasDecided,
+  type Event, type GateInput, insertInput, isQualifyingReply, latestQualifyingReply, qualifyingReply, nextEvent, originEvent, recordDecision, settleEvent, wasDecided,
 } from "./db/events.ts";
 export {
   adrNumbersOf, type DraftFeature, type DraftOrder, type FeatureBrief, featureOf, isLanding, landingOf, oneOrderFeature,
@@ -86,7 +86,7 @@ export {
   addPacket, blockFacts, closePacket, milestoneRows, orderFacts, packetById, packetRows, reviveIntents, stalePackets,
   type StoredPacket,
 } from "./db/supervision.ts";
-export { addReviewedTask, addTask, blockRejected, REJECTIONS, taskRows } from "./db/tasks.ts";
+export { addReviewedTask, addUnreviewedTask, addTask, blockRejected, REJECTIONS, taskRows } from "./db/tasks.ts";
 export {
   grantOrder, grantTurn, groupState, joinLine, lineRepos, lineTickets, projectedLine, removeTicket, runnerLives,
   setTicketGroup, type Ticket,

@@ -26,7 +26,7 @@ export function insertInput(
     Partial<GateInput>,
 ): string {
   const eventId = `input:${randomUUID()}`;
-  const qualifying = !payload.answer && (payload.say || payload.revisesAfter !== undefined || payload.delegated);
+  const qualifying = qualifyingReply("input", payload);
   const boundary = qualifying
     ? { budgetAfter: db.prepare("SELECT attempt_id FROM attempts WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId)?.attempt_id ?? null }
     : {};
@@ -35,17 +35,23 @@ export function insertInput(
   return eventId;
 }
 
-const qualifyingReply = `kind = 'input' AND json_extract(payload, '$.answer') IS NULL AND
-  (json_extract(payload, '$.say') = 1 OR json_extract(payload, '$.revisesAfter') IS NOT NULL
-   OR json_extract(payload, '$.delegated') IS NOT NULL)`;
+export function qualifyingReply(kind: string, payload: any): boolean {
+  return kind === "input" && payload != null && payload.answer == null &&
+    (payload.say === true || typeof payload.revisesAfter === "number" ||
+      (typeof payload.delegated === "string" && payload.delegated.length > 0));
+}
 
 export function isQualifyingReply(db: Db, orderId: string, eventId: string): boolean {
-  return Boolean(db.prepare(`SELECT 1 FROM events WHERE order_id = ? AND event_id = ? AND ${qualifyingReply}`).get(orderId, eventId));
+  const row = db.prepare("SELECT kind, payload FROM events WHERE order_id = ? AND event_id = ?").get(orderId, eventId);
+  return !!row && qualifyingReply(row.kind as string, JSON.parse(row.payload as string));
 }
 
 export function latestQualifyingReply(db: Db, orderId: string) {
-  return db.prepare(`SELECT event_id, payload, created_at, rowid FROM events WHERE order_id = ? AND ${qualifyingReply}
-    ORDER BY rowid DESC LIMIT 1`).get(orderId);
+  for (const row of db.prepare(`SELECT event_id, payload, created_at, rowid FROM events
+    WHERE order_id = ? AND kind = 'input' ORDER BY rowid DESC`).iterate(orderId)) {
+    if (qualifyingReply("input", JSON.parse(row.payload as string))) return row;
+  }
+  return undefined;
 }
 
 /** What the input event of an owner gate's answer carries beside its text. */

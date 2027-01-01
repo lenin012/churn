@@ -573,23 +573,23 @@ export function setLateSession(db: Db, attemptId: string, { sessionId, transcrip
   ).run(sessionId, transcriptPath, attemptId);
 }
 
-/** The attempt of the order that ran before this one, leaving out those that did not start. */
-export function previousAttempt(db: Db, attemptId: string) {
+/** The previous started attempt of the order, or of the same task. */
+export function previousAttempt(db: Db, attemptId: string, scope: "order" | "task" = "order") {
   const row = db
     .prepare(
       `SELECT before.attempt_id AS attemptId, role, tasks.state AS taskState, before.result, before.outcome,
          before.session_id AS sessionId, before.run_dir AS runDir, before.minutes, before.started_at AS startedAt,
-         before.ended_at AS endedAt, before.harness
+         before.ended_at AS endedAt, before.harness, before.summary
        FROM attempts this JOIN attempts before ON before.order_id = this.order_id AND before.rowid < this.rowid
        JOIN tasks ON tasks.task_id = before.task_id
-       WHERE this.attempt_id = ? AND before.result != 'not_started'
+       WHERE this.attempt_id = ? AND before.result != 'not_started' AND (? = 'order' OR before.task_id = this.task_id)
        ORDER BY before.rowid DESC LIMIT 1`,
     )
-    .get(attemptId);
+    .get(attemptId, scope);
   return row && ({ ...row } as unknown as {
     attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
     sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;
-    harness: string | null;
+    harness: string | null; summary: string | null;
   });
 }
 

@@ -1,15 +1,4 @@
-import type { Db } from "./db/connection.ts";
-import { allowanceEndedBefore, previousAttempt } from "./db/attempts.ts";
-
-function previousTaskAttempt(db: Db, attemptId: string) {
-  const row = db.prepare(
-    `SELECT before.attempt_id AS attemptId, before.result, before.outcome, before.summary, before.ended_at AS endedAt
-     FROM attempts this JOIN attempts before ON before.task_id = this.task_id AND before.rowid < this.rowid
-     WHERE this.attempt_id = ? AND before.result != 'not_started'
-     ORDER BY before.rowid DESC LIMIT 1`,
-  ).get(attemptId);
-  return row as { attemptId: string; result: string; outcome: string | null; summary: string | null; endedAt: string | null } | undefined;
-}
+import { allowanceEndedBefore, type Db, previousAttempt } from "./db.ts";
 
 /** The unfinished section and harness handover for a dirty worktree. */
 export function unfinishedRetrySection(db: Db, attemptId: string, dirty: boolean, harness: string) {
@@ -27,7 +16,7 @@ export function unfinishedRetrySection(db: Db, attemptId: string, dirty: boolean
     ? `The attempt \`${selected.attemptId}\` ran on ${selected.harness}, and this one runs on ${harness}. The work is unfinished because ${why ?? `it ended with the result \`${selected.result}\``}. Its uncommitted changes are in this worktree.`
     : ended ? `The Claude allowance ended the attempt \`${ended}\` before it finished. Its uncommitted changes are in this worktree.` : "";
   if (selected && ended) body += `\n\nThe Claude allowance ended the attempt \`${ended}\` before it finished.`;
-  const previous = previousTaskAttempt(db, attemptId);
+  const previous = previousAttempt(db, attemptId, "task");
   const reported = previous?.result === "reported" && (previous.outcome === "failed" || previous.outcome === "needs_input");
   const stopped = previous?.result === "stopped" && previous.endedAt !== null;
   if (previous && (reported || stopped)) {

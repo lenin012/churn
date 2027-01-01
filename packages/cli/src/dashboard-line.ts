@@ -4,11 +4,13 @@ import { createHash } from "node:crypto";
 import { approveCommand } from "./project-home.ts";
 
 interface Task {
+  n?: number;
   role: string;
   state: "waiting" | "running" | "passed" | "failed";
   attempts: { result: string; startedAt: string }[];
   /** Of a running or queued task, where the roster shows harnesses. */
   harness?: string | null;
+  retiredAt?: string | null;
 }
 
 /** What is read of an order of `roster()`. */
@@ -186,7 +188,7 @@ function roleState(tasks: Task[]): Station["state"] {
 
 /** `slices` are those of `members` that are slices of a feature. */
 function stationOf(name: StationName, members: LineOrder[], slices: LineOrder[]): Station {
-  const here = (order: LineOrder) => order.tasks.filter((task) => (ROLE_STATIONS[task.role] ?? "build") === name);
+  const here = (order: LineOrder) => order.tasks.filter((task) => task.retiredAt == null && (ROLE_STATIONS[task.role] ?? "build") === name);
   const states = members.flatMap((order) => [...Map.groupBy(here(order), (task) => task.role).values()].map(roleState));
   const missing = (name === "build" || name === "review") &&
     slices.some((slice) => slice.state !== "merged" && !here(slice).length);

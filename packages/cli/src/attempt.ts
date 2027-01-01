@@ -12,7 +12,7 @@ import { createHcDriver } from "@churn/hc";
 import { readReport, statePaths, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
-import { definitionAt, passOrRun, pickFiles, readSelections, runCheck, shortEnvironment } from "./checks.ts";
+import { definitionAt, filesTree, passOrRun, pickFiles, readSelections, runCheck, shortEnvironment } from "./checks.ts";
 import { keepCodexMeter } from "./codex-meter.ts";
 import {
   approveHomePatch, attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder,
@@ -514,7 +514,6 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   const { head } = await wtDriver.commit(record.worktree, message, limitMs);
   setHeadCommit(db, record.id, head);
 
-  const { filesTree } = await import("./checks.ts");
   const verificationError = `the check input could not be verified at ${head}: ${record.worktree}`;
   let tree: string;
   try {

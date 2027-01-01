@@ -5,20 +5,37 @@ import { refuseCancelled } from "./attempt-claims.ts";
 import { latestReview, reviewState, shownSummary } from "./attempts.ts";
 import { type Db, now, transaction } from "./connection.ts";
 import { isQualifyingReply, settleEvent } from "./events.ts";
-import { isLanding, oneOrderFeature } from "./features.ts";
+import { featureOf, isLanding, oneOrderFeature } from "./features.ts";
 import { block, isOwnerInput, replyStep } from "./orders.ts";
 import { isRevision, openRevision } from "./owner-gates.ts";
 import { isSettled, queueResume, retirementTarget, writeRetirement } from "./owner-stops.ts";
 
 type Replacement = { replaces?: number[]; eventId: string; reviewRoles: string[] };
 
-function replacementTargets(db: Db, orderId: string, options: Replacement) {
-  const { replaces, eventId, reviewRoles } = options;
-  if (replaces === undefined) return [];
+function replacementKey(db: Db, orderId: string, { replaces, eventId }: Replacement) {
+  if (replaces === undefined) return undefined;
   if (!isQualifyingReply(db, orderId, eventId)) throw new Error("replacement needs a qualifying reply on this order");
   if (!Array.isArray(replaces) || !replaces.length || replaces.some((n) => !Number.isSafeInteger(n) || n <= 0) ||
       new Set(replaces).size !== replaces.length) throw new Error("replaces needs distinct positive task numbers");
-  return replaces.map((n) => ({ n, task: retirementTarget(db, orderId, n, reviewRoles) }));
+  return JSON.stringify([...replaces].sort((a, b) => a - b));
+}
+
+function replacementTargets(db: Db, orderId: string, options: Replacement) {
+  return (options.replaces ?? []).map((n) => ({ n, task: retirementTarget(db, orderId, n, options.reviewRoles) }));
+}
+
+function replay(db: Db, orderId: string, eventId: string, key: string | undefined) {
+  if (key === undefined) return undefined;
+  const row = db.prepare(`SELECT tasks.n, tasks.role FROM task_replacements
+    JOIN tasks ON tasks.task_id = task_replacements.result_task_id
+    WHERE task_replacements.order_id = ? AND task_replacements.event_id = ? AND task_replacements.targets = ?`)
+    .get(orderId, eventId, key);
+  return row && { n: row.n as number, role: row.role as string, added: false };
+}
+
+function recordReplacement(db: Db, orderId: string, eventId: string, key: string | undefined, n: number) {
+  if (key !== undefined) db.prepare(`INSERT INTO task_replacements (order_id, event_id, targets, result_task_id)
+    VALUES (?, ?, ?, ?)`).run(orderId, eventId, key, `${orderId}#${n}`);
 }
 
 function replaceTasks(db: Db, orderId: string, n: number, targets: ReturnType<typeof replacementTargets>) {
@@ -31,13 +48,17 @@ function replaceTasks(db: Db, orderId: string, n: number, targets: ReturnType<ty
 }
 
 export function addUnreviewedTask(db: Db, orderId: string,
-  task: { role: string; brief: string; checks: string[]; stage?: string }, options: Replacement): number {
+  task: { role: string; brief: string; checks: string[]; stage?: string }, options: Replacement): { n: number; role: string; added: boolean } {
   return transaction(db, () => {
+    const key = replacementKey(db, orderId, options);
+    const prior = replay(db, orderId, options.eventId, key);
+    if (prior) return prior;
     refuseCancelled(db, orderId);
     const targets = replacementTargets(db, orderId, options);
     const n = addTask(db, orderId, task);
     replaceTasks(db, orderId, n, targets);
-    return n;
+    recordReplacement(db, orderId, options.eventId, key, n);
+    return { n, role: task.role, added: true };
   });
 }
 
@@ -78,6 +99,9 @@ export function addReviewedTask(
   },
 ): { n: number; role: string; added: boolean } | { refused: string } {
   return transaction(db, () => {
+    const key = replacementKey(db, orderId, { replaces, eventId, reviewRoles });
+    const prior = replay(db, orderId, eventId, key);
+    if (prior) return prior;
     refuseCancelled(db, orderId);
     const targets = replacementTargets(db, orderId, { replaces, eventId, reviewRoles });
     const found = (row: Record<string, SQLOutputValue>) => replaces === undefined
@@ -86,6 +110,7 @@ export function addReviewedTask(
     const add = () => {
       const n = addTask(db, orderId, task);
       replaceTasks(db, orderId, n, targets);
+      recordReplacement(db, orderId, eventId, key, n);
       return { n, role: task.role, added: true };
     };
     const landing = isLanding(db, orderId);
@@ -107,9 +132,14 @@ export function addReviewedTask(
 
     if (task.role === verifyRole) {
       const unfinished = db
-        .prepare(`SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND NOT ${isSettled} ORDER BY n`)
-        .get(orderId, task.role);
-      if (unfinished) return found(unfinished);
+        .prepare(`SELECT n, role, state FROM tasks WHERE order_id = ? AND role = ? AND NOT ${isSettled} ORDER BY n`)
+        .all(orderId, task.role);
+      if (unfinished.length) {
+        if (replaces === undefined || landing || featureOf(db, orderId)) return found(unfinished[0]!);
+        if (unfinished.some((row) => row.state !== "failed" || !replaces.includes(row.n as number))) {
+          return { refused: `every unfinished ${task.role} must be failed and named in replaces` };
+        }
+      }
       const kind = eventKind(db, eventId);
       if (landing) {
         if (kind === "merge_failed" || kind === "input" || kind === "revision") return add();
@@ -121,7 +151,10 @@ export function addReviewedTask(
            WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC LIMIT 1`,
         )
         .get(orderId);
-      if (failure?.cause === "check" && (kind === "input" || failure.event_id === eventId)) return add();
+      const eligible = replaces === undefined || featureOf(db, orderId)
+        ? kind === "input" || failure?.event_id === eventId
+        : isQualifyingReply(db, orderId, eventId) && !isRevision(db, eventId);
+      if (failure?.cause === "check" && eligible) return add();
       return { refused: `the ${task.role} only fixes a check that the newest merge failed` };
     }
     if (landing) return { refused: `only the ${verifyRole ?? "verifier"} works on the order that lands a feature` };

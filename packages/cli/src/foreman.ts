@@ -2,10 +2,9 @@
 import { mkdirSync } from "node:fs";
 import { lastRunDir, statePaths } from "@churn/journal";
 import {
-  addReviewedTask, blockOrder, claimTask, mergeRefusal, openDb, orderHistory, recordDecision, replyStep,
+  addReviewedTask, addUnreviewedTask, blockOrder, claimTask, mergeRefusal, openDb, orderHistory, recordDecision, replyStep,
   type StartAllowance,
 } from "./db.ts";
-import { addUnreviewedTask } from "./db/tasks.ts";
 
 /** What the tools of one run act on. */
 export interface ForemanContext {
@@ -120,8 +119,7 @@ export default function foreman(pi: Pi) {
         task = { ...task, stage, checks: context.stages[stage]!.checks };
       }
       const options = { eventId: context.event, replaces, reviewRoles: context.reviewRoles ?? (context.review ? [context.review] : []) };
-      if (!context.review) return `added task ${addUnreviewedTask(db, context.order, task, options)} for the ${role}`;
-      const result = addReviewedTask(db, context.order, task, {
+      const result = !context.review ? addUnreviewedTask(db, context.order, task, options) : addReviewedTask(db, context.order, task, {
         reviewRole: context.review,
         verifyRole: context.verify,
         ...options,

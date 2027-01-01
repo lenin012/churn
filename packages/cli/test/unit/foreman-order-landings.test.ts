@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FactoryDefinition } from "@churn/contracts";
-import { addInput, blockOrder, createOrder, nextEvent, openDb, orderById, orderHistory, referencedOrderLandings, setLeadWaits, setMerged, settleEvent } from "../../src/db.ts";
-import { insertInput } from "../../src/db/events.ts";
+import { addInput, blockOrder, createOrder, insertInput, nextEvent, openDb, orderById, orderHistory, referencedOrderLandings, setLeadWaits, setMerged, settleEvent } from "../../src/db.ts";
 import { eventPrompt } from "../../src/prompt.ts";
 import { newestPlan } from "../../src/start.ts";
 

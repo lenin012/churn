@@ -6,8 +6,7 @@ import { delimiter, isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { codexHome, codexProblem, launchEnvironment } from "@churn/agents";
 import type { UserConfig } from "@churn/contracts";
-import { openDb, recordDriverSession } from "./db.ts";
-import { now } from "./db/connection.ts";
+import { now, openDb, recordDriverSession } from "./db.ts";
 import { quoted } from "./project-home.ts";
 
 type Environment = NodeJS.ProcessEnv;

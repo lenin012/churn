@@ -3,10 +3,9 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addPiRun, createOrder, driverSessionsOf, openDb, recordDriverSession } from "../../src/db.ts";
+import { addPiRun, createOrder, driverSessionsOf, migrations, openDb, recordDriverSession } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
 import { driverSection, driverText } from "../../src/report-driver.ts";
-import { migrations } from "../../src/db/migrations.ts";
 
 test("a Codex launch without measured usage reports unavailable tokens", () => {
   const section = driverSection([{ repo: "/repo", sessionId: "launch", harness: "codex", startedAt: "2026-01-02T00:00:00Z" }],
@@ -83,6 +82,7 @@ test("legacy driver-only databases migrate and Codex observations retain their i
     const old = openDb(path);
     recordDriverSession(old, { repo, sessionId: "same", startedAt: at(1), transcriptPath: transcript });
     old.exec("DROP TABLE codex_driver_sessions");
+    old.exec("DROP TABLE task_replacements");
     const codexMigration = migrations.findIndex((migration) => migration.includes("CREATE TABLE codex_driver_sessions"));
     assert.notEqual(codexMigration, -1);
     old.prepare("UPDATE schema_version SET version = ?").run(codexMigration);

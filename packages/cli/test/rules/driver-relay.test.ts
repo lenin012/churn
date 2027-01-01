@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, isRevision, openDb, orderById, orderRevision, ownerHold, requestRows, requestRevision } from "../../src/db.ts";
-import { isQualifyingReply } from "../../src/db/events.ts";
+import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision } from "../../src/db.ts";
 import { driverAuthority, issueDriverGrant, revokeDriverGrant } from "../../src/driver-grant.ts";
 import { answerDriver, handInDriver, holdDriver, releaseDriver, replyDriver, retireTaskDriver } from "../../src/driver-relay.ts";
+import { eventPrompt } from "../../src/prompt.ts";
 import { fitting, granted } from "./orders-31-45-fixtures.ts";
 
 test("driver retires a superseded task and audits before wake without the reason", () => {
@@ -121,6 +121,57 @@ test("driver replies only to blocked local orders and audits before waking", asy
     revokeDriverGrant(db, root);
     await assert.rejects(replyDriver(db, authority, mergeArgs, wake), /live driver grant/);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("reply boundaries, lookups and prompt guidance agree", () => {
+  const db = openDb(":memory:");
+  try {
+    const make = (slug: string) => createOrder(db, { factory: "test", repo: "/repo", slug, title: slug, goal: "goal", direct: true, definitionHash: "hash" }).orderId;
+    const id = make("reply-predicate");
+    const other = make("other-predicate");
+    addTask(db, id, { role: "implementer", brief: "b", checks: [] });
+    const cases: [Record<string, unknown>, boolean][] = [
+      [{ say: true }, true], [{ revisesAfter: 0 }, true], [{ delegated: "grant" }, true],
+      [{ say: true, answer: null }, true], [{ say: true, answer: "" }, false],
+      [{ say: true, answer: false }, false], [{ say: 1 }, false], [{ revisesAfter: "0" }, false],
+      [{ delegated: "" }, false], [{ delegated: true }, false], [{}, false],
+    ];
+    let latest: string | undefined;
+    for (const [fields, expected] of cases) {
+      const payload = { text: "continue", ...fields };
+      const eventId = insertInput(db, id, payload as never);
+      const stored = JSON.parse(db.prepare("SELECT payload FROM events WHERE event_id = ?").get(eventId)!.payload as string);
+      assert.equal(Object.hasOwn(stored, "budgetAfter"), expected, JSON.stringify(fields));
+      if (expected) { assert.equal(stored.budgetAfter, null); latest = eventId; }
+      assert.equal(isQualifyingReply(db, id, eventId), expected, JSON.stringify(fields));
+      assert.equal(isQualifyingReply(db, other, eventId), false);
+      assert.equal(latestQualifyingReply(db, id)?.event_id, latest);
+      const prompt = eventPrompt(orderHistory(db, id), { eventId, kind: "input", payload }, { roles: ["implementer"], attempts: 2 });
+      assert.equal(prompt.includes("On this reply, add_task may"), expected, JSON.stringify(fields));
+    }
+    const taskId = db.prepare("SELECT task_id FROM tasks WHERE order_id = ?").get(id)!.task_id;
+    db.prepare("INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at) VALUES (?, ?, ?, 1, '', 'lost', 0, ?)")
+      .run("first", id, taskId!, "2026-01-01T00:00:00Z");
+    const anchored = insertInput(db, id, { text: "again", say: true });
+    assert.equal(JSON.parse(db.prepare("SELECT payload FROM events WHERE event_id = ?").get(anchored)!.payload as string).budgetAfter, "first");
+    assert.equal(orderHistory(db, id).tasks[0]!.used, 0);
+    db.prepare("INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at) VALUES (?, ?, ?, 1, '', 'lost', 0, ?)")
+      .run("second", id, taskId!, "2026-01-03T00:00:00Z");
+    const unmarked = insertInput(db, id, { text: "unmarked" });
+    assert.equal(latestQualifyingReply(db, id)?.event_id, anchored);
+    assert.equal(orderHistory(db, id).tasks[0]!.used, 1);
+    db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'merge_failed', ?, ?)")
+      .run("non-input", id, JSON.stringify({ say: true, cause: "conflict", files: [] }), "2026-01-04T00:00:00Z");
+    assert.equal(isQualifyingReply(db, id, "non-input"), false);
+    assert.equal(latestQualifyingReply(db, id)?.event_id, anchored);
+    assert.doesNotMatch(eventPrompt(orderHistory(db, id), { eventId: "non-input", kind: "merge_failed", payload: { say: true, cause: "conflict", files: [] } }, { roles: [], attempts: 2 }), /On this reply, add_task may/);
+    db.prepare("UPDATE events SET payload = ?, created_at = ?, settled_at = ? WHERE event_id = ?")
+      .run(JSON.stringify({ text: "historical", say: true }), "2026-01-02T00:00:00Z", "2026-01-04T00:00:00Z", anchored);
+    assert.equal(latestQualifyingReply(db, id)?.event_id, anchored);
+    assert.equal(isQualifyingReply(db, id, anchored), true);
+    assert.equal(orderHistory(db, id).tasks[0]!.used, 1);
+    assert.equal(isQualifyingReply(db, id, unmarked), false);
+  } finally { db.close(); }
 });
 
 test("a behavior answer and its attribution commit together before wake", () => {

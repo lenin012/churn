@@ -259,11 +259,25 @@ const unreadWarning = ({ path, kind }: Unread) =>
       ? `${path} is of a newer churn: restart \`churn dashboard\` with the current \`churn\`.`
       : `${path} cannot be read: the page will try again.`;
 
+/** Add retirement to the dashboard's copy of the public roster, using the same first row for moved orders. */
+export function lineRepos(listed: LineRepo[], rows: ReturnType<typeof rosterRows>): LineRepo[] {
+  const chosen = firstOfEach(rows, (order) => `${order.repo}\n${order.order_id}`);
+  return listed.map((repo) => ({
+    ...repo,
+    orders: repo.orders.map((order) => {
+      const row = chosen.find((item) => item.repo === repo.repo && item.order_id === order.order);
+      return { ...order, tasks: order.tasks.map((task) => ({
+        ...task, retiredAt: (row?.tasks.find((item) => item.n === task.n)?.retired_at as string | null | undefined) ?? null,
+      })) };
+    }),
+  }));
+}
+
 /** Everything that the floor page shows. */
 export async function readFloor(now = new Date()) {
   const { found, unread } = readDbs((db) => (
     {
-      rows: rosterRows(db), requests: requestRows(db), records: timingRecords(db), open: openRepos(db),
+      rows: rosterRows(db, { retirement: true }), requests: requestRows(db), records: timingRecords(db), open: openRepos(db),
       checked: fullCheckRecords(db), waits: runtimeWaits(db),
     }
   ));
@@ -276,8 +290,9 @@ export async function readFloor(now = new Date()) {
   const homes = await homeLines(config, admissions);
   const records = found.map((database) => database.records);
 
-  const { repos: listed, release } = await rosterOf(found.flatMap((database) => database.rows), top, [], waits);
-  const repos = listed as unknown as LineRepo[];
+  const rows = found.flatMap((database) => database.rows);
+  const { repos: listed, release } = await rosterOf(rows, top, [], waits);
+  const repos = lineRepos(listed as unknown as LineRepo[], rows);
   const runtimeUpdates = listed.flatMap(({ repo, name, pendingRuntimeUpdate }) =>
     pendingRuntimeUpdate ? [{ repo, project: name, ...pendingRuntimeUpdate }] : []);
   // A killed run is failed by the next command that writes; here it is only left out.

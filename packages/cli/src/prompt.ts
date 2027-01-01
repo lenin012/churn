@@ -1,5 +1,5 @@
 import type { FactoryDefinition } from "@churn/contracts";
-import { type Event, type MergeFailure, orderHistory, type Provenance, REJECTIONS, type ReferencedOrderLanding } from "./db.ts";
+import { type Event, type MergeFailure, orderHistory, type Provenance, qualifyingReply, REJECTIONS, type ReferencedOrderLanding } from "./db.ts";
 import { ownerGate } from "./owner-gate.ts";
 
 const OLD_SUMMARY_LINES = 3;
@@ -79,8 +79,7 @@ export function eventPrompt(
       : []),
     `Proofs of the newest commit${commit ? ` ${commit.slice(0, 7)}` : ""}: ${checks(proofs)}`,
     ...(review ? [`Review: ${reviewLine(history)}`] : []),
-    ...(event.kind === "input" && event.payload.answer === undefined &&
-      (event.payload.say || event.payload.revisesAfter !== undefined || event.payload.delegated)
+    ...(qualifyingReply(event.kind, event.payload)
       ? ["On this reply, add_task may name waiting or failed earlier tasks in replaces. They are retired atomically with the new task; reviews and landing-order tester-fixers cannot be retired. The new task must pass to satisfy review, send-back and landing requirements."]
       : []),
     `Event: ${describe(history, event, checks, Boolean(review))}`,

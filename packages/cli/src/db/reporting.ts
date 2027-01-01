@@ -21,14 +21,14 @@ import { workerHarness } from "./repository-records.ts";
 import { groupState, occupies, projectedLine, type Ticket } from "./test-line.ts";
 
 /** Everything the roster shows, newest work order first. */
-export function rosterRows(db: Db) {
+export function rosterRows(db: Db, { retirement = false } = {}) {
   const orders = db.prepare(
     `SELECT order_id, repo, slug, title, state, reason, owner_action, branch, merged_commit, created_at, updated_at,
        home_commit, lane
      FROM orders
      ORDER BY created_at DESC, rowid DESC`,
   );
-  const tasks = db.prepare("SELECT task_id, n, role, brief, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
+  const tasks = db.prepare("SELECT task_id, n, role, brief, state, checks, retired_at FROM tasks WHERE order_id = ? ORDER BY n");
   const attempts = db.prepare(
     `SELECT attempt_id, terminal, result, stopped_by, outcome, summary, findings, changed_lines, minutes, started_at,
        ended_at, head_commit, harness
@@ -66,6 +66,8 @@ export function rosterRows(db: Db) {
       const next = startableTask.get(order.order_id!);
       return {
         ...order,
+        repo: order.repo as string,
+        order_id: order.order_id as string,
         home_patch: homePatchOf(db, order.order_id as string) ?? null,
         hold,
         reason: step?.next ? withStep(order.reason as string, step.next) : order.reason,
@@ -95,7 +97,9 @@ export function rosterRows(db: Db) {
           const names: string[] = JSON.parse(task.checks as string);
           const current = head ? proofs.all(order.order_id!, head) : [];
           return {
-            ...task,
+            ...Object.fromEntries(Object.entries(task).filter(([key]) => retirement || key !== "retired_at")),
+            n: task.n as number,
+            ...(retirement && { retired_at: task.retired_at as string | null }),
             attempts: own,
             proofs: names.flatMap((name) =>
               current.filter((proof) =>

@@ -7,9 +7,8 @@ import { after, test } from "node:test";
 import { scriptedFindings } from "@churn/agents";
 import {
   blockFacts, blockRejected, claimAttempt, type Db, earlierFindings, finishAttempt, latestReview, openDb, orderHistory,
-  recordResult, reportRecords, reviewReport, rosterRows, setMerged,
+  recordResult, reportRecords, reviewReport, reviewState, rosterRows, setMerged,
 } from "../../src/db.ts";
-import { reviewState } from "../../src/db/attempts.ts";
 import { settlementReport } from "../../src/attempt.ts";
 import { roster, rosterView } from "../../src/roster.ts";
 import { requiredKinds } from "../../src/report.ts";

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderBrief } from "@churn/journal";
-import { openDb } from "../../src/db/connection.ts";
+import { openDb, previousAttempt } from "../../src/db.ts";
 import { unfinishedRetrySection } from "../../src/start-unfinished.ts";
 
 function setup() {
@@ -84,7 +84,10 @@ test("a different task's handover retains the same-task failure and summary", ()
   add("first", { summary: "Partial work" });
   add("other", { task: "other", result: "lost" });
   db.prepare("UPDATE attempts SET harness = 'claude' WHERE attempt_id = 'other'").run();
+  add("not-started", { result: "not_started", summary: "Never began" });
   add("retry", { result: "running" });
+  assert.equal(previousAttempt(db, "retry")?.attemptId, "other");
+  assert.equal(previousAttempt(db, "retry", "task")?.attemptId, "first");
   const { body, handover } = unfinishedRetrySection(db, "retry", true, "codex");
   assert.equal(handover?.attemptId, "other");
   assert.match(body!, /attempt `other` ran on claude/);

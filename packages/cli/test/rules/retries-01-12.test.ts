@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addInput, addReviewedTask, addTask, blockOrder, blockRejected, claimTask, finishAttempt, holdOrder, latestReview, mergeRefusal,
-  orderById, orderHistory, recordMergeFailure, recordResult, releaseOrder, reopenDelegated, retireTask, setNotStarted, settleLost,
+  openDb, orderById, orderHistory, recordMergeFailure, recordResult, releaseOrder, reopenDelegated, retireTask, setNotStarted, settleLost,
   settleRejected, settleStopped,
 } from "../../src/db.ts";
 import { changeId } from "../../src/review.ts";
@@ -38,7 +38,7 @@ test("retries: a qualifying reply replaces waiting and failed tasks atomically",
     .run(orderId, eventId, at());
   const reply = addInput(db, orderId, "continue", "say");
   const options = { reviewRole: reviewer, verifyRole: fixer, eventId: reply, replaces: [1, 2] };
-  const snapshot = () => ["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`));
+  const snapshot = () => ["tasks", "queued_starts", "holds", "events", "task_replacements"].map((table) => all(`SELECT * FROM ${table}`));
   const before = snapshot();
   assert.throws(() => addReviewedTask(db, orderId, task, { ...options, replaces: [1, 99] }), /no task 99/);
   assert.deepEqual(snapshot(), before);
@@ -52,6 +52,20 @@ test("retries: a qualifying reply replaces waiting and failed tasks atomically",
   foremanTools({ registerTool: ({ name, execute }: any) => void tools.set(name, execute), on: () => {} });
   const result = await tools.get("add_task")!("call", { role: "implementer", brief: "replacement", replaces: [1, 2] });
   assert.match(result.content[0]!.text, /added task 3/);
+  const reopened = openDb(paths.db);
+  try {
+    assert.deepEqual(addReviewedTask(reopened, orderId, task, { ...options, replaces: [2, 1] }),
+      { n: 3, role: "implementer", added: false });
+  } finally {
+    reopened.close();
+  }
+  const after = snapshot();
+  const replay = await tools.get("add_task")!("call", { role: "implementer", brief: "again", replaces: [2, 1] });
+  assert.match(replay.content[0]!.text, /task 3 for the implementer.*none was added/);
+  assert.deepEqual(snapshot(), after);
+  assert.throws(() => addReviewedTask(db, orderId, task, { ...options, replaces: [1] }), /already retired/);
+  const anotherReply = addInput(db, orderId, "again", "say");
+  assert.throws(() => addReviewedTask(db, orderId, task, { ...options, eventId: anotherReply }), /already retired/);
   assert.deepEqual(all("SELECT n, retired_by, retired_reason FROM tasks WHERE retired_at IS NOT NULL ORDER BY n")
     .map((row) => [row.n, row.retired_by, row.retired_reason]),
     [[1, "foreman", "Replaced by task 3."], [2, "foreman", "Replaced by task 3."]]);
@@ -77,7 +91,7 @@ test("retries: replacement refusals leave tasks, queues, resumes and inputs unto
   const reply = addInput(db, orderId, "continue", "say");
   const other = order("other");
   const otherReply = addInput(db, other.orderId, "continue", "say");
-  const snapshot = () => ["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`));
+  const snapshot = () => ["tasks", "queued_starts", "holds", "events", "task_replacements"].map((table) => all(`SELECT * FROM ${table}`));
   const call = async (event: string, replaces: number[]) => {
     const tools = new Map<string, (id: string, params: object) => Promise<{ content: { text: string }[] }>>();
     process.env.CHURN_FOREMAN = JSON.stringify({ state: paths.root, order: orderId, slug: "a", event,
@@ -113,7 +127,7 @@ test("retries: an unreviewed foreman protects routed review roles when replacing
     reviewRoles: ["other-reviewer"], attempts: 2, workers: 1, merge: false });
   t.after(() => delete process.env.CHURN_FOREMAN);
   foremanTools({ registerTool: ({ name, execute }: any) => void tools.set(name, execute), on: () => {} });
-  const snapshot = () => ["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`));
+  const snapshot = () => ["tasks", "queued_starts", "holds", "events", "task_replacements"].map((table) => all(`SELECT * FROM ${table}`));
   const before = snapshot();
   await assert.rejects(tools.get("add_task")!("call", { role: "implementer", brief: "b", replaces: [1, 2] }), /is a review/);
   assert.deepEqual(snapshot(), before);
@@ -164,7 +178,7 @@ test("retries: a landing order cannot replace its protected tester-fixer", async
   const { db, orderId, all, paths } = station(t, "landing");
   addTask(db, orderId, { role: fixer, brief: "land", checks: [] });
   const reply = addInput(db, orderId, "continue", "say");
-  const before = ["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`));
+  const before = ["tasks", "queued_starts", "holds", "events", "task_replacements"].map((table) => all(`SELECT * FROM ${table}`));
   const tools = new Map<string, (id: string, params: object) => Promise<unknown>>();
   process.env.CHURN_FOREMAN = JSON.stringify({ state: paths.root, order: orderId, slug: "a", event: reply,
     wakePid: process.pid, roles: { [fixer]: { minutes: 1, checks: [] } }, review: reviewer,
@@ -172,7 +186,56 @@ test("retries: a landing order cannot replace its protected tester-fixer", async
   t.after(() => delete process.env.CHURN_FOREMAN);
   foremanTools({ registerTool: ({ name, execute }: any) => void tools.set(name, execute), on: () => {} });
   await assert.rejects(tools.get("add_task")!("call", { role: fixer, brief: "replacement", replaces: [1] }), /lands a feature/);
-  assert.deepEqual(["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`)), before);
+  assert.deepEqual(["tasks", "queued_starts", "holds", "events", "task_replacements"].map((table) => all(`SELECT * FROM ${table}`)), before);
+});
+
+test("retries: a standalone check repair replaces every failed verifier", (t) => {
+  const { db, orderId, mergeFails, ask } = records(t);
+  mergeFails(failures.check);
+  const task = { role: fixer, brief: "repair", checks: [] };
+  addTask(db, orderId, task);
+  addTask(db, orderId, task);
+  db.prepare("UPDATE tasks SET state = 'failed' WHERE order_id = ?").run(orderId);
+  const reply = addInput(db, orderId, "continue", "say");
+  const options = { reviewRole: reviewer, verifyRole: fixer, eventId: reply, replaces: [1] };
+  isTask(ask(fixer, reply), 1);
+  assert.match(refusal(addReviewedTask(db, orderId, task, options)), /every unfinished/);
+  db.prepare("UPDATE tasks SET state = 'waiting' WHERE order_id = ? AND n = 2").run(orderId);
+  assert.match(refusal(addReviewedTask(db, orderId, task, { ...options, replaces: [1, 2] })), /every unfinished/);
+  db.prepare("UPDATE tasks SET state = 'failed' WHERE order_id = ? AND n = 2").run(orderId);
+  mergeFails(failures.conflict);
+  assert.match(refusal(addReviewedTask(db, orderId, task, { ...options, replaces: [1, 2] })), /newest merge failed/);
+  mergeFails(failures.check);
+  blockOrder(db, orderId, "owner", { action: { kind: "merge", protectedPaths: [] } });
+  const sendBack = addInput(db, orderId, "revise", "say");
+  assert.match(refusal(addReviewedTask(db, orderId, task, { ...options, eventId: sendBack, replaces: [1, 2] })), /newest merge failed/);
+  const delegated = addInput(db, orderId, "revise", { delegated: "grant" });
+  db.prepare("UPDATE events SET payload = json_set(payload, '$.revisesAfter', 2) WHERE event_id = ?").run(delegated);
+  assert.match(refusal(addReviewedTask(db, orderId, task, { ...options, eventId: delegated, replaces: [1, 2] })), /newest merge failed/);
+  assert.equal(added(addReviewedTask(db, orderId, task, { ...options, replaces: [1, 2] })), 3);
+});
+
+test("retries: an unreviewed foreman replays a replacement after reopening", async (t) => {
+  const { db, orderId, paths, all, eventId } = station(t);
+  const task = { role: "implementer", brief: "b", checks: [] };
+  addTask(db, orderId, task);
+  addTask(db, orderId, task);
+  db.prepare("INSERT INTO queued_starts (order_id, n, event_id, queued_at) VALUES (?, 1, ?, ?)")
+    .run(orderId, eventId, at());
+  db.prepare("INSERT INTO holds (order_id, held_by, at, released_at, resume) VALUES (?, 'owner', ?, ?, ?)")
+    .run(orderId, at(), at(), JSON.stringify([{ n: 1, attemptId: "old", eventId, note: null }]));
+  const reply = addInput(db, orderId, "continue", "say");
+  process.env.CHURN_FOREMAN = JSON.stringify({ state: paths.root, order: orderId, slug: "a", event: reply,
+    wakePid: process.pid, roles: { implementer: { minutes: 1, checks: [] } }, attempts: 2, workers: 1, merge: false });
+  t.after(() => delete process.env.CHURN_FOREMAN);
+  const tools = new Map<string, (id: string, params: object) => Promise<{ content: { text: string }[] }>>();
+  foremanTools({ registerTool: ({ name, execute }: any) => void tools.set(name, execute), on: () => {} });
+  const call = (replaces: number[]) => tools.get("add_task")!("call", { ...task, replaces });
+  assert.match((await call([1, 2])).content[0]!.text, /added task 3/);
+  const snapshot = () => ["tasks", "queued_starts", "holds", "events", "task_replacements"].map((table) => all(`SELECT * FROM ${table}`));
+  const before = snapshot();
+  assert.match((await call([2, 1])).content[0]!.text, /task 3 for the implementer.*none was added/);
+  assert.deepEqual(snapshot(), before);
 });
 
 test("retries-01: a task gets its charged attempts, however many uncharged ones lie between them", (t) => {
