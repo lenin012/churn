@@ -228,8 +228,14 @@ test("a check that changes files leaves no pass to reuse", async () => {
   await run("editor", "edited", "write a.txt a\nsay Done.\\nOUTCOME: done");
 
   assert.equal(git(repo, "rev-parse", "churn/edited"), head);
-  assert.deepEqual([runs("rewrite", "edited"), runs("counted", "edited")], [2, 2]);
-  assert.deepEqual(proofs("edited").map((p) => [p.name, p.passed]), [["rewrite", 1], ["counted", 1]]);
+  assert.deepEqual([runs("rewrite", "edited"), runs("counted", "edited")], [2, 0]);
+  assert.deepEqual(taskStates("edited"), ["failed", "failed"]);
+  const error = 'Check "rewrite" changed tracked files ("a.txt"). Checks must not edit tracked files.';
+  assert.deepEqual(events("edited").map((e) => [e.event_id, e.payload.error]), [
+    ["ended:edited/editor/1", error],
+    ["ended:edited/editor/2", error],
+  ]);
+  assert.deepEqual(proofs("edited"), []);
   assert.deepEqual(rows("SELECT * FROM check_passes WHERE order_id = 't/edited'"), []);
 });
 
