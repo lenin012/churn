@@ -246,12 +246,13 @@ async function finishConflict(worktree: string, { files, subjects }: Unresolved,
   return { head: await head(worktree), committed: true };
 }
 
-async function commit(worktree: string, message: string, limitMs = COMMIT_LIMIT_MS) {
+async function commit(worktree: string, message: string | ((conflict: boolean) => string), limitMs = COMMIT_LIMIT_MS) {
   const conflict = await unresolved(worktree);
-  if (conflict) return finishConflict(worktree, conflict, message, limitMs);
-  const committed = (await git(worktree, "status", "--porcelain", "--untracked-files=normal")) !== "";
+  const resolveMessage = (conflict: boolean) => typeof message === "string" ? message : message(conflict);
+  if (conflict) return finishConflict(worktree, conflict, resolveMessage(true), limitMs);
+  const committed = (await observe(worktree, limitMs, "status", "--porcelain", "--untracked-files=normal")) !== "";
   if (committed) {
-    const { args, env } = withMessage(message);
+    const { args, env } = withMessage(resolveMessage(false));
     await output("wt", wtArgs(worktree, ["step", "commit", "--stage", "all", "--no-hooks", ...args]), env, limitMs);
   }
   return { head: await head(worktree), committed };

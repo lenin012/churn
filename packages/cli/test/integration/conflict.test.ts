@@ -76,12 +76,12 @@ function ending(id: string) {
 
 /** A work order with one commit on `file`, after which main changes the same file. */
 async function conflicting(slug: string, file: string) {
-  await attempt(slug, `write ${file} branch\n${done(`add ${file}`)}`);
+  await attempt(slug, `write ${file} branch\n${done(`feat: add ${file}`)}`);
   commitOnMain(file, "main");
 }
 
 test("a second attempt starts on the target that moved, and its base is the rebased head", options, async () => {
-  await attempt("moved", `write moved-a yes\n${done("add moved-a")}`);
+  await attempt("moved", `write moved-a yes\n${done("feat: add moved-a")}`);
   const before = head("churn/moved");
   commitOnMain("elsewhere", "x");
   const { record, brief } = await attempt("moved", "say Nothing to do.\\nOUTCOME: failed");
@@ -93,7 +93,7 @@ test("a second attempt starts on the target that moved, and its base is the reba
 });
 
 test("a role without checks is not rebased", options, async () => {
-  await attempt("unchecked", `write unchecked-a yes\n${done("add unchecked-a")}`, "unchecked");
+  await attempt("unchecked", `write unchecked-a yes\n${done("feat: add unchecked-a")}`, "unchecked");
   const before = head("churn/unchecked");
   commitOnMain("unrelated", "x");
   const { record } = await attempt("unchecked", "say Looked.\\nOUTCOME: failed", "unchecked");
@@ -104,11 +104,11 @@ test("a role without checks is not rebased", options, async () => {
 
 test("a conflict reaches the brief, and the worker's resolution is the one commit over the target", options, async () => {
   await conflicting("resolved", "clash");
-  const { record, result, brief } = await attempt("resolved", `write clash both\n${done("feat: keep both")}`);
+  const { record, result, brief } = await attempt("resolved", `write clash both\n${done("keep both sides")}`);
 
   assert.match(brief, /## Resolve the conflict first[\s\S]*\n- clash\n[\s\S]*- CONFLICT \(add\/add\): Merge conflict in clash/);
   assert.match(brief, /the wrapper commits when you report\.\nThe commit takes the work order's title, so your `COMMIT:` line must say only how you resolved the conflict\.\n\nIf the right resolution is to delete a file, run `churn rm <path>` exactly as written, with no prefix such as `cd \.\.\.`\.\nDo not empty the file or leave it half done\.\n/);
-  assert.match(brief, /leave it half done\.\n\nThis work order's commits so far:\n\n- add clash\n/);
+  assert.match(brief, /leave it half done\.\n\nThis work order's commits so far:\n\n- feat: add clash\n/);
   assert.notEqual(record.base, head("main"));
   // Only the resolution is counted: two markers, the divider, both sides, and the new line.
   assert.equal(result.changedLines, 6);
@@ -116,20 +116,21 @@ test("a conflict reaches the brief, and the worker's resolution is the one commi
   assert.equal(git(repo, "rev-list", "--count", "main..churn/resolved"), "1");
   assert.equal(
     git(repo, "log", "-1", "--format=%B", "churn/resolved"),
-    "Work on resolved\n\nWork order resolved, attempt resolved/implementer/2.\nConflict resolved: feat: keep both\n\n- add clash",
+    "Work on resolved\n\nWork order resolved, attempt resolved/implementer/2.\nConflict resolved: keep both sides\n\n- feat: add clash",
   );
   assert.equal(git(repo, "show", "churn/resolved:clash"), "both");
 });
 
 test("a worker resolves a change against a deletion by deleting with `churn rm`", options, async () => {
   commitOnMain("doomed", "x");
-  await attempt("dropped", `write doomed changed\nwrite survivor yes\n${done("change doomed")}`);
+  await attempt("dropped", `write doomed changed\nwrite survivor yes\n${done("fix: change doomed")}`);
   git(repo, "rm", "-q", "doomed");
   git(repo, "commit", "-q", "-m", "main: drop doomed");
-  const { brief } = await attempt("dropped", `churn rm doomed\n${done("feat: drop doomed")}`);
+  const { brief } = await attempt("dropped", "churn rm doomed\nsay Resolved.\\nOUTCOME: done");
 
   assert.match(brief, /## Resolve the conflict first[\s\S]*\n- doomed\n[\s\S]*`churn rm <path>`/);
   assert.equal(ending("dropped/implementer/2").error, undefined);
+  assert.equal(git(repo, "log", "-1", "--format=%B", "churn/dropped"), "Work on dropped\n\nWork order dropped, attempt dropped/implementer/2.\n\n- fix: change doomed");
   assert.equal(git(repo, "rev-list", "--count", "main..churn/dropped"), "1");
   const files = git(repo, "ls-tree", "-r", "--name-only", "churn/dropped").split("\n");
   assert.ok(!files.includes("doomed"));
@@ -168,7 +169,7 @@ test("a dirty worktree with a moved target still starts, and is not rebased", op
 
 test("a worker deletes a tracked file and an untracked one with `churn rm`", options, async () => {
   commitOnMain("rm-tracked", "x");
-  await attempt("removes", `write rm-loose yes\nchurn rm rm-tracked\nchurn rm rm-loose\n${done("remove them")}`);
+  await attempt("removes", `write rm-loose yes\nchurn rm rm-tracked\nchurn rm rm-loose\n${done("fix: remove them")}`);
 
   const files = git(repo, "ls-tree", "-r", "--name-only", "churn/removes").split("\n");
   assert.ok(!files.includes("rm-tracked"));
@@ -177,7 +178,7 @@ test("a worker deletes a tracked file and an untracked one with `churn rm`", opt
 
 test("the lines of a file that `churn rm` deletes count as changed", options, async () => {
   commitOnMain("rm-lines", "one\ntwo\nthree");
-  const { result } = await attempt("shortened", `churn rm rm-lines\n${done("remove rm-lines")}`);
+  const { result } = await attempt("shortened", `churn rm rm-lines\n${done("fix: remove rm-lines")}`);
 
   assert.equal(result.changedLines, 3);
 });
@@ -232,7 +233,7 @@ test("`churn rm` deletes one file inside the worktree, and refuses everything el
 });
 
 test("a rebase past its time limit leaves the attempt not started, and no rebase open", options, async () => {
-  await attempt("hung", `write hung-a yes\n${done("add hung-a")}`);
+  await attempt("hung", `write hung-a yes\n${done("feat: add hung-a")}`);
   const before = head("churn/hung");
   commitOnMain("hung-b", "x");
   const program = join(root, "hung-gpg");

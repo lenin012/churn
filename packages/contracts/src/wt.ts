@@ -39,7 +39,7 @@ export interface WtDriver {
    * Commits everything not ignored. On what `leaveConflict` left, it amends that commit instead: it throws while a
    * conflicted file holds a marker, and returns to the target, `committed: false`, if nothing differs from it.
    * Returns the head, unchanged if there was nothing to commit. A commit that takes longer than `limitMs` (default 2 minutes) is stopped with everything it started, and the call throws. */
-  commit(worktree: string, message: string, limitMs?: number): Promise<{ head: string; committed: boolean }>;
+  commit(worktree: string, message: string | ((conflict: boolean) => string), limitMs?: number): Promise<{ head: string; committed: boolean }>;
   /** Has the time limit of `commit`. Past it, the rebase is aborted and the call throws. */
   rebase(worktree: string, target: string, limitMs?: number): Promise<RebaseResult>;
   /** Puts the branch's whole change on the target as one unsigned commit that holds the conflict markers. */

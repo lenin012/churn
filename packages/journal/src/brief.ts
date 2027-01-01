@@ -55,11 +55,13 @@ export type BriefSections = Partial<Record<Exclude<BriefSectionId, "outcomes" | 
 const outcomesText = (outcomes: Record<string, string>) =>
   Object.entries(outcomes).map(([outcome, when]) => `- \`${outcome}\`: ${when}`).join("\n");
 
-const reportText = (outcomes: Record<string, string>) =>
+const reportText = (outcomes: Record<string, string>, ordinaryCommit: boolean) =>
   "Ending your turn ends your attempt. If you started a command in the background, wait for it in the foreground before you report.\n\n" +
   "Finish with a final message that says what you did. Put the outcome alone on its last line, as " +
   `${Object.keys(outcomes).map((outcome) => `\`OUTCOME: ${outcome}\``).join(", ")}.` +
-  (Object.hasOwn(outcomes, "done") ? " Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work." : "");
+  (Object.hasOwn(outcomes, "done") ? ordinaryCommit
+    ? " If your changes will create a commit, put `COMMIT: <subject>` before `OUTCOME: done`, using a conventional subject for this step, for example `COMMIT: fix(parser): preserve quoted fields`."
+    : " Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work." : "");
 
 /**
  * A brief with its sections in the order of `briefSections`, after a list of where each one stands.
@@ -69,12 +71,14 @@ export function renderBrief({
   attemptId,
   sections,
   outcomes = defaultOutcomes,
+  ordinaryCommit = false,
 }: {
   attemptId: string;
   sections: BriefSections;
   outcomes?: Record<string, string>;
+  ordinaryCommit?: boolean;
 }): string {
-  const bodies: Partial<Record<BriefSectionId, string>> = { ...sections, outcomes: outcomesText(outcomes), report: reportText(outcomes) };
+  const bodies: Partial<Record<BriefSectionId, string>> = { ...sections, outcomes: outcomesText(outcomes), report: reportText(outcomes, ordinaryCommit) };
   const blocks = briefSections.flatMap(([id, heading]) => {
     const body = bodies[id]?.trim();
     return body ? [{ heading, text: `## ${heading}\n\n${body}` }] : [];

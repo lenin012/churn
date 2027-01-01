@@ -94,7 +94,10 @@ function roster() {
 const rosterOrder = (slug: string) => roster().repos[0].orders.find((order: any) => order.slug === slug);
 
 /** Starts an attempt and waits for its wrapper to end. */
-async function run(role: string, order: string, script: string) {
+async function run(role: string, order: string, script: string, subject = true) {
+  if (subject && role !== "small" && script.includes("write ") && script.includes("OUTCOME: done") && !script.includes("COMMIT:")) {
+    script = script.replace("OUTCOME: done", "COMMIT: fix: update work\\nOUTCOME: done");
+  }
   const attempt = started(role, order, script);
   const terminal = await finished(attempt.terminal);
   return { ...attempt, done: terminal };
@@ -108,7 +111,7 @@ test("a done attempt is committed, checked, and proved", async () => {
 
   const head = git(repo, "rev-parse", "churn/good");
   assert.equal(git(repo, "rev-list", "--count", "main..churn/good"), "1");
-  assert.equal(git(repo, "log", "-1", "--format=%B", "churn/good"), "Work on good\n\nWork order good, attempt good/implementer/1.");
+  assert.equal(git(repo, "log", "-1", "--format=%B", "churn/good"), "fix: update work\n\nWork order good, attempt good/implementer/1.");
   assert.equal(git(repo, "show", "--format=", "--name-only", "churn/good"), "a.txt");
 
   const found = proofs("good");
@@ -266,10 +269,29 @@ test("a COMMIT line is the subject and is not in the summary", async () => {
   assert.equal(attemptRow("named").summary, "Added a.");
 });
 
+for (const [order, line] of [["missing-subject", ""], ["bad-subject", "COMMIT: fix(): invalid\\n"]] as const) {
+  test(`${order} leaves edits for a retry`, async () => {
+    const first = await run("implementer", order, `write retained content\nsay Done.\\n${line}OUTCOME: done`, false);
+    const tree = json(first.runDir, "attempt.json").worktree;
+    assert.equal(git(repo, "rev-parse", `churn/${order}`), git(repo, "rev-parse", "main"));
+    assert.equal(readFileSync(join(tree, "retained"), "utf8"), "content\n");
+    assert.deepEqual(proofs(order), []);
+    assert.match(events(order)[0].payload.error, /Report a conventional `COMMIT:` subject/);
+    assert.deepEqual(taskStates(order), ["failed"]);
+    await run("implementer", order, "say Fixed.\\nCOMMIT: custom(scope)!: retain edits\\nOUTCOME: done", false);
+    assert.equal(git(repo, "log", "-1", "--format=%B", `churn/${order}`), `custom(scope)!: retain edits\n\nWork order ${order}, attempt ${order}/implementer/2.`);
+    assert.equal(readFileSync(join(tree, "retained"), "utf8"), "content\n");
+  });
+}
+
 test("an attempt with nothing to commit proves its base commit", async () => {
+  const first = await run("implementer", "idle", "say Nothing to do.\\nOUTCOME: done");
+  const tree = json(first.runDir, "attempt.json").worktree;
+  writeFileSync(join(repo, ".git", "info", "exclude"), "ignored-file\n");
+  writeFileSync(join(tree, "ignored-file"), "ignored\n");
   await run("implementer", "idle", "say Nothing to do.\\nOUTCOME: done");
   assert.equal(attemptRow("idle").head_commit, git(repo, "rev-parse", "main"));
-  assert.deepEqual(taskStates("idle"), ["passed"]);
+  assert.deepEqual(taskStates("idle"), ["passed", "passed"]);
 });
 
 test("a commit that git refuses fails the task and says why", async () => {
@@ -314,7 +336,7 @@ test("an attempt runs no Git hook of its order's worktree", async () => {
 
 test("a worker's check is handed only declared variables, without what the account drops", async () => {
   const [begin, release] = [join(root, "heir.begin"), join(root, "heir.release")];
-  const script = `wait ${begin}\nwrite a.txt a\nchurn check\nwait ${release}\nsay Done.\\nOUTCOME: done`;
+  const script = `wait ${begin}\nwrite a.txt a\nchurn check\nwait ${release}\nsay Done.\\nCOMMIT: fix: update work\\nOUTCOME: done`;
   const { runDir, terminal } = started("heir", "heir", script);
   await until(agentRunning(runDir), "the agent");
   // A terminal need not inherit the test's environment, so another wrapper takes the attempt over with these variables.
@@ -381,7 +403,7 @@ test("a commit that hangs is stopped, fails the task, and says why", async () =>
 
 test("a signalled wrapper still stops a commit that hangs", async () => {
   await withHungSigning(async () => {
-    const { runDir, terminal } = started("implementer", "cut", "write a.txt a\nsay Done.\\nOUTCOME: done");
+    const { runDir, terminal } = started("implementer", "cut", "write a.txt a\nsay Done.\\nCOMMIT: fix: update work\\nOUTCOME: done");
     await until(() => existsSync(signingPid), "the signing");
     const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
     // Without this, a wrapper that is not found would signal the test's own process group.
@@ -607,7 +629,7 @@ test("two work orders at once both end with their rows", async () => {
     addresses = await Promise.all(
       orders.map(async (order) => {
         const brief = join(root, `${order}.md`);
-        writeFileSync(brief, `# ${order}\n\nstub:\nwrite ${order} x\nwait ${release}\nsay Done.\\nOUTCOME: done\n`);
+        writeFileSync(brief, `# ${order}\n\nstub:\nwrite ${order} x\nwait ${release}\nsay Done.\\nCOMMIT: fix: update work\\nOUTCOME: done\n`);
         const child = spawn(process.execPath, [cli, "start", "implementer", "--brief", brief, "--order", order], { cwd: repo });
         let out = "";
         let error = "";

@@ -577,6 +577,7 @@ export async function launchAttempt(
       attemptId: id,
       sections: { assignment: attempt.brief, ...attempt.sections, ...sections },
       outcomes: review?.outcomes,
+      ordinaryCommit: !conflict && !patch && !reviewing,
     });
 
     const named = role.kind === "implement"

@@ -51,6 +51,18 @@ test("every section id renders under its heading, and outcomes of its own ask fo
   assert.doesNotMatch(brief, /COMMIT/);
 });
 
+test("ordinary commits require a subject in the report", () => {
+  const brief = renderBrief({ attemptId: "health/implementer/2", sections: { assignment: "Fix the parser." }, ordinaryCommit: true });
+  assert.match(brief, /If your changes will create a commit, put `COMMIT: <subject>` before `OUTCOME: done`/);
+  assert.match(brief, /`COMMIT: fix\(parser\): preserve quoted fields`/);
+  for (const { heading, bytes, text } of contentsRows(brief)) {
+    assert.ok(text.startsWith(`## ${heading}\n\n`));
+    assert.equal(Buffer.byteLength(text), bytes);
+  }
+  const review = renderBrief({ attemptId: "health/reviewer/1", sections: { assignment: "Review." }, outcomes: { approve: "Fine." }, ordinaryCommit: true });
+  assert.doesNotMatch(review, /COMMIT:/);
+});
+
 test("the brief holds the owner's text and asks for an outcome line", async (t) => {
   const runDir = (await temporaryState(t)).attempt("health/implementer/2");
   const sections = { assignment: "# Add a health route\n\nReturn 200.\n" };

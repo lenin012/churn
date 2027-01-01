@@ -488,10 +488,13 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   await assertAttemptAdmitted(record);
   const slug = record.id.split("/")[0];
   const trailer = `Work order ${slug}, attempt ${record.id}.`;
-  // Asked before the commit, which removes that state. A resolution stands for the whole work order, so it takes its title.
-  const message = (await wtDriver.unresolved(record.worktree))
-    ? `${orderTitle(db, record.id)}\n\n${trailer}${subject === undefined ? "" : `\nConflict resolved: ${subject}`}`
-    : `${subject ?? orderTitle(db, record.id)}\n\n${trailer}`;
+  const message = (conflict: boolean) => {
+    if (conflict) return `${orderTitle(db, record.id)}\n\n${trailer}${subject === undefined ? "" : `\nConflict resolved: ${subject}`}`;
+    if (!subject || !/^[\w-]+(?:\((?=[^()\r\n]*[^\s()])[^()\r\n]+\))?!?: [^\r\n]*\S[^\r\n]*$/.test(subject)) {
+      throw new Error("Report a conventional `COMMIT:` subject, for example `COMMIT: fix(parser): preserve quoted fields`, before `OUTCOME: done`. Retry with the changes already in the worktree.");
+    }
+    return `${subject}\n\n${trailer}`;
+  };
   // Tests set this, so that they need not wait the 2 minutes.
   const limitMs = Number(process.env.CHURN_COMMIT_LIMIT_MS) || undefined;
   const { head } = await wtDriver.commit(record.worktree, message, limitMs);

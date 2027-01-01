@@ -199,7 +199,7 @@ if (argv[0] === "-p") {
     if (fs.existsSync(root + "/gate-" + slug)) return setTimeout(work, 50);
     const leave = fs.existsSync(root + "/leave-" + slug);
     if (leave) fs.writeFileSync("dirty", "half done\\n");
-    const text = leave ? "Stuck." : "The plan of " + slug + ".\\nOUTCOME: done";
+    const text = leave ? "Stuck." : "The plan of " + slug + ".\\n" + (slug === "hand" ? "COMMIT: fix: finish inherited work\\n" : "") + "OUTCOME: done";
     const dir = path.join(process.env.HOME, ".claude/projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
     fs.mkdirSync(dir, { recursive: true });
     const message = { id: "m", content: [{ type: "text", text }] };
