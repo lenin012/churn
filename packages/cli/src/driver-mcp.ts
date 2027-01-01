@@ -18,6 +18,8 @@ import { finishStops, wakeInTurn } from "./order.ts";
 import { landingDefinition } from "./merge.ts";
 import { loadFactory } from "./start.ts";
 import { orderGit } from "./order-git.ts";
+import { leave, share } from "./release-guard.ts";
+import { readSelection } from "./release-state.ts";
 
 type Project = Awaited<ReturnType<typeof driverProject>>;
 type Name = "floor" | "order" | "request" | "diff" | "relay";
@@ -391,8 +393,42 @@ export async function relayDriver(project: Project, args: Arguments, pathsFor = 
   }
 }
 
-export async function driverMcp(repo: string): Promise<void> {
-  const handle = createDriverMcpHandler(await driverMcpProject(repo), {
+export async function guardedDriverMcpHandler(repo: string, top: string, implementations: DriverTools,
+  resolve = driverMcpProject) {
+  let project: Project;
+  let runtimeId: string | undefined;
+  try {
+    runtimeId = readSelection(top)?.current.id;
+    project = await resolve(repo);
+  } finally {
+    leave();
+  }
+  const reads: DriverTools = {};
+  for (const name of ["floor", "order", "request", "diff"] as const) {
+    const read = implementations[name];
+    if (read) reads[name] = (bound, args) => {
+      if (readSelection(top)?.restoring) throw new Error("a rollback has not finished restoring the databases; run `churn update --rollback --restore-backup`");
+      return read(bound, args);
+    };
+  }
+  return createDriverMcpHandler(project, {
+    ...reads,
+    relay: async (bound, args) => {
+      share(top);
+      try {
+        const selection = readSelection(top);
+        if (selection?.restoring) throw new Error("a rollback has not finished restoring the databases; run `churn update --rollback --restore-backup`");
+        if (selection?.current.id !== runtimeId) throw new Error("The runtime release changed; start a new driver session.");
+        return await implementations.relay!(bound, args);
+      } finally {
+        leave();
+      }
+    },
+  });
+}
+
+export async function driverMcp(repo: string, top: string): Promise<void> {
+  const handle = await guardedDriverMcpHandler(repo, top, {
     relay: relayDriver,
     floor: (project, args) => driverFloorDigest(readDriverFloor(project), args.full === true),
     order: (project, args) => readDriverOrder(project.repo, args.id as string, args.full === true),

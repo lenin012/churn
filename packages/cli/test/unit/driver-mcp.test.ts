@@ -1,13 +1,91 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tmpdir } from "node:os";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, guardedDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { leave, share, withSwitch } from "../../src/release-guard.ts";
+import { releasesDir, writeSelection, type Selection } from "../../src/release-state.ts";
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
+
+test("driver MCP guards each relay and releases its startup guard", async () => {
+  const top = mkdtempSync(join(tmpdir(), "driver-mcp-guard-"));
+  const previous = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  process.env.CHURN_STATE_DIR = top;
+  process.env.CHURN_CONFIG_DIR = join(top, "config");
+  process.env.HC_SESSION = "test-driver-mcp";
+  mkdirSync(releasesDir(top), { recursive: true });
+  const release = (id: string) => ({ id, commit: "same", takenAt: "now", schema: [] });
+  const selection: Selection = { version: 1, source: top, current: release("one"), previous: null, backup: null };
+  const project = { repo: top } as Parameters<typeof createDriverMcpHandler>[0];
+  let calls = 0;
+  let refuse = false;
+  let unblock: (() => void) | undefined;
+  let started: (() => void) | undefined;
+  const implementations = {
+    floor: () => ({ ok: true }),
+    relay: async () => {
+      calls++;
+      started?.();
+      if (unblock) await new Promise<void>((resolve) => { unblock = resolve; });
+      if (refuse) throw new Error("refused");
+      return { ok: true };
+    },
+  };
+  const call = async (handle: Awaited<ReturnType<typeof guardedDriverMcpHandler>>, name: string) => JSON.parse((await handle(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: name === "relay" ? { operation: "release", key: "k", id: "i", revision: "r" } : {} },
+  })))!).result;
+  const exclusive = () => {
+    const db = new DatabaseSync(join(releasesDir(top), "guard.lock"), { timeout: 0 });
+    try { db.exec("BEGIN EXCLUSIVE"); } finally { db.close(); }
+  };
+  try {
+    await writeSelection(top, selection);
+    share(top);
+    const handle = await guardedDriverMcpHandler(top, top, implementations, async () => project);
+    await withSwitch(top, () => {});
+    const entered = new Promise<void>((resolve) => { started = resolve; });
+    unblock = () => {};
+    const pending = call(handle, "relay");
+    await entered;
+    assert.throws(exclusive);
+    unblock!();
+    assert.equal((await pending).isError, undefined);
+    exclusive();
+    unblock = undefined;
+    refuse = true;
+    assert.equal((await call(handle, "relay")).isError, true);
+    exclusive();
+    refuse = false;
+    await writeSelection(top, { ...selection, current: release("two") });
+    const changed = await call(handle, "relay");
+    assert.equal(changed.isError, true);
+    assert.match(changed.content[0].text, /start a new.*session/i);
+    assert.equal(calls, 2);
+    exclusive();
+    assert.equal((await call(handle, "floor")).isError, undefined);
+    await writeSelection(top, { ...selection, restoring: { saved: "backup", databases: [] } });
+    assert.match((await call(handle, "relay")).content[0].text, /rollback has not finished/);
+    assert.match((await call(handle, "floor")).content[0].text, /rollback has not finished/);
+    exclusive();
+    rmSync(join(releasesDir(top), "current.json"));
+    share(top);
+    const checkout = await guardedDriverMcpHandler(top, top, implementations, async () => project);
+    await writeSelection(top, selection);
+    assert.match((await call(checkout, "relay")).content[0].text, /start a new.*session/i);
+    assert.equal(calls, 2);
+    exclusive();
+  } finally {
+    leave();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(top, { recursive: true, force: true });
+  }
+});
 
 test("MCP disables lazy fetch before project admission and keeps it disabled after a refusal", async () => {
   const env: NodeJS.ProcessEnv = { GIT_NO_LAZY_FETCH: "0" };

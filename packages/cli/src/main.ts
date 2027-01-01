@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -33,7 +33,7 @@ import { homeProblems } from "./project-home.ts";
 import { assertCutOwner, cutRelease } from "./release-cut.ts";
 import { enter, leave } from "./release-guard.ts";
 import { definitionInfo } from "./release-prepare.ts";
-import { installedReleases, schemaOf } from "./release-state.ts";
+import { installedReleases, releasesDir, schemaOf } from "./release-state.ts";
 import { update } from "./release-update.ts";
 import { validateDefinition } from "./validate-definition.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
@@ -208,7 +208,9 @@ async function dashboard(option = "4173") {
 
 async function main() {
   // Before the arguments are read, because the selected release may know other options.
-  enter(resolve(statePaths(process.env).top));
+  const top = resolve(statePaths(process.env).top);
+  if (process.argv[2] === "driver-mcp") mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
+  enter(top);
   // Only alone, and not as a parser option: `churn reconcile --help` must fail rather than reconcile.
   const [only, ...rest] = process.argv.slice(2);
   if (!process.env.CHURN_WORKER && !rest.length && (only === "--help" || only === "-h")) {
@@ -474,7 +476,7 @@ async function main() {
     await reconciled({ short: values.short, order: values.order });
     await warnHomes(await warnRefused());
   } else if (command === "driver-mcp" && !first && values.repo?.trim() && Object.keys(values).length === 1) {
-    await driverMcp(values.repo);
+    await driverMcp(values.repo, top);
   } else if (command === "driver-grant" && positionals.length === 2 && values.repo?.trim() &&
     ((first === "issue" && values.until?.trim() && Object.keys(values).every((name) => ["repo", "until"].includes(name))) ||
      (first === "revoke" && Object.keys(values).length === 1))) {
