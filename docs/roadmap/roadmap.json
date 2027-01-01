@@ -1,235 +1,214 @@
 {
-  "title": "Software factories roadmap",
-  "updated": "2026-12-27",
-  "listOrder": ["running", "next", "later", "evaluate", "done"],
-  "intro": "Everything wanted for the factory, from ideas still being weighed to work that has merged. Work enters on the left of the line and leaves on the right.",
+  "title": "Churn roadmap",
+  "updated": "2027-01-01",
+  "listOrder": [
+    "running",
+    "next",
+    "later",
+    "evaluate",
+    "done"
+  ],
+  "intro": "What is wanted for Churn and not done yet, cut on 2027-01-01 to what serves readiness for work repositories. Done work is in the Git history.",
   "stages": [
-    { "id": "evaluate", "name": "To evaluate", "note": "Measure or try before deciding." },
-    { "id": "later", "name": "Later", "note": "Wanted, with no work order yet." },
-    { "id": "next", "name": "Next", "note": "Sent to the curator or proposed. Not started." },
-    { "id": "running", "name": "Running", "note": "In the factory now." },
-    { "id": "done", "name": "Done", "note": "Merged and in use." }
+    {
+      "id": "evaluate",
+      "name": "To evaluate",
+      "note": "Measure or try before deciding."
+    },
+    {
+      "id": "later",
+      "name": "Later",
+      "note": "Wanted, with no work order yet."
+    },
+    {
+      "id": "next",
+      "name": "Next",
+      "note": "Sent to the curator or proposed. Not started."
+    },
+    {
+      "id": "running",
+      "name": "Running",
+      "note": "In the factory now."
+    },
+    {
+      "id": "done",
+      "name": "Done",
+      "note": "Merged and in use."
+    }
   ],
   "themes": [
-    { "id": "floor", "name": "The floor", "note": "Curator, lead, foreman and workers." },
-    { "id": "driver", "name": "Driver and intake", "note": "How work arrives and who drives the factory." },
-    { "id": "desk", "name": "The desk", "note": "What you see and do in herdr-app." },
-    { "id": "proof", "name": "Proof and review", "note": "What lets the factory sign off on work." },
-    { "id": "recovery", "name": "Recovery", "note": "What happens when a process dies or stalls." },
-    { "id": "memory", "name": "Memory", "note": "What the factory remembers about a project." },
-    { "id": "speed", "name": "Speed and cost", "note": "Time and tokens." },
-    { "id": "setup", "name": "Setup and upkeep", "note": "Onboarding, profiles and cleanup." }
+    {
+      "id": "floor",
+      "name": "The floor",
+      "note": "Curator, lead, foreman and workers."
+    },
+    {
+      "id": "driver",
+      "name": "Driver and intake",
+      "note": "How work arrives and who drives the factory."
+    },
+    {
+      "id": "desk",
+      "name": "The desk",
+      "note": "What you see and do in herdr-app."
+    },
+    {
+      "id": "proof",
+      "name": "Proof and review",
+      "note": "What lets the factory sign off on work."
+    },
+    {
+      "id": "recovery",
+      "name": "Recovery",
+      "note": "What happens when a process dies or stalls."
+    },
+    {
+      "id": "memory",
+      "name": "Memory",
+      "note": "What the factory remembers about a project."
+    },
+    {
+      "id": "speed",
+      "name": "Speed and cost",
+      "note": "Time and tokens."
+    },
+    {
+      "id": "setup",
+      "name": "Setup and upkeep",
+      "note": "Onboarding, profiles and cleanup."
+    }
   ],
   "kinds": [
-    { "id": "feature", "name": "Feature" },
-    { "id": "fix", "name": "Fix" },
-    { "id": "evaluation", "name": "Evaluation" },
-    { "id": "idea", "name": "Idea" }
+    {
+      "id": "feature",
+      "name": "Feature"
+    },
+    {
+      "id": "fix",
+      "name": "Fix"
+    },
+    {
+      "id": "evaluation",
+      "name": "Evaluation"
+    },
+    {
+      "id": "idea",
+      "name": "Idea"
+    }
   ],
   "items": [
     {
-      "id": "lead-orders-queue",
-      "title": "A lead orders the queue by rework cost",
-      "stage": "done",
-      "theme": "floor",
+      "id": "test-cycle",
+      "title": "A short test cycle",
+      "stage": "running",
+      "theme": "speed",
       "kind": "feature",
-      "summary": "A third role beside the curator and the foreman. It sees every open work order and says what waits for what, with one sentence of reason for each wait.",
-      "detail": "Running is the default; an order waits only when running it now would likely be redone. The lead runs on Haiku on a digest from the database, reads no repository, and is not called when there is nothing to decide. Orders handed in together get one run. `sf release` starts an order the lead holds. All nine slices are merged and this repository declares the role. Its first real queue was 26 work orders.",
-      "progress": { "done": 9, "of": 9 },
-      "sources": [{ "label": "ADR 0037", "path": "../adr/0037-a-lead-orders-the-queue.md" }]
-    },
-
-    {
-      "id": "no-proof-merge",
-      "title": "An order with no check does not merge by itself",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "fix",
-      "summary": "Under automatic merges, an order whose tasks ran no check can land on main with nothing proving it.",
-      "detail": "Decided: the foreman's merge runs every check the factory declares on such an order and merges it if all pass. A factory with no check blocks it. An order that lands no commit finishes as before. ADR 0041.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "reply-during-merge",
-      "title": "A reply sent during a merge is not lost in silence",
-      "stage": "done",
-      "theme": "recovery",
-      "kind": "fix",
-      "summary": "A reply sent with `sf say` while a merge runs is dropped if the merge succeeds, and nothing tells you.",
-      "detail": "Decided: the merge lands. `sf say` warns that a merge is running, and a merged order with a reply nobody read says so in both rosters.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "merge-dies-in-line",
-      "title": "A merge that dies in line starts again",
-      "stage": "done",
-      "theme": "recovery",
-      "kind": "fix",
-      "summary": "If a merge's process dies while it waits its turn, for example at a reboot, the order stays open until you give the command by hand.",
-      "detail": "Decided: a dead merge starts again by itself, as the one who asked. One that died during its checks restarts once, then blocks the order. ADR 0040.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "merge-asked-twice",
-      "title": "A merge cannot be asked for twice",
-      "stage": "done",
-      "theme": "desk",
-      "kind": "fix",
-      "summary": "An order stays mergeable while its merge runs, so a reopened roster offers Merge again.",
-      "detail": "Decided: every merge is recorded with who asked, `autoMerge` becomes `merge` in the roster JSON, and `sf merge` refuses while one is under way. ADR 0039.",
+      "summary": "Churn's rules are tested in-process at every landing. The integration layer keeps the contract tests of the wt and hc stand-ins, a few whole flows, and what needs a real process.",
+      "detail": "The merge, lanes and features areas are being mapped against the process-free tests. Each gap they list becomes an order in the lane `rules-testing`, and the other areas follow by the same route.",
       "sources": [
-        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
-        { "label": "ADR 0034", "path": "../adr/0034-the-roster-shows-a-foremans-merge.md" }
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
       ]
     },
     {
-      "id": "merging-mark",
-      "title": "The roster says when a merge failed",
-      "stage": "done",
-      "theme": "desk",
-      "kind": "fix",
-      "summary": "After a failed merge the mark \"Merging\" stays, and nothing says the merge failed or why.",
-      "detail": "Decided: the roster carries `mergeFailure` with the cause, and the mods offer no Merge until the fix attempt starts.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "foreman-deciding",
-      "title": "The roster shows a foreman at work",
-      "stage": "done",
-      "theme": "desk",
-      "kind": "fix",
-      "summary": "Between the end of one task and the start of the next, a working order looks the same as a stuck one.",
-      "detail": "Decided: the roster carries `foreman` with the time it was asked, and both mods show the line only while a foreman really runs. ADR 0042.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "killed-wrapper",
-      "title": "A killed wrapper does not leave an order idle",
-      "stage": "done",
-      "theme": "recovery",
-      "kind": "fix",
-      "summary": "A wrapper ended with exit code 143 before it woke the foreman, and the order sat idle for almost six hours.",
-      "detail": "Decided: a wrapper signalled after its agent has exited finishes its work, and `sf reconcile` wakes lost attempts and orders with an unhandled event. No timer.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "flaky-tests",
-      "title": "Three tests stop failing on a loaded machine",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "fix",
-      "summary": "Tests in `memory.test.ts`, `wake.test.ts` and `waits.test.ts` depend on timing and have cost real attempts.",
-      "detail": "Test code only: each wait ends when the thing it waits for happens, and the limits left only catch a hang.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "background-command",
-      "title": "A worker waits for its own background command",
-      "stage": "done",
-      "theme": "floor",
-      "kind": "fix",
-      "summary": "A worker that ends its turn while a command it started still runs is recorded as giving no report. The Bun spike lost two attempts and 50 minutes this way.",
-      "detail": "Decided: only tell them. Every brief says that ending your turn ends the attempt. The wrapper stays as it is.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "implementer-delete",
-      "title": "An implementer can delete a file",
-      "stage": "done",
-      "theme": "floor",
-      "kind": "fix",
-      "summary": "No rule lets an implementer remove a file, so it cannot drop dead code or resolve a conflict with a deletion.",
-      "detail": "Decided: `sf rm <path>` deletes one file inside the worktree, tracked or not. No git command is allowed to a worker. ADR 0045.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "wake-returns",
-      "title": "`sf wake` returns at once",
-      "stage": "done",
-      "theme": "driver",
+      "id": "release-cycle",
+      "title": "A release cycle",
+      "stage": "next",
+      "theme": "setup",
       "kind": "feature",
-      "summary": "A wake blocks its caller until the foreman is done. A driver that calls it must not wait.",
-      "detail": "`sf wake` starts a background `sf wake-run` and prints whether it started one.",
-      "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
-    },
-    {
-      "id": "repeat-key",
-      "title": "A repeated command does not run twice",
-      "stage": "done",
-      "theme": "driver",
-      "kind": "feature",
-      "summary": "In the driver spike, a model that repeated an interrupted call ran `sf curate new` twice. A repeat key on `curate new`, `curate answer` and `say` makes the second call a no-op.",
-      "detail": "An optional `--key` on `sf curate new`, `sf curate answer` and `sf say`. A repeat prints what the first call printed. ADR 0044.",
+      "summary": "Versions, notes of what changed and a way back, before any work repository is onboarded.",
       "sources": [
-        { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
-        { "label": "Driver spike", "path": "../../spikes/pi-driver/driver.ts" }
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
       ]
     },
     {
-      "id": "outbox",
-      "title": "An outbox of outward events",
-      "stage": "done",
-      "theme": "driver",
+      "id": "driver-onboarding",
+      "title": "Onboarding that the driver leads",
+      "stage": "later",
+      "theme": "setup",
       "kind": "feature",
-      "summary": "A table written in the same transaction as each state change. It replaces the driver's 15 second poll and is what MCP Events would serve.",
-      "detail": "Decided: one `attempt.started` per attempt, blocking goes through one function, and \"waits for owner\" is left out as a known gap. `sf outbox --json --after <seq>` reads it. ADR 0043.",
+      "summary": "The driver reads the repository, asks the owner about the checks, the protected paths, the lanes and the conventions, and shows what happens while the factory is adapted.",
       "sources": [
-        { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
-        { "label": "MCP Events spike", "path": "../../spikes/mcp-events/outbox.ts" }
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
       ]
     },
     {
-      "id": "per-project-state",
-      "title": "Each project gets its own state",
-      "stage": "done",
-      "theme": "driver",
-      "kind": "feature",
-      "summary": "Today one SQLite file holds every repository. Each project gets its own factory records and its own driver database.",
-      "detail": "State lives in `projects/<factory id>/` under the same root, and a repository with no shared records starts there. This repository's records are still in the shared file: `sf move-state` is yours to run when no order is open. `sf outbox` does not read a project directory yet.",
-      "needsOwner": true,
-      "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
-    },
-
-    {
-      "id": "pi-console",
-      "title": "An owner's factory console in Pi",
-      "stage": "done",
-      "theme": "driver",
-      "kind": "feature",
-      "summary": "Open Pi in a project's terminal, see what needs you and hand work to Churn at once, with no model between you and the controls. An assistant is there when you want to reason, and a fresh conversation loses nothing.",
-      "detail": "Asked by the owner on 27 Dec, as a written request. The console is a client of Churn, not a driver, a worker or a scheduler: a Pi extension installed once for an installation, bound to one project and to the account's approved route before any inference. It shows the floor on open, runs the curator cycle (submit, answer, read a full draft, revise, hand in, retry) with no model turn, keeps up in the background, recovers in a fresh session, and gives the assistant a small briefing and read-only retrieval for its first question. It does not merge, push, approve a home or answer for the owner. The owner's choices: `churn console` as the launcher if stock Pi cannot hold the route, one `/churn` command, `churn driver-floor --details` with guards on `churn curate answer` and `hand-in`, and read-only inspection on an installation with no side. Handed in the same day as one feature of eight slices with ADR 0075 (proposed), which must keep ADRs 0035 and 0047 and the proposed 0072. By the owner's approved revision, the workers read the docs and examples of the installed Pi 1.11.0 first, the ADR traces each Pi capability to them, slice 3 ends with a real load check in Pi, and a missing capability blocks the order. It merged the same day as one order, in 69.4 min of floor time for 4,771 changed lines: `churn console [<repo>] [--continue]`, the `/churn` menu, `churn driver-floor --details`, the guards and the key on the curator commands, and section 13 of the onboarding guide. The owner approved ADR 0075 as the basis; it stays proposed. No Pi capability was missing, and stock Pi could not hold the route because its request hooks fail open. The review found that the floor read could write to Git config, and the tester-fixer fixed it. Seen in the real Pi 1.11.0, with no sign-in: the floor on open, the `/churn` menu, and typed input refused with no model request. Not yet seen there: a signed-in session, the work route, submitting and answering, notices, the briefing, history, narrow widths and herdr-app; `docs/owner-console-verification.md` lists them and holds the timing table, still empty."
-    },
-    {
-      "id": "driver-chat",
-      "title": "A driver you talk to in the desk",
+      "id": "delegation-toggle",
+      "title": "A delegation toggle that the floor respects",
       "stage": "later",
       "theme": "driver",
       "kind": "feature",
-      "summary": "One long-lived pi durable session per project, behind a chat in the carbon desk. It takes in work, hands it to the curator, and relays questions and answers word for word.",
-      "detail": "Taken off the line on 26 Dec so that the check and merge work goes first; its eleven open orders were cancelled. Six pieces had merged and stay on main, unused for now: ADRs 0046 and 0047, `sf outbox --repo`, loading an optional driver role, kept hc terminals, and the helper that builds an OSC 7577 resume report. Two finished changes were not merged and wait on their branches: `sf/make-external-drafts-wait-for-explicit-h` and `sf/install-driver-dependencies-and-declare`. Still to build: `sf driver start`, `stop` and `status`, the news relay, Answer and Hand in without the model, the model turn on your words, the judgement of blocked or stuck work, the local bridge, and the chat as the desk's main content. Decided and unchanged: it runs in an hc terminal that hc restores, each project's role file names its model (`openai-codex/gpt-6.3-astra` here), it never answers for you and never merges, and outside requests always wait for your Hand in. Moved to later on 27 Dec. Since the spike, a Claude Code session with the `sf-driver` skill has done the driver's work, and the keys, the per-project state, the background wake, the outbox and the external route that the spike asked of `sf` are all on main.",
-      "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
+      "summary": "The owner's delegation to the driver is recorded, so the floor knows which stops the driver may pass and which stay the owner's alone.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     },
     {
-      "id": "auto-answers",
-      "title": "The driver answers some questions alone",
+      "id": "codex-driver-cost",
+      "title": "A Codex driver, and the driver's cost in the report",
       "stage": "later",
-      "theme": "driver",
-      "kind": "idea",
-      "summary": "At the start every question is relayed to you. As trust grows, the driver answers some from what it has learned and from your earlier decisions.",
-      "detail": "Ten small requests produced 23 questions on 2026-12-26, so you are the queue. This is the idea that addresses it.",
-      "waitsFor": ["driver-chat"],
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+      "theme": "speed",
+      "kind": "feature",
+      "summary": "`churn driver` can start a Codex session, and a driver session of either kind records its tokens, model and price for its project.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     },
     {
-      "id": "mcp-events",
-      "title": "Factory events wake a Claude Code session",
+      "id": "agent-feedback",
+      "title": "Feedback from the agents",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "Each final report may say what blocked the agent, what it worked around and what it wished it had. `churn report` shows the notes as one ledger beside the counted faults.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "one-churn-folder",
+      "title": "One `.churn` folder for an installation",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "One place for the user config, the state, the runtime releases and every project's definition, for the personal installation.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "owner-client",
+      "title": "An owner's client outside the terminal",
       "stage": "later",
       "theme": "driver",
       "kind": "feature",
-      "summary": "A spike showed a Claude Code session starting a turn about 20 seconds after the factory emitted a blocked event, over one stream with no polling.",
-      "detail": "The MCP Events extension is experimental. Per its documentation it needs a subscription sign-in and an interactive session, and stops after 20 responses without a message from you.",
-      "waitsFor": ["outbox"],
-      "sources": [{ "label": "MCP Events spike", "path": "../../spikes/mcp-events/server.ts" }]
+      "summary": "Churn's own client, not tied to herdr-app: a core API with thin adapters, and MCP for the driver. The local dashboard and the driver session do this work until then.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     },
     {
       "id": "other-sources",
@@ -238,147 +217,12 @@
       "theme": "driver",
       "kind": "feature",
       "summary": "Today each piece of work is handed in by hand. The factory picks work up from a backlog file in the repository first, then from issue trackers.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "watch-service",
-      "title": "A service that watches for issues and runs sanitizers",
-      "stage": "later",
-      "theme": "driver",
-      "kind": "idea",
-      "summary": "The rule against running processes was relaxed. A service above the floor could watch issue trackers and run routine checks on a repository.",
-      "waitsFor": ["driver-chat"]
-    },
-    {
-      "id": "driver-command",
-      "title": "`churn driver` starts the owner's session in a project",
-      "stage": "done",
-      "theme": "driver",
-      "kind": "feature",
-      "summary": "A plain Claude Code session in an onboarded repository knew nothing of its factory. One command now starts the driver session with the factory's instructions, the floor's state and the wait helper wired in.",
-      "detail": "Asked by the owner on 27 Dec, after onboarding the first outside repository. It merged the same day as one order (ADR 0072, proposed), in 30.4 min of floor time for 1,152 changed lines: `churn driver [<repo>]` starts Claude Code in the main checkout on the factory's account, with the driver skill's text and the project's facts appended to the system prompt, a `SessionStart` hook that reads `churn driver-floor`, and the installation's own `churn` first on the PATH. The model is `fable` on a personal installation and `opus` on a work one, or `driver.model`. The owner's config can add `driver.settings` (a status line, hooks) and `driver.env`, and an account's `dropEnv` names variables that its driver and workers never inherit. Checked with a stand-in for `claude`; a real session and the work side are not yet tried."
-    },
-    {
-      "id": "account-mcp",
-      "title": "An account gives its Claude Code workers MCP servers",
-      "stage": "done",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "A server such as a documentation lookup had to be declared in every project's factory. An account in the owner's config can now name MCP servers that every Claude Code worker of that account gets, in every project.",
-      "detail": "Asked by the owner on 27 Dec: Context7 for every personal project and its workers. It merged the same day as one order (ADR 0074, proposed, which would update the isolation rule of ADR 0019), in 28.3 min of floor time: `mcpServers` on an account, with a required list of tools that becomes the allow rules. A project's server of the same name wins. The `pi` roles, the driver session and the checks do not get them. The personal account now names Context7 with its two tools. The work account names none: Context7 is not approved there."
-    },
-    {
-      "id": "driver-skill",
-      "title": "A skill that teaches a driver session the `sf` command",
-      "stage": "done",
-      "theme": "driver",
-      "kind": "feature",
-      "summary": "Any session that drives a factory, in any project, can load one skill that says how to work with `sf` there: hand in work, answer questions, read the roster, and release, hold or cancel an order.",
-      "detail": "Today a driver session learns the commands from this repository's own notes, which another project does not have. The skill must be available in every project that has a `.factory/`, not only here. Sent to the curator on 27 Dec, now that hold, release, cancel and retire exist: one skill in the Agent Skills format, a way to get it in any project with a `.factory/`, a script that waits until the floor needs its owner, and a test that fails when the skill names a command the code no longer has. Merged on 27 Dec as `skills/sf-driver/`, with the helper `wait.mjs`. Following ADR 0046 it tells a driver not to submit text that a model wrote, since `--external` was never built. On 27 Dec the wait helper gained the reasons `merged`, `request-failed` and `allowance-hold`, and a cursor (`--after <seq>`, carried on every output line) so that a landing between two runs is not lost. It merged 14 minutes after hand-in."
-    },
-    {
-      "id": "lead-question-stage",
-      "title": "The lead looks at requests while they are still questions",
-      "stage": "later",
-      "theme": "floor",
-      "kind": "idea",
-      "summary": "The ten-request test showed that requests first disagree in their questions, before any order exists. The lead would order your answers too, and put orders that need you first."
-    },
-    {
-      "id": "lead-reshapes",
-      "title": "The lead folds, batches and drops work",
-      "stage": "later",
-      "theme": "floor",
-      "kind": "idea",
-      "summary": "Beyond sequencing: send two overlapping orders back to the curator as one, batch small fixes to one file into one check, and flag an order another has made moot."
-    },
-    {
-      "id": "lead-history",
-      "title": "The lead learns from recorded conflicts and redos",
-      "stage": "later",
-      "theme": "floor",
-      "kind": "idea",
-      "summary": "Every conflict, redo and stale plan is recorded, and the lead reads that history, so its ordering improves from what happened in this repository."
-    },
-    {
-      "id": "parallel-steps",
-      "title": "Steps of one order run side by side",
-      "stage": "later",
-      "theme": "floor",
-      "kind": "idea",
-      "summary": "The limit moves from workers to work orders in parallel. A planner marks steps that touch separate files, and the foreman starts them together.",
-      "detail": "Each writer needs its own worktree, so this is the largest piece of the queue work. Today an order runs one task at a time, so the two limits are the same number."
-    },
-    {
-      "id": "usage-allowance",
-      "sources": [{ "label": "Spike report", "path": "../../spikes/usage-allowance/REPORT.md" }],
-      "title": "The floor slows and pauses as a subscription's allowance runs out",
-      "stage": "running",
-      "theme": "floor",
-      "kind": "feature",
-      "summary": "The factory reads how much of each subscription's usage allowance is left. As it nears the limit the floor starts fewer workers, at the limit it holds new starts, and it goes on when the allowance refills.",
-      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share. The spike's report was written and reviewed twice within 35 minutes. The worker fixing the last findings then hung for two hours in an endless shell loop until its time limit; the retry was told to bound every loop. The spike merged on 26 Dec. Claude: `claude -p /usage --output-format stream-json --verbose` returns the session, weekly and one-model weekly meters with percent used and reset time, in under 2 s and with no model turn. Codex through pi: no reading without a model turn was found; the provider's `x-codex-*` response headers carry it on turns the factory already makes, which needs `transport: \"sse\"` in the factory's pi settings. Read at 00:15 UTC on 27 Dec: session 1 %, week 30 %, week for Fable 32 %, about 4 points of the week used in the 2.5 hours before. The report proposes six slices and defaults of slow at 80 % and hold at 95 %. The build is handed in after the hold and cancel feature lands, because both change how a worker is admitted. Sent to the curator on 27 Dec as a first feature for Claude workers: the reading and policy, one admission for every start, an attempt ended by the allowance that is not charged, and the hold on the roster. Decided: slow at 80 %, hold at 95 %, in the user config; a missing reading means slow. Left for a second feature: Codex readings, deferring the foreman, curator and lead, and a timed resume. The first feature landed on 27 Dec at 03:33 UTC, 80 minutes after hand-in (ADRs 0059 and 0060): settings `allowance.claude.slowPercent` and `holdPercent` in the user config, the reader, one admission on every start, uncharged allowance endings, and `allowanceHold` on the roster. It has not yet met a real limit; the first worker start after the landing is its first real reading. The Codex side and the timed resume are still to send. The first real reading came at 03:37 UTC with the next planner start: session 28 %, week 34 %, week for Fable 33 %, no hold, written to `allowance.json` in the state directory, readable only by you.",
-      "progress": { "done": 1, "of": 2 }
-    },
-    {
-      "id": "codex-workers",
-      "title": "Workers move to Codex as the Claude allowance runs out",
-      "stage": "next",
-      "theme": "floor",
-      "kind": "evaluation",
-      "summary": "Every worker is Claude Code on one subscription, so the floor stops at its limit. First prove that a Codex session can do a worker's job under the factory's rules, then plan how workers move from one subscription to another.",
-      "detail": "Asked by the owner on 27 Dec, as the next thing after the driver command and the one-command approval. The seam is the agent adapter (`AgentAdapter`), which has only the Claude Code adapter and a stub today. Sent to the curator the same day as a spike in two parts. Part 1 is evidence on ten points: the launch, isolation from the owner's own Codex setup, how a role's permissions map onto Codex's sandbox, MCP servers and skills, the report and the transcript, resuming a session for a warm implementer, folder trust, the sign-in folder, what a refused request looks like and whether the allowance can be read, and one real implementer step with a review by a second Codex session. Part 2 is a plan in slices for the owner to decide on: where the second harness is declared, what triggers the move and the move back, what happens to a warm session, which roles may move, and the risk that the Codex subscription also carries the foreman, the curator and the lead. It reports to `spikes/codex-workers/REPORT.md`. Handed in on 27 Dec with a cap on the live trial, set by the driver: the owner's personal Codex subscription only, 8 prompts across at most 4 sessions, and no paid API credit. A work installation is left out: Codex through a company gateway is a later question. The spike merged on 27 Dec (44.4 min of floor time) with a plan in 12 slices and no proof: it sent no prompt, because the personal Codex home sends its `AGENTS.md` to the model and loads its `.env`, and no launch flag turns either off. Its findings from the source and passive probes: no role is ready, planner and reviewer are nearest, checks must run outside Codex's sandbox, the spiker has no equivalent, and the curator, foreman and lead already run on a Codex subscription that workers might share. The owner's decision the same day: no Codex home for the factory only. Codex takes the same route as Claude, a personal login on the personal side and the gateway on the work side. A follow-up spike was sent for an offline probe against a fake model server, with no login and no prompt. The offline probe merged on 27 Dec (107.1 min of floor time; its first three steps refused to start the installed program until the driver allowed it). With the real 0.180.0 program and `gpt-5.5` against the fake server it showed: the launch and the role text reach the request, a launch leaves `config.toml` unchanged, a `PreToolUse` hook blocks only with its exact trusted hash and `onFailure=\"block\"`, the sandbox profiles hold for shell commands but not for an MCP server, a session resumes by an ID learned after the start and keeps its old role text, and eight endings were recorded. No launch setting keeps the home's `AGENTS.md` from the model or stops Codex from loading the home's `.env`; a shell policy only hides `.env` values from tool commands. The planned model `gpt-6.2-sol` ran no command, because it needs a companion program that was not allowed. The live trial waits for the owner's word on both home files.",
-      "needsOwner": true,
-      "sources": [{ "label": "Spike report", "path": "../../spikes/codex-workers/REPORT.md" }, { "label": "Allowance spike", "path": "../../spikes/usage-allowance/REPORT.md" }]
-    },
-    {
-      "id": "spike-reads-records",
-      "title": "A spike can read the factory's recorded merges",
-      "stage": "later",
-      "theme": "floor",
-      "kind": "fix",
-      "summary": "A worker cannot read the project database or list the merge logs, so an order that measures the factory's own history blocks until someone runs its script by hand.",
-      "detail": "It happened twice. On 26 Dec the order that split a test file needed timings from the newest merge log, and on 27 Dec the task cache spike wrote a replay script that it could not run against the database. Both times the numbers were produced outside the worker and sent as a reply. A read-only export of the landings and their logs, made by `sf` for a spike, would close this without widening what a worker may read."
-    },
-    {
-      "id": "external-route",
-      "title": "Words a model wrote enter as external and wait for your Hand in",
-      "stage": "done",
-      "theme": "driver",
-      "kind": "fix",
-      "summary": "`sf curate new --external` stores that a request's text is not your own, and every draft of it waits for your Hand in, as ADR 0046 decided.",
-      "detail": "ADR 0046 was accepted on 26 Dec, and the order that built the flag was cancelled the same day with the driver work. On 26 and 27 Dec a driver session, delegated as owner, wrote every request itself and sent it through the owner's route; three single-order drafts were handed in by the factory before anyone read them. Sent to the curator on 27 Dec. Open for you: whether a delegated driver may also press Hand in. Merged on 27 Dec at 03:57 UTC, 21 minutes after hand-in. `sf curate new --external` records the request's origin, every draft of an external request waits for Hand in, `sf curate list --json` shows `requests[].origin`, and the driver skill names the route.",
-      "sources": [{"label":"ADR 0046","path":"../adr/0046-external-requests-wait-for-hand-in.md"}]
-    },
-    {
-      "id": "hold-order",
-      "title": "A command that holds a work order",
-      "stage": "done",
-      "theme": "floor",
-      "kind": "feature",
-      "summary": "`sf hold <order id>` makes an order wait, started or not, and stops its running worker. `sf release` lets it go on. With `--until <order id>` it waits for that order to merge.",
-      "detail": "On 26 Dec every open order had to wait behind the move of the full suite to the merge. The lead cannot make a started order wait, so the holds were written into the project database by hand as wait rows, and two worker terminals were killed with `hc kill`, which cost each order an attempt. `sf release` does not clear those rows. The command must record who held the order, show the hold on the roster, end the running attempt without counting it, and leave an order that is already in its merge alone. Sent to the curator on 26 Dec with `cancel-order` as one feature of five slices: stopped attempts that cost no retry, `sf hold` with `--until` and `sf release`, `sf cancel`, holds on the roster, and `sf retire-task` for a failed task that later tasks superseded. The draft waits for the three orders of `block-says-what-to-do`, which change the same files. Handed in on 26 Dec once those three had merged; it runs on a feature branch. Landed on 27 Dec at 02:08 UTC, two hours after hand-in: `sf hold [--until]`, `sf release`, `sf cancel` and `sf retire-task` (ADRs 0056 to 0058). The landing's tester-fixer fixed older tests that did not expect the new column and the stopped result before the suite ran."
-    },
-    {
-      "id": "block-says-what-to-do",
-      "title": "A blocked order says what you must do, and offers the merge first",
-      "stage": "done",
-      "theme": "desk",
-      "kind": "fix",
-      "summary": "A block names your next step. When only you can merge an order, its reason gives `sf merge <order id>`, the desk shows Merge before the reply box, and a reply no longer sends the foreman to try its own merge again.",
-      "detail": "On 26 Dec the review order blocked with \"only the owner merges it\" and no command. Two replies, \"approved\" and \"merge is approved\", each reopened the order, woke the foreman, and ended in the same block. A reply is never taken as approval of a merge. Handed in on 26 Dec as three work orders: the owner-only merge block with `ownerAction` in the roster, the next step on every other block, and Merge first in the desk. The lead did not apply the precedence, so the first order was held by a block until the six orders of the feature line merged. It was resumed on 26 Dec with a new plan, and its merge tests go in a file of their own. The first order merged on 26 Dec with `ownerAction` in the roster (ADR 0055). Its first suite run failed three tests; a tester-fixer with the failing lines in its brief fixed them, the review approved, and the second run landed it, eight minutes after the failure and with no step from the owner. All three orders merged on 26 Dec, 45 minutes after the first was resumed.",
-      "progress": { "done": 3, "of": 3 },
-      "waitsFor": ["feature-line"]
-    },
-    {
-      "id": "cancel-order",
-      "title": "A command stops a work order",
-      "stage": "done",
-      "theme": "floor",
-      "kind": "fix",
-      "summary": "Stopping the Bun spike took a reply telling the foreman to block it, ending a terminal by hand, and a change to one database row.",
-      "detail": "Part of the feature drafted on 26 Dec under `hold-order`. Also seen that day: an order held by a reply lost its planner, and the failed task then stopped the review until the foreman ran the obsolete task again. Landed with `hold-order` on 27 Dec.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     },
     {
       "id": "allowed-commands",
@@ -386,32 +230,14 @@
       "stage": "later",
       "theme": "floor",
       "kind": "fix",
-      "summary": "A worker's allow list refuses harmless read-only commands, and the worker finds out by trying.",
-      "detail": "Allow a few read-only git commands, and tell each worker at its start what runs for its role. Open: whether `tr` and `wc` join the list.",
+      "summary": "A Codex worker cannot read its own full diff or Git refs, `git -C <folder>` is refused, and a long `churn check` gives it no progress. A worker finds out what is refused by trying.",
       "needsOwner": true,
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "reviewer",
-      "title": "A reviewer from a second model family",
-      "stage": "later",
-      "theme": "proof",
-      "kind": "feature",
-      "summary": "A second model reads the change and returns one checked verdict. Until then the checks are the only sign-off of an automatic merge.",
-      "detail": "On the fastify trial the checks passed a fix that fails one case of the maintainers' test, and a change that no test needs.",
       "sources": [
-        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
-        { "label": "ADR 0026", "path": "../adr/0026-the-foreman-is-pi-run-per-event.md" }
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
       ]
-    },
-    {
-      "id": "failed-check-brief",
-      "title": "A fix for a failed check is told which tests failed",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "fix",
-      "summary": "When a check fails at the merge, the fix task's brief and `sf check` show the failing lines and the whole log's path, not only the end of the log.",
-      "detail": "On 26 Dec three merges failed the `test` check. Each fix worker saw the last 40 lines of the log, which are the last package passing, while the failures were hundreds of lines earlier. One fix was a guess, the merge failed again, and the foreman blocked the order asking for the full log. Each blind round costs a suite run of about six minutes. Handed in on 26 Dec as `sf/show-early-check-failures-in-fix-briefs`. Merged on 26 Dec, 18 minutes after hand-in."
     },
     {
       "id": "hold-to-files",
@@ -420,25 +246,12 @@
       "theme": "proof",
       "kind": "fix",
       "summary": "On fastify a worker changed a file outside its order's scope. The foreman said so and merged.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "checks-environment",
-      "title": "A check gets only the variables it needs",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "fix",
-      "summary": "A check inherits a short environment and the names it declares. It still runs as you, with your files and the network in reach.",
-      "sources": [{ "label": "ADR 0095", "path": "../adr/0095-limit-check-environments-and-order-worktree-hooks.md" }]
-    },
-    {
-      "id": "git-hooks",
-      "title": "Churn's Git runs no hooks in order worktrees",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "fix",
-      "summary": "A hook that a worker edits does not run at Churn's own Git calls. Git that a check starts itself is not covered.",
-      "sources": [{ "label": "ADR 0095", "path": "../adr/0095-limit-check-environments-and-order-worktree-hooks.md" }]
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     },
     {
       "id": "check-edits-files",
@@ -447,7 +260,12 @@
       "theme": "proof",
       "kind": "fix",
       "summary": "A check that edits tracked files changes the tree for the checks after it, while their proofs still name the commit.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     },
     {
       "id": "push-gate",
@@ -455,18 +273,14 @@
       "stage": "later",
       "theme": "proof",
       "kind": "feature",
-      "summary": "Merges to main need no one. `sf push` is the only command that pushes, and the roster shows how far main is ahead of the remote and which orders those commits are.",
+      "summary": "Merges to main need no one. `churn push` is the only command that pushes, and the roster shows how far main is ahead of the remote and which orders those commits are.",
       "detail": "It needs a remote first.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "linux-runner",
-      "title": "A Linux runner on a second machine, used only while hc reaches it",
-      "stage": "later",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "The factory accepts only a macOS runner on the machine it runs on. A runner may be Linux on another machine that `hc` knows, and the factory checks that `hc` reaches that machine before it plans any work onto it.",
-      "detail": "Asked by the owner on 27 Dec. The machines are joined over Tailscale, so a machine is gone when that link drops. The factory never asks Tailscale: the only test of a machine is what `hc` reports, the `state` of `hc machine ls --json` and whether a call to the machine answers. A machine that `hc` does not reach gets no new work, and the plan is made without it. Decided by the owner on 27 Dec: an attempt or a check that was running on a machine when it drops counts as lost, and it is retried on a machine that `hc` still reaches. Found the same day in a trial on the owner's second machine (Ubuntu under WSL2, x86_64, 20 cores, 39 GB, reached with `hc run --on`): `packages/definition/src/unsupported.ts` rejects a runner whose `platform.os` is not `macos` and one whose `arch` differs from the local machine, so the factory's own definition does not load there and 186 tests failed. Install took 1 s and the typecheck 2 s. A second run, with the declared architecture changed in a throwaway copy, passed all 223 tests of the five small packages. In `@sf/sf` 595 tests passed and 23 failed before a 20 minute cap, so the suite gave no time to compare with the first machine's 6 minutes. Two causes: Node 24.12.0 prints an experimental warning for SQLite on stderr that 24.20.0, the pinned version, does not, which breaks tests that compare a command's output; and with no `pi` the curator tests each wait 180 s and fail. So the second machine needs the pinned Node and `pi` before its checks can be trusted. That machine has git, Node 24.12.0, npm, `wt` and Claude Code; it has no `pi` and no `sqlite3`, and no model sign-in. The checks need no sign-in and are where the compute goes, so they are the first work to move. Plain `ssh` from the first machine is refused; the code reached the second as a git bundle through `hc exec`. A runner already declares `x-sf.machine`, which is `local` today. The project home spike covers the design on paper (`project-home`)."
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     },
     {
       "id": "pull-request-route",
@@ -484,7 +298,12 @@
       "theme": "recovery",
       "kind": "fix",
       "summary": "With no `hc` program, a call of the driver waits for ever. Found by the Bun spike, and true on Node for the event path.",
-      "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
+      "sources": [
+        {
+          "label": "Bun spike report",
+          "path": "../../spikes/bun-port/REPORT.md"
+        }
+      ]
     },
     {
       "id": "signing-key",
@@ -493,167 +312,12 @@
       "theme": "recovery",
       "kind": "fix",
       "summary": "A key that asks for a passphrase or a touch stops a merge or an attempt's start at the 2 minute limit.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "run-metrics",
-      "title": "Time, tokens, skills and check runs for each task",
-      "stage": "later",
-      "theme": "desk",
-      "kind": "feature",
-      "summary": "A view of what each task cost: how long it took, the tokens used, the skills called, and how many times the checks ran."
-    },
-    {
-      "id": "roster-request-states",
-      "title": "The desk keeps a request visible until you act",
-      "stage": "later",
-      "theme": "desk",
-      "kind": "feature",
-      "summary": "A request shows while the curator runs. It should stay as \"Has questions\" or \"Draft waits for hand-in\" once the curator is done."
-    },
-    {
-      "id": "blocked-notice",
-      "title": "You hear of a blocked order with the roster closed",
-      "stage": "later",
-      "theme": "desk",
-      "kind": "fix",
-      "summary": "The roster is an overlay, so nothing tells you about a blocked order after it closes.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "draft-revise-ui",
-      "title": "Revise a waiting draft from the desk",
-      "stage": "later",
-      "theme": "desk",
-      "kind": "fix",
-      "summary": "A waiting draft can be revised only from the command line, with `sf curate answer`.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "worker-space",
-      "title": "Factory workers show under their space",
-      "stage": "later",
-      "theme": "desk",
-      "kind": "fix",
-      "summary": "A worker's terminal starts with no parent and no space label, so it does not appear under its space in herdr-app.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "layout-choice",
-      "title": "Choose between the carbon and opus layouts",
-      "stage": "later",
-      "theme": "desk",
-      "kind": "idea",
-      "summary": "Two agents each designed a layout. Carbon is in main and in use. Opus sits uncommitted in its worktree until you decide.",
-      "needsOwner": true
-    },
-    {
-      "id": "end-of-line-checks",
-      "title": "Run the full test suite once, at the merge",
-      "stage": "done",
-      "theme": "speed",
-      "kind": "feature",
-      "summary": "A worker proves its step with the typecheck and the test files it names. The full suite runs once for each order, at the merge, one order at a time.",
-      "detail": "Measured on 26 Dec: 121 full-suite runs for 51 orders, 95 of them by workers. Implementers ran for 10.7 hours and 6.5 of those were the suite. Up to four suites ran at once on 12 cores, the load average reached 101, and timing tests then failed from load. Both orders merged on 26 Dec, with ADR 0048. A break found at the merge costs a fresh implementer attempt.",
-      "progress": { "done": 2, "of": 2 },
-      "sources": [{ "label": "ADR 0048", "path": "../adr/0048-named-tests-at-the-station-full-checks-at-merge.md" }]
-    },
-    {
-      "id": "warm-implementer",
-      "title": "A feature is one order: one plan, one warm implementer, one review",
-      "stage": "done",
-      "theme": "speed",
-      "kind": "feature",
-      "summary": "Each slice of a feature paid for its own planner, about three cold implementers and its own review. A feature is now one work order whose implementer keeps its context from step to step.",
-      "detail": "On 27 Dec the same seven-slice feature was built twice from one brief: the floor took 74 minutes and 75 worker-minutes in 35 starts, and one Sonnet worker outside the factory took 18 minutes. A quarter of the floor's worker time went to per-slice planners. Landed the same day, built outside the factory in 47 minutes by one warm implementer and reviewed by the driver session. A newly handed-in feature is one order on one branch: one planner for all of it, implementer steps that resume one Claude session, one cold review of the whole diff, then the tester-fixer in the same warm session, then the unchanged full gate. A standalone order's implementer steps resume the session too. A step starts cold after a failed step or past 80 % of the context or the minutes. A feature with a spike slice and every feature handed in before keeps the slice route. `sf timing [<feature or order>] [--json]` reports floor time, minutes and runs by role, handoffs, the final gate and changed lines. Checked with the real Claude CLI in print mode only: no real worker has yet run on the new route. Next cuts, once this is measured: fixed steps with no foreman turn, and parallel parts for large features.",
-      "sources": [{ "label": "ADR 0063", "path": "../adr/0063-one-plan-and-warm-implementers-for-a-feature.md" }]
-    },
-    {
-      "id": "feature-line",
-      "title": "Implementers write code only, a reviewer reads each order, and one test line proves each feature",
-      "stage": "done",
-      "theme": "speed",
-      "kind": "feature",
-      "summary": "An implementer runs no test and hands off after the typecheck. A reviewer reads each order's change and sends findings to a new implementer. Slices land on a feature's branch, a tester-fixer ends the feature, and the merge into main runs the full suite for it. Each project has one test line, where merges into main and the tester-fixer's test runs take turns.",
-      "detail": "Decided on 26 Dec. That day an order took 84 minutes from hand-in to merge, 60 of them waiting for a first worker, because the limit of two workers guards against overlapping suites. Of the recorded test proofs, 120 passed and 3 failed; the typecheck takes under a second. The reviewer only reads, so it costs inference and not the machine's compute, which is the bottleneck. The tester-fixer always runs for a feature and runs for a standalone order only when the line fails. Features that are ready at once wait for each other in the merge queue. Costs: a break is found later and across several slices, and nothing of a feature reaches main until all of it does. ADRs 0049 to 0053 record the decisions, the parts of earlier ADRs that they replace included; 0051 is accepted and the others are proposed. Handed in on 26 Dec as six work orders: the review, tests off the station, the test line, the feature branch, the tester-fixer, and the roster with ADR 0049. A factory floor is one project, so each project has its own test line. These six land on main through the gate of ADR 0048, one suite run each. The review merged first, so the other five are each read by the reviewer before they land. Merged on 26 Dec: the review (ADR 0049), the test line (ADR 0050) and tests off the station (ADR 0051), so the last order takes the next free ADR number. The feature branch (ADR 0052) merged on 26 Dec as the fourth. Its first merge failed ten of its own new tests, which no implementer had run; a fix and a second suite run landed it. The tester-fixer (ADR 0053) merged on 26 Dec as the fifth, on its third suite run: its new tests failed twice at the merge, and the second fix needed the failing tests read from the log by hand. From here a handed-in feature goes on a feature branch. The sixth merged on 26 Dec, about five hours after the hand-in, and shows each feature in `sf roster --json` and in herdr-app's roster as one group: the slices landed, the tester-fixer and the place in line (ADR 0054, proposed). First use, the same evening: the first slice of the faster-tests feature was built, reviewed and landed on its feature branch in about ten minutes, ran no test, and did not wait for a suite that was running on the test line.",
-      "progress": { "done": 6, "of": 6 }
-    },
-    {
-      "id": "review-survives-rebase",
-      "title": "A review still counts after the merge rebases the change",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "fix",
-      "summary": "The merge rebases an order onto main and then asks whether the reviewer approved this change. If main changed lines next to the order's edits, the answer is no, and the order needs a second review of the same edits.",
-      "detail": "Seen on 26 Dec on `sf/take-tests-off-the-implementer-station`: the reviewer approved, the owner's merge rebased the branch, and the merge refused with \"the change needs a new review\". A third reviewer attempt approved the same edits and the second merge landed. The cause is in `changeId` in `packages/sf/src/review.ts`: it hashes the diff with `git patch-id --verbatim`, which counts the unchanged lines around each edit. Decided on 26 Dec: the identity is the added and removed lines of each file, so a clean rebase keeps the approval and any edit of the change still needs a new review. The full suite at the merge proves the change against its new neighbours. An approval stored under the old identity is read once more. Sent to the curator on 26 Dec. Merged on 26 Dec, nine minutes after hand-in.",
-      "sources": [{ "label": "ADR 0049", "path": "../adr/0049-a-review-approves-each-change.md" }]
-    },
-    {
-      "id": "task-cache-spike",
-      "sources": [{ "label": "Spike report", "path": "../../spikes/task-cache/REPORT.md" }],
-      "title": "Measure a package task cache at the merge",
-      "stage": "done",
-      "theme": "speed",
-      "kind": "evaluation",
-      "summary": "A spike would replay the merges of 26 Dec through Turborepo's hashes to count how many test runs a shared cache would have skipped, and what adopting it costs.",
-      "detail": "Turborepo shares its local cache across the worktrees of one repository by default. Of the 48 orders merged on 26 Dec, 10 touched no package and would have passed the merge without a test run; the other 38 rerun `@sf/sf`, which is 218 of the suite's 261 seconds as one task. The spike would also estimate what splitting that package's tests into several tasks would gain, and compare Nx on paper. Its work order, `sf/measure-turborepo-s-savings-at-the-merge`, was cancelled on 26 Dec before any task started, so there is nothing on a branch. It was to follow the move of the full suite to the merge. Handed in again on 27 Dec as `sf/measure-package-test-cache-savings-at-th`, now that the full suite runs only at the merge. Its replay of the 72 landings from 26 Dec to 04:00 UTC on 27 Dec: 15 would have skipped `@sf/sf`, and 5,523 of 18,399 recorded test seconds would have been skipped. The spiker could not read the project database, so the replay was run for it by hand. The spike merged on 27 Dec. Its recommendation: build no test cache now. With the tests' outside inputs in the key, `@sf/sf` would still rerun on 62 of 72 landings; the modelled saving is 26 % of summed test seconds, not of landing time; and a cache needs a new ADR that lets a merge reuse a result it did not run. Worth a new look once the tests that read the live repository are apart from what is cached."
-    },
-    {
-      "id": "sf-tests-102",
-      "title": "Speed up the sf test suite",
-      "stage": "running",
-      "theme": "speed",
-      "kind": "fix",
-      "summary": "The tests of `packages/sf` are most of every check. Each order runs them twice, in the worker's `sf check` and again at the merge, and merges wait in line behind each other's run.",
-      "detail": "Measured on 26 Dec from merge logs: 218 s for the `@sf/sf` suite with nothing else running and 421 s with three workers busy, against 41 s for the six other packages together. The time is spread: 76 tests take over 5 s, and the slowest 22 are only 30 % of the total. The profiling spike was stopped on 26 Dec before it wrote a report, because the full suite now runs only at the merge and the task cache was to be measured first, a spike that has since been cancelled too; its unfinished script is in the worktree of `sf/profile-the-slow-sf-sf-test-suite`. Still open: profile one typical 10 s test to find the shared cost, list the tests that assert on wall-clock time, and send the fixes as small orders ranked by the seconds they save. Target: well under half, with no test removed or weakened. The profiling spike was handed in again on 26 Dec as `sf/profile-sf-sf-tests-and-rank-fixes-by-me`: it reads the recorded merge logs, runs single test files only, and reports to `spikes/sf-tests/REPORT.md`. The spike merged on 26 Dec. `merge.test.ts` alone sets the package time: it runs as one file for about 217 s. Splitting it in three is modelled at 218 s to 133 s; replacing fixed sleeps and two test-only limits saves 1 to 8 s more. The runner's concurrency is not worth changing, and a target under 109 s is not supported. The suite also grew during the day, to 324 s for the package. Sent to the curator on 26 Dec as a feature of three slices: the split, the waits, and a shorter stopped grace under test. Handed in on 26 Dec; the split landed on the feature branch first. `feature-landing.test.ts`, new that day, sums 212 s and would be the longest file after the split, so its own split in three was sent to the curator as a separate order. Both splits and the wait fixes merged on 26 Dec. The package went from 322 s to about 224 s at the merge. No single file sets the time now: the tests sum to about 1,920 s of work over 11 slots, so the next gain is in what each test costs (setup, `git`, process starts), which the profile report measures in its step 3.",
       "sources": [
-        { "label": "Profile report", "path": "../../spikes/sf-tests/REPORT.md" },
-        { "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
       ]
-    },
-    {
-      "id": "spike-checks",
-      "title": "A spike step does not run the full check",
-      "stage": "later",
-      "theme": "speed",
-      "kind": "fix",
-      "summary": "The Bun spike was cut into six sessions, each ending with the install, the typecheck and all tests, though a spike only adds files under `spikes/`.",
-      "sources": [
-        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
-        { "label": "ADR 0036", "path": "../adr/0036-a-spiker-runs-spikes.md" }
-      ]
-    },
-    {
-      "id": "turborepo",
-      "title": "Turborepo runs the repository's tasks",
-      "stage": "done",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "The root scripts run each package in turn with `npm run --workspaces`. Turborepo becomes the task runner, with a stated place for new projects beside `packages/`.",
-      "detail": "Asked by the owner on 27 Dec, because more projects and functions will be added. Sent to the curator the same day. It is the task runner only: no declared check takes a result from Turborepo's cache, which the task cache spike advised against and which would need an ADR of its own. Telemetry is off and there is no remote cache. No package is moved or renamed; the rename to Churn follows. Merged on 27 Dec, 23 minutes after hand-in, with `turbo` 2.11.17 pinned. Workers cannot reach the npm registry or the documentation, so the driver added the dependency and supplied the release's flags. The `test` check at its merge took 398 s, against 354, 374 and 365 s for the three landings before it, with two other workers running; that is under the 411 s at which the concurrency would be looked at again. New projects go under `apps/*`. Two follow-ups were sent the same day: `turbo.json` becomes a protected path, and `sf` stops a check with SIGTERM before SIGKILL on every path, because a Turborepo task outlives a SIGKILL of the check's process group.",
-      "sources": [{ "label": "ADR 0066", "path": "../adr/0066-run-workspace-tasks-with-turborepo.md" }, { "label": "Task cache spike", "path": "../../spikes/task-cache/REPORT.md" }]
-    },
-    {
-      "id": "work-model-routing",
-      "title": "A work installation runs its workers through LiteLLM",
-      "stage": "done",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "A work installation must use the company gateway and API credits for its workers and its pi roles. The side guard left this out.",
-      "detail": "Split from `profiles` on 27 Dec. The side is declared and guarded; what a work side changes about sign-in and models is not built. Yours to give: the LiteLLM address and which models it serves, where Fable is not offered. Keys stay out of the repository. On 27 Dec the owner chose two installations on one machine, set up by hand: personal with its configuration and project homes in `~/Desktop/personal/churn` and state in `~/.local/state/churn`, work in `~/Desktop/Workspaces/churn` and `~/.local/state/churn-work`, and a `churn` command on the PATH that picks one by folder. The work installation is empty, and its account has no `env`, so a Claude worker there would use the personal subscription: nothing is onboarded on it until this item is built. Two findings for the build: a pi run gets only a link to the account's `auth.json`, so the `models.json` in `~/.pi/agent-work` does not reach it; and no command creates a second installation or the picking command, which are not in the repository. The owner's rule on 27 Dec: the work side goes through the gateway and its token, and cannot use a subscription. It merged the same day as one order (ADR 0071, proposed), in 35.5 min of floor time for 1,443 changed lines: a work Claude worker and the pi roles start only on the account's gateway route and token, a work account is never held on a subscription allowance, `churn reconcile` and the dashboard name what is missing, and work onboarding takes the pi models from `piModels` on the account. On the owner's work installation the account's settings pass, and only `piModels` is missing, which the owner will name. No real call through the gateway has been made by a factory worker. Next: `churn driver`, which starts a driver session with the factory's instructions, on Fable for personal and Opus for work.",
-      "needsOwner": true,
-      "sources": [{ "label": "ADR 0068", "path": "../adr/0068-admit-repositories-by-installation-side.md" }]
-    },
-    {
-      "id": "profiles",
-      "title": "The factory tells a work setup from a personal one",
-      "stage": "done",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "One machine holds both. A personal factory runs on the subscriptions; a work factory runs through LiteLLM on API credits. Today nothing tells the two apart.",
-      "detail": "Each factory declares which setup it is, and that decides the sign-in and the models for its workers and for the pi roles. Personal: Claude Code on the subscription, and pi on the Codex login. Work: LiteLLM and API credits, where Fable is not offered. The factories also share one memory server and one state directory today, and a personal sign-in must never be used in a work tree. Until this lands, no work repository gets a factory or a memory marker. Yours to give: the LiteLLM address and which models it serves. Keys stay out of the repository. Sent to the curator on 27 Dec as a guard: an installation declares its side in the owner's configuration, and a repository that is not registered and inside the side's trees is refused before anything is stored. Model routing through LiteLLM is left out until the owner gives the address and the models. The hand-in waits for the rename to land. The guard merged on 27 Dec as the first order under the new name, 41 minutes after hand-in, 2,198 lines in one order with eight implementer steps (ADR 0068). An installation declares `side: work` or `side: personal` in the owner's configuration. With a side, a repository runs only when it is registered and inside a tree that allows its account, each command refuses before it stores anything, the `pi` roles use the sign-in in the account's `piSignInDir`, and a worker no longer inherits `GH_TOKEN`, `SSH_AUTH_SOCK` or `PI_CODING_AGENT_DIR`. Without a side everything works as before and each command prints a warning. It guards against mistakes and does not isolate two sides that share one OS user. This installation has no side yet: declaring one needs a `pi` sign-in folder named in the account, which is the owner's to choose. Model routing through LiteLLM is the item `work-model-routing`.",
-      "needsOwner": true,
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "loader-warnings",
@@ -661,52 +325,14 @@
       "stage": "later",
       "theme": "setup",
       "kind": "fix",
-      "summary": "A `.factory/` may declare gates and `setupCommands` that this runtime never runs, and the loader's warnings are never shown. `sf start` shows the warnings, warns about gates, and either runs `setupCommands` in a new worktree or refuses them.",
+      "summary": "A `.factory/` may declare gates and `setupCommands` that this runtime never runs, and the loader's warnings are never shown. `churn start` shows the warnings, warns about gates, and either runs `setupCommands` in a new worktree or refuses them.",
       "detail": "From the Open Factory Spec spike of 26 Dec, its first two recommendations. This factory declares no gate, so nothing is wrong today; the risk is a factory that expects a human pause and gets none. Needs an ADR to record that the gates of ADR 0007 are not active.",
-      "sources": [{"label":"Spike report","path":"../../spikes/open-factory-spec/REPORT.md"}]
-    },
-    {
-      "id": "register-factory",
-      "title": "A command registers a factory",
-      "stage": "done",
-      "theme": "setup",
-      "kind": "fix",
-      "summary": "The second repository was added to the user config by hand, and folder trust is checked only at an order's first start.",
-      "detail": "Landed on 27 Dec as `sf onboard <repo> [--id <id>] [--account <name>] [--yes]`, a static command with no model. It checks the machine, the repository, the account and the folder's trust, shows one summary and asks once. Then it writes the starter `.factory/` from `packages/sf/assets/starter-factory/`, commits only that path on the local default branch, registers the factory in the user config, and hands in one planned order, `<id>/adapt-the-factory`, which replaces the starter's placeholder checks and stops for the owner's merge. At that merge the checks that the landing commit declares are run on that exact commit (ADR 0062). The floor took 74 minutes from hand-in to landing for seven slices. Not yet run against a real second repository.",
       "sources": [
-        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
-        { "label": "ADR 0061", "path": "../adr/0061-bootstrap-a-factory-from-a-static-starter.md" },
-        { "label": "ADR 0062", "path": "../adr/0062-prove-check-changes-from-the-landing-commit.md" },
-        { "label": "Onboarding guide", "path": "../ONBOARDING.md" }
+        {
+          "label": "Spike report",
+          "path": "../../spikes/open-factory-spec/REPORT.md"
+        }
       ]
-    },
-    {
-      "id": "slug-collision",
-      "title": "Two repositories cannot collide on an order id",
-      "stage": "later",
-      "theme": "setup",
-      "kind": "fix",
-      "summary": "Two repositories with the same factory id and order slug collide today. Per-project state removes the cause.",
-      "waitsFor": ["per-project-state"],
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "fold-journal",
-      "title": "Fold `packages/journal` into `packages/sf`",
-      "stage": "later",
-      "theme": "setup",
-      "kind": "fix",
-      "summary": "The journal package is now three small functions.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "pi-codex-login",
-      "title": "pi signs in with Codex in place of the Anthropic API key",
-      "stage": "done",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "The foreman, the curator and the lead run on pi with an Anthropic API key, paid per token. A Codex login would put them on a subscription.",
-      "detail": "The foreman and the curator run on `openai-codex/gpt-6.2-sol` and the lead on `openai-codex/gpt-6-luna`. Two small orders went from request to merge on them in 17 minutes. The lead had nothing to rank in that test, so its first real run comes with the driver slices. This is the personal half of telling work from personal."
     },
     {
       "id": "wide-mechanical-change",
@@ -716,278 +342,82 @@
       "kind": "fix",
       "summary": "A rename across 98 files could not be drafted: the curator names every file, at most ten for a slice, and has five minutes for a run.",
       "detail": "Seen on 27 Dec with the rename to Churn. The curator cut a search and replace of 188 lines into twelve slices with temporary links between them, then said the owner should make the edit. A larger request ended twice at the five minute limit while the curator read where each name lives. A change that one command makes, and that the typecheck and the suite prove, needs a route that names a pattern and a proof in place of a list of files.",
-      "sources": [{ "label": "ADR 0067", "path": "../adr/0067-the-factory-is-named-churn.md" }]
-    },
-    {
-      "id": "rebrand-churn",
-      "title": "Rebrand the software factory as Churn ±",
-      "stage": "done",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "The factory takes the name Churn, the tagline \"Issues in. Diffs out.\", a ± mark in diff green and diff red, and a blunt voice that reads like a commit message.",
-      "detail": "The command becomes `churn` in place of `sf`, and the rename reaches the package scope, the state directory, the `SF_*` variables, the desk mods and this page. The write-up adds four words (a churn, `churnd`, hunk, net); the ADR vocabulary says work order and attempt today, so the new words need an ADR. Its description promises GitHub issues in and pull requests out, which the factory does not do yet: work is handed in by hand and nothing pushes. Three checks before launch are yours: trademarks, domains and handles, and the GitHub organisation and package names. On 27 Dec the owner said the rebrand must happen. It goes in before more repositories are onboarded, because the name is in the command, the package scope, the state directory, the `SF_*` variables and the `x-sf` keys of every `.factory/`, and each onboarded repository would have to be moved later. The owner confirmed the same day that Churn is the final name, with `churn` as the command, and that it is built with the project home, which changes the same places. It waits for that spike's report and for the move to Turborepo to land. Both landed, and on 27 Dec the owner asked for the rename, the project home and the work and personal guard to start. The rename went to the curator first and alone, because it touches about 1,180 places and any order beside it would conflict. The factory lands it on itself, so the request asks for old names to stay readable where stored state or a live process carries them, for one owner command that completes the switch on an empty floor, and for a later order that removes the old names. That route was dropped the same day. One compatibility order landed, then the curator could not draft the rename: a run of five minutes ended twice while it read where each name lives, and its limit of ten files for a slice does not fit an edit of 98 files. The owner said to do it outside the factory. The driver made the rename as one change on an empty floor, with no code that reads old names, and reverted the compatibility order. The command is `churn`, the scope `@churn/*` with the command in `packages/cli`, the variables `CHURN_*`, the key `x-churn`, and the state and configuration directories `~/.local/state/churn` and `~/.config/churn`. This repository's factory ID is `churn`. The installation was moved once by a script, after a full copy of the state as the way back. The full suite passed on the renamed tree apart from two tests that named the old layout, which were fixed. ADR 0067 records it. Left as they were: the checkout directory, the project key in `.ai-memory.toml`, the IDs of merged orders, and the old names in earlier ADRs, the plan and spike reports. The four product words are not adopted. The trial repository at factory-trials/fastify was removed from the factory the same day at the owner's word. Still yours: trademarks, domains and the GitHub organisation.",
-      "needsOwner": true,
-      "sources": [{ "label": "Brand write-up", "path": "../brand/churn.md" }]
-    },
-
-    {
-      "id": "own-line-view",
-      "title": "Our own terminal view of the line, in place of herdr-app mods",
-      "stage": "evaluate",
-      "theme": "desk",
-      "kind": "evaluation",
-      "summary": "The floor runs on `hc` and `sf`; herdr-app only draws what `sf roster --json` gives. Find out whether a terminal program of ours, such as `sf line`, should replace the factory mods.",
-      "detail": "For: it runs in any terminal (`hc attach`, a Herdr pane, ssh), it is TypeScript in `packages/sf` that the factory can build and test, and it has none of the mod limits (a mod in a hidden block never starts, one block cannot be restyled, shipped mods are replaced at every start, a worker can only run `herdr-app check`). Against: no native toasts, Dock badge or sounds, no mouse-first cards or composer form, and some window must still draw the terminals. On 27 Dec the owner tried a herdr-app layout built around the line (a strip, a trimmed sidebar, a Next list) and turned it down the same day: the herdr window stays for the driver, and the dashboard becomes the place that tracks the floor (item `floor-dashboard`). Weigh a terminal view against that dashboard once it is in use. The trial is on the local branch `ui/factory-line`; its `herdr-app/mods/sf-carbon-desk/line.js` turns orders and requests into line rows. A change of interface needs an ADR that supersedes that part of ADR 0025.",
-      "sources": [{ "label": "ADR 0025", "path": "../adr/0025-no-daemon-tables-events-herdr-app.md" }]
-    },
-    {
-      "id": "floor-dashboard",
-      "title": "The dashboard tracks the floor",
-      "stage": "running",
-      "theme": "desk",
-      "kind": "feature",
-      "summary": "`sf dashboard` serves a read-only local page for every factory on this machine: what needs the owner, the line with its stations, what landed and what it cost, the allowance, and what is next. The owner has yet to look at it in a browser.",
-      "detail": "Decided by the owner on 27 Dec after a trial of a herdr-app layout built around the line: the herdr window stays for the driver, and the floor is watched on the dashboard. The first version landed the same day as one work order in 31.5 minutes (2,253 changed lines): `sf dashboard [--port <n>]` on 127.0.0.1:4173, GET only, with the roadmap of each project and the onboarding guide moved in, and `npm run roadmap` retired. It reads the databases without a write lock and changes nothing; the owner acts through the driver or `sf`. No test proves how the pages look: narrow width, light and dark are the owner's to check. Next: what the owner wants changed after using it.",
-      "progress": { "done": 1, "of": 2 },
-      "sources": [{ "label": "ADR 0065", "path": "../adr/0065-a-read-only-local-dashboard.md" }]
-    },
-    {
-      "id": "project-home",
-      "title": "A project home outside the repository, with backups and more machines",
-      "stage": "next",
-      "theme": "setup",
-      "kind": "evaluation",
-      "summary": "A work repository cannot carry `.factory/`. Keep each project's declarations and state in a home outside any code repository, back it up, and let other machines take work from it.",
-      "detail": "Asked by the owner on 27 Dec. Sent to the curator the same day as a spike with six questions: what the factory keeps in a repository today, a layout for the home and how `sf` finds it, what replaces the protected-path rule, a backup and a restore drill, one home machine with compute machines against shared state, and a build plan with the ADRs it changes. The driver's starting view: the declarations become a git repository of their own, the SQLite state stays on one home machine and is backed up as a consistent copy, and other machines only run workers or the gate through `hc`. `profiles` is likely to become part of this. Decided on 27 Dec: the rename to Churn (`rebrand-churn`) is built with it. The spike merged on 27 Dec with a restore drill that passes. It recommends: a project home that is a Git repository for each factory, outside the code repository and the state directory, found through a `home:` entry in the owner's `config.yaml` and loaded from a commit the owner approved; one `sf backup` that holds the factory still and one `sf restore` that restores it paused; the factory run from a tagged release installed outside the checkout; two installations, work and personal, on separate machines or OS users, with only a signed release crossing from personal to work; and one main machine that keeps state and landing and sends only the gate's checks to another machine. Its build order: guard each side by configuration, then backup with the pause and restore, then releases, then the project home, then remote gates. Releases come before the home because the home needs several schema migrations. In the drill a plain copy of the database file kept 1 of 7 orders, since committed rows sit in the write-ahead log. Nothing ran across two machines, and no backup, restore, release or upgrade command exists yet. On 27 Dec the owner asked for the home to be built now, ahead of backups and releases, which the spike had put first, and for the rename to go first. The request went to the curator the same day and says that each migration must be safe on a factory that runs from the main checkout. The hand-in waits for the rename and for the work and personal guard. The home merged on 27 Dec as one order (ADRs 0069 and 0070, both proposed): `home:` in the owner's config, declarations loaded from the commit the owner approved, `churn home approve`, `churn home migrate` and `churn home relink`, `churn onboard --home`, attempts pinned to the order's home commit, and a first onboarding order that returns a patch for the home. Floor time 98.5 min for 4,479 changed lines; the first gate failed on one test of the migrated columns and the tester-fixer fixed it. The schema went from 33 to 36 on the running installation with no loss. This repository still runs from its committed `.factory/`; `churn home migrate` moves it. On 27 Dec the first outside repository was onboarded, and applying its patch took four commands by hand. The same day `churn home approve` learned to do it in one (ADR 0073, proposed; 41.7 min of floor time for 984 changed lines): it shows the finished patch and the checks it changes, asks once, applies and commits it in the home, runs the checks and approves the commit. The dashboard and the driver session name a waiting patch with that command. The owner approved the first one with it. Still to build: backup with the pause and restore, releases with an upgrade command, and remote gates.",
-      "needsOwner": true,
-      "sources": [{ "label": "Spike report", "path": "../../spikes/project-home/REPORT.md" }]
-    },
-    {
-      "id": "remote-cache",
-      "title": "A self-hosted Turborepo remote cache",
-      "stage": "evaluate",
-      "theme": "speed",
-      "kind": "evaluation",
-      "summary": "The owner asked on 27 Dec whether to self-host `turborepo-remote-cache` so that workers and worktrees share build and test results. It can be done, and it would save nothing today.",
-      "detail": "The server (ducktors/turborepo-remote-cache) is a Node program with local-folder, S3, GCS, Azure or MinIO storage; a client is pointed at it with `TURBO_API`, `TURBO_TEAM` and `TURBO_TOKEN`. Why it saves nothing now: the repository has no build step; the typecheck takes 1 to 2 s; Turborepo already shares its local cache across the worktrees of one repository on one machine, so a server adds only what a second machine would use; and ADR 0066 turns the cache off for `typecheck` and `test` so that every check runs on the commit that lands. The task cache spike found that a correct key would still rerun `@sf/sf` on 62 of 72 landings. Look again when both hold: an `apps/*` project has a real build, and a second machine runs checks (`linux-runner`). Then cache build tasks only. To settle first: a worker that may write to the cache can plant a result that a later run replays, and Turborepo's artifact signature is documented as an integrity check and not a security feature, so decide who may write (the server's JWT mode has separate read and write scopes) and whether the gate reads the cache at all. Reusing a test result at the merge still needs an ADR of its own. The local cache was measured on 27 Dec with the real tool, and the spike recommends leaving it off. It does cross worktrees: a cold suite took 354.2 s, and the same commit in a second worktree replayed in 1.04 s. A hit is not safe to trust: after a change in `contracts` the six packages that depend on it were replayed as passes, because the default hash has no edges between tasks, and three files outside the packages changed a test's result with no change of hash. `@sf/sf` is 314.5 of the 354 s and hit on 7 % of the landings that touched a package. Workers and merges run as one OS user, so any worker can write the cache. Landings that touched no package hit 98 % of the time. The quiet run also shows that Turborepo did not slow the gate.",
-      "sources": [{ "label": "Local cache spike", "path": "../../spikes/turbo-local-cache/REPORT.md" }, { "label": "ADR 0066", "path": "../adr/0066-run-workspace-tasks-with-turborepo.md" }, { "label": "Task cache spike", "path": "../../spikes/task-cache/REPORT.md" }]
-    },
-    {
-      "id": "bun-install",
-      "title": "`bun install` in place of `npm ci`",
-      "stage": "evaluate",
-      "theme": "speed",
-      "kind": "evaluation",
-      "summary": "The Bun spike was stopped before it measured the install, the one step where a larger gain is still possible. Measure that first, with 5 runs.",
-      "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
-    },
-    {
-      "id": "open-factory-spec-check",
-      "sources": [{ "label": "Spike report", "path": "../../spikes/open-factory-spec/REPORT.md" }],
-      "title": "Check the factory against the Open Factory Spec",
-      "stage": "done",
-      "theme": "setup",
-      "kind": "evaluation",
-      "summary": "Read the spec's repository again and compare it with what this runtime does: which parts of the spec it uses, which it leaves out, and which of its `x-sf` settings the spec now has a field for.",
-      "detail": "The schemas in `packages/definition/schemas` are copied from the spec's commit of 18 Dec, its newest on 26 Dec, and the spec is still at 0.2.0. That commit added hosting your own shared factory components. The copied schemas also cover imports, settings, automations, webhooks and benchmarks. The review task, the feature branch and the tester-fixer now being built are places to check against the spec's blueprint before they settle. Handed in on 26 Dec as the spike `sf/compare-the-runtime-and-factory-with-the`, which reports to `spikes/open-factory-spec/REPORT.md`. Merged on 26 Dec. The spec has not moved since the copy and nothing in it forces a change. The report found that the blueprint is declared more than it is run: gates and `setupCommands` have no reader at run time and loader warnings are never shown. Review fits the spec with `x-sf`; the feature branch, the always-run tester-fixer and the test line are outside it.",
       "sources": [
-        { "label": "Open Factory Spec", "path": "https://github.com/warpdotdev/open-factory-spec" },
-        { "label": "ADR 0004", "path": "../adr/0004-open-factory-spec.md" }
+        {
+          "label": "ADR 0067",
+          "path": "../adr/0067-the-factory-is-named-churn.md"
+        }
       ]
     },
     {
-      "id": "pstack",
-      "title": "pstack playbooks for workers",
-      "stage": "evaluate",
-      "theme": "floor",
-      "kind": "evaluation",
-      "summary": "A plugin of 22 playbooks and skills such as `tdd`, `blast-radius` and `interrogate`. Find out which improve a worker's result on real orders, and at what cost.",
-      "detail": "Also: whether an order's kind can choose the playbook, and whether `interrogate` can be the reviewer.",
-      "sources": [
-        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
-        { "label": "pstack", "path": "https://github.com/cursor/plugins/blob/main/pstack/README.md" }
-      ]
-    },
-    {
-      "id": "proof-driven",
-      "title": "Proof-driven work",
-      "stage": "evaluate",
-      "theme": "proof",
-      "kind": "evaluation",
-      "summary": "Write the proof first: an order's acceptance becomes a command that fails before the change and passes after it.",
-      "detail": "The repository's constitution and conventions drive which proofs an order gets.",
-      "waitsFor": ["constitution"],
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "constitution",
-      "title": "Conventions and a constitution at onboarding",
-      "stage": "evaluate",
-      "theme": "setup",
-      "kind": "evaluation",
-      "summary": "An onboarding step drafts a repository's rules by reading it, and the curator asks you the rest: principles, what the factory may decide alone, and what only you decide.",
-      "detail": "Each rule must be stated in a way a proof can test, because the curator writes an order's proofs from it.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "arch-reviews",
-      "title": "Architecture and reliability: reviews, evals and checks",
-      "stage": "evaluate",
-      "theme": "proof",
-      "kind": "evaluation",
-      "summary": "The checks prove that tests pass. Nothing judges structure or how a change fails. Sort the rules into checks a command decides, questions for a reviewer, and evals of the agents themselves.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "jsonl-parquet",
-      "title": "JSONL records with a strict schema in place of ai-memory",
-      "stage": "evaluate",
-      "theme": "memory",
-      "kind": "evaluation",
-      "summary": "The factory writes its own records as JSONL, checked against a schema, and converts them to Parquet for queries.",
-      "detail": "Reasons to look: in nine real orders no worker asked ai-memory anything, a search for a fixed bug returned nothing, and it needs a server running. Transcripts are among the records to keep.",
-      "sources": [
-        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
-        { "label": "ADR 0029", "path": "../adr/0029-workers-get-project-memory-through-hooks.md" }
-      ]
-    },
-
-    {
-      "id": "declarative-roles",
-      "title": "Roles declared in `.factory/` render to isolated launches",
-      "stage": "done",
-      "theme": "floor",
-      "kind": "feature",
-      "summary": "A role file holds a worker's model, instructions, permissions, hooks and MCP servers. Its launch loads nothing else and denies what is not listed.",
-      "sources": [
-        { "label": "ADR 0004", "path": "../adr/0004-open-factory-spec.md" },
-        { "label": "ADR 0019", "path": "../adr/0019-roles-render-to-isolated-launches.md" }
-      ]
-    },
-    {
-      "id": "ledger",
-      "title": "Plain SQLite tables and events, with no daemon",
-      "stage": "done",
+      "id": "tester-fixer-dead-end",
+      "title": "A feature whose tester-fixer runs out of attempts can go on",
+      "stage": "later",
       "theme": "recovery",
-      "kind": "feature",
-      "summary": "Work order, task, attempt, proof and event live in SQLite. A dispatcher runs when an event arrives and nothing stays running.",
-      "sources": [{ "label": "ADR 0025", "path": "../adr/0025-no-daemon-tables-events-herdr-app.md" }]
-    },
-    {
-      "id": "foreman",
-      "title": "A foreman on pi, run once per event",
-      "stage": "done",
-      "theme": "floor",
-      "kind": "feature",
-      "summary": "The brain behind the dispatches. It acts only through three tools: start an attempt, block, merge.",
+      "kind": "fix",
+      "summary": "Nothing reviews or fixes after the tester-fixer of a one-order feature, so the order stays blocked until the owner cancels it.",
       "sources": [
-        { "label": "ADR 0026", "path": "../adr/0026-the-foreman-is-pi-run-per-event.md" },
-        { "label": "ADR 0027", "path": "../adr/0027-intake-wakes-and-the-foremans-three-tools.md" }
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
       ]
     },
     {
-      "id": "worker-queue",
-      "title": "An order waits for a free worker",
-      "stage": "done",
+      "id": "incomplete-steps",
+      "title": "An incomplete implementer step keeps its work",
+      "stage": "later",
       "theme": "floor",
-      "kind": "feature",
-      "summary": "When every worker is busy the start is queued, and the end of an attempt starts what has waited longest.",
-      "sources": [{ "label": "ADR 0031", "path": "../adr/0031-a-work-order-waits-for-a-free-worker.md" }]
-    },
-    {
-      "id": "curator",
-      "title": "A curator turns a request into work orders",
-      "stage": "done",
-      "theme": "floor",
-      "kind": "feature",
-      "summary": "It grounds a rough request in the repository, asks what the repository cannot answer, and cuts large work into slices that wait for one another.",
-      "sources": [{ "label": "ADR 0032", "path": "../adr/0032-the-curator-turns-a-request-into-work-orders.md" }]
-    },
-    {
-      "id": "spiker",
-      "title": "A spiker runs spikes as work orders",
-      "stage": "done",
-      "theme": "floor",
-      "kind": "feature",
-      "summary": "Spikes and evaluations go through the factory. The spiker works only under `spikes/` and writes a report and a rerun script.",
-      "sources": [{ "label": "ADR 0036", "path": "../adr/0036-a-spiker-runs-spikes.md" }]
-    },
-    {
-      "id": "proved-merge",
-      "title": "A merge lands the proved commit",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "feature",
-      "summary": "Merges to main need no one unless they touch a protected path. Only the push is yours.",
-      "sources": [{ "label": "ADR 0028", "path": "../adr/0028-a-merge-lands-the-proved-commit.md" }]
-    },
-    {
-      "id": "merge-line",
-      "title": "Merges wait in line, and a conflict goes back to a worker",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "feature",
-      "summary": "One merge at a time for each repository. A merge that a worker can fix becomes an event, not a dead end.",
-      "sources": [{ "label": "ADR 0030", "path": "../adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md" }]
-    },
-    {
-      "id": "sf-check",
-      "title": "A worker's passing check is the proof",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "feature",
-      "summary": "Workers run checks only through `sf check`, and a pass on the same files is not run again.",
-      "sources": [{ "label": "ADR 0033", "path": "../adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md" }]
-    },
-    {
-      "id": "fastify-trial",
-      "title": "The factory tried on fastify",
-      "stage": "done",
-      "theme": "proof",
-      "kind": "evaluation",
-      "summary": "A repository with real contributors and requirements, with nothing pushed. It showed what the checks miss and led to the curator's must-ask rule.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
-    },
-    {
-      "id": "memory-hooks",
-      "title": "Workers get project memory through hooks",
-      "stage": "done",
-      "theme": "memory",
-      "kind": "feature",
-      "summary": "ai-memory is wired for the factory's workers only, and never in your global config. Whether workers use it is still open.",
-      "sources": [{ "label": "ADR 0029", "path": "../adr/0029-workers-get-project-memory-through-hooks.md" }]
-    },
-    {
-      "id": "desk-mods",
-      "title": "The roster, the composer and the carbon desk in herdr-app",
-      "stage": "done",
-      "theme": "desk",
-      "kind": "feature",
-      "summary": "What is being worked on in which repository, what is next, and work intake. The desk shows a foreman's merge with a timer and a running curator.",
-      "detail": "The installed copies are older than main. Run `sh herdr-app/install.sh` to see the merge timer and the curator line. Nobody has seen either on screen yet.",
-      "needsOwner": true,
-      "sources": [{ "label": "ADR 0034", "path": "../adr/0034-the-roster-shows-a-foremans-merge.md" }]
-    },
-    {
-      "id": "driver-decision",
-      "title": "One long-lived driver per project: decided and spiked",
-      "stage": "done",
-      "theme": "driver",
-      "kind": "evaluation",
-      "summary": "Two spikes ran: a pi durable conversation driving the real `sf curate`, and the factory's events served through MCP Events. A driver turn cost $0.0003 to $0.0079.",
+      "kind": "fix",
+      "summary": "An implementer that reports its step incomplete leaves its work uncommitted, and three such attempts block the order.",
       "sources": [
-        { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
-        { "label": "Driver spike", "path": "../../spikes/pi-driver/driver.ts" }
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
       ]
     },
     {
-      "id": "bun-spike",
-      "title": "Bun measured: stay on Node",
-      "stage": "done",
+      "id": "codex-one-at-a-time",
+      "title": "Codex workers run side by side after a pause",
+      "stage": "later",
       "theme": "speed",
+      "kind": "fix",
+      "summary": "A reading of the Codex allowance is fresh for five minutes. After a longer pause the next start is on slow, however little of the allowance is used.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "rules-registry",
+      "title": "Rules and decisions as typed data",
+      "stage": "evaluate",
+      "theme": "proof",
       "kind": "evaluation",
-      "summary": "One `sf` command starts about 65 ms sooner on Bun. Tests that pass on both are no faster, and 32 fail under `bun test`.",
-      "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
+      "summary": "Parked by the owner on 2026-12-28: a rules registry and a new decision practice, with the documents generated from the data.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "ai-memory",
+      "title": "Whether the ai-memory tool stays",
+      "stage": "evaluate",
+      "theme": "memory",
+      "kind": "evaluation",
+      "summary": "No worker has asked the memory anything, and Churn's own factory uses none. Decide before a work repository is onboarded.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     }
   ]
 }

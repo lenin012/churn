@@ -110,4 +110,3 @@ Context tells them apart. Name the thing when it could be unclear.
 - The dashboard calls a project's open work "The line".
 - The dashboard lists every ready open order under "Needs you" with Merge.
 - The roadmap page says "Waits for you".
-- `docs/plan/BACKLOG.md` uses the former command name `sf`.
