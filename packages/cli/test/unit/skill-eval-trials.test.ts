@@ -3,11 +3,44 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 import type { UserConfig } from "@churn/contracts";
-import { observeChecks, observeRun, observeSkillUse } from "../../src/skill-eval-observations.ts";
+import { observeChecks, observeRun, observeSkillUse, prepareReviewInput } from "../../src/skill-eval-observations.ts";
 import type { observeRoleSettlement } from "../../src/attempt.ts";
 import { parseScenarios } from "../../src/skill-eval-input.ts";
 import type { guardedRunCheck } from "../../src/checks.ts";
+
+test("cold review input is arm-neutral and captures the complete working result", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "review-fixture-"));
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  try {
+    git(dir, "init", "-q");
+    git(dir, "config", "user.name", "Fixture");
+    git(dir, "config", "user.email", "fixture@example.test");
+    await writeFile(join(dir, "tracked"), "base\n");
+    git(dir, "add", "tracked");
+    git(dir, "commit", "-qm", "base");
+    const base = git(dir, "rev-parse", "HEAD");
+    await writeFile(join(dir, "tracked"), "committed\n");
+    git(dir, "commit", "-qam", "result");
+    await writeFile(join(dir, "staged"), "staged content\n");
+    git(dir, "add", "staged");
+    await writeFile(join(dir, "tracked"), "unstaged content\n");
+    await writeFile(join(dir, "new"), "untracked content\n");
+    const before = git(dir, "status", "--porcelain");
+    const first = prepareReviewInput("Implement the goal", dir, base);
+    const second = prepareReviewInput("Implement the goal", dir, base);
+    assert.deepEqual(first, second);
+    assert.equal(first.available, true);
+    for (const text of ["unstaged content", "staged content", "untracked content"]) assert.match(first.brief, new RegExp(text));
+    assert.doesNotMatch(first.brief, /committed\n/);
+    assert.ok(!first.brief.includes(dir));
+    assert.equal(git(dir, "status", "--porcelain"), before);
+    const unavailable = prepareReviewInput("Implement the goal", dir, "invalid");
+    assert.equal(unavailable.available, false);
+    assert.match(unavailable.brief, /diff is unavailable/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 
 test("settled trial and review records retain usage provenance and unpriced parts", () => {
   const card = { path: "fixture", models: { main: {
