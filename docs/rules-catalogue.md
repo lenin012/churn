@@ -26,7 +26,7 @@ A database with a newer schema than the program knows, or one that is not Churn'
 A command repeated with the same key takes effect once and gives its first answer; a refused command keeps no key, and an empty key is refused.
 - ADR: `docs/adr/0044-a-key-makes-a-command-run-once.md`
 - Code: `packages/cli/src/db/outbox.ts` (`once`), `packages/cli/src/main.ts:239`
-- Tests: `packages/cli/test/unit/owner-revision.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/curate-requests.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/profile-actions.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`
+- Tests: `packages/cli/test/unit/owner-revision.test.ts`, `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/curate-requests.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/profile-actions.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`
 - Defect: see [D-04](#defects).
 
 ### orders-03
@@ -203,7 +203,7 @@ Every outcome of a draft has an acceptance check, an order names at most 10 file
 On a route with a review and a verify stage and no owner gate, a new feature without a spike becomes one order and one with a spike becomes an order for each slice and a landing order; on any other route it becomes an order for each slice alone.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`, `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`, `docs/adr/0052-slices-land-on-a-feature-branch.md`, `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`
 - Code: `packages/cli/src/curate.ts:418-425`, `packages/cli/src/curate.ts:447-477`, `packages/cli/src/curate.ts:552-566`
-- Tests: `packages/cli/test/integration/feature-single-order.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/project-home-pins.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`
+- Tests: `packages/cli/test/rules/orders-31-45.test.ts`, `packages/cli/test/rules/lanes-14-25.test.ts`, `packages/cli/test/integration/feature-single-order.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/project-home-pins.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`
 
 ### orders-32
 The foreman has a merge tool only in a factory whose merge policy is `auto`.
@@ -227,7 +227,7 @@ An open order that is not held and for which nothing runs, waits or is decided b
 The owner's input reopens a blocked order, unless the input is no valid answer at its owner gate, or the order waits for the owner's merge and the input is blank or that merge has not ended.
 - ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0083-owner-gates-for-reviewed-changes.md`, `docs/adr/0091-send-back-an-order-waiting-for-the-owners-merge.md`
 - Code: `packages/cli/src/db/owner-gates.ts` (`addInput`), `packages/cli/src/db/owner-gates.ts` (`answerOwnerGate`), `packages/cli/src/db/owner-gates.ts` (`reopenWithInput`)
-- Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/unit/owner-revision.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
+- Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/unit/owner-revision.test.ts`, `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### orders-36
 An attempt that ended as lost, not started or stopped keeps that result when its wrapper reports late.
@@ -375,7 +375,7 @@ A role whose unlisted commands are refused and that has a `git --no-pager` rule 
 - Code: `packages/cli/src/report.ts:268-324`, `packages/cli/src/db/reporting.ts` (`reportRecords`)
 - Tests: `packages/cli/test/unit/report-records.test.ts` (one repository), `packages/cli/test/integration/report.test.ts`
 
-**Counts:** 59 entries. Covered by unit or rules tests: 15. Covered only by integration tests: 44. Gaps: 0.
+**Counts:** 59 entries. Covered by unit or rules tests: 16. Covered only by integration tests: 43. Gaps: 0.
 
 ## Holds and waits
 
@@ -521,7 +521,7 @@ An approval covers one change: it survives a clean rebase and is lost by any edi
 A review needs every task to have passed or be retired, and is not repeated for a task that it already read unless the owner or a stale approval asks.
 - ADR: `docs/adr/0058-retired-failures-count-as-settled.md`; none states that a review is not repeated.
 - Code: `packages/cli/src/db/tasks.ts` (`addReviewedTask`)
-- Tests: `packages/cli/test/unit/owner-revision.test.ts` (no review before the owner's revision is worked on), `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`
+- Tests: `packages/cli/test/unit/owner-revision.test.ts` (no review before the owner's revision is worked on), `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/retire-task.test.ts`
 
 ### retries-09
 A review that asks for changes, or an owner who sends the change back, leads to at most one fix task for its event.
@@ -664,7 +664,7 @@ A worktree with uncommitted changes or an unresolved conflict does not land.
 In an order that has a foreman, a merge that a conflict, a failed check or a needed review stops becomes an event with its cause, as long as failed merges are left; every other failure, and every one without a foreman, blocks the order.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0049-a-review-approves-each-change.md`
 - Code: `packages/cli/src/merge.ts:647-668`, `packages/cli/src/merge.ts:691-698`
-- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`
+- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`
 
 ### landing-09
 Only the owner's merge lands a change to a protected path, by the patterns of the main checkout's definition or, with a project home, of its approved commit.
@@ -682,7 +682,7 @@ Without a project home, only the owner's merge lands a change to the declared ch
 With layered checks, an ordinary merge runs every declared check except those of level `full`, whatever a task names, and of a `full` check with `runFiles` only the files that the landing adds or changes, each with a proof of its own on the commit that lands.
 - ADR: `docs/adr/0084-layered-checks.md`, `docs/adr/0094-run-changed-full-check-files-before-landing.md`
 - Code: `packages/cli/src/merge.ts:171-242`, `packages/cli/src/checks.ts:101-106`
-- Tests: `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/integration-worker.test.ts`
+- Tests: `packages/cli/test/rules/landing-01-15.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`
 
 ### landing-12
 Without a project home, a change of the switch or of a check's level reaches the default branch only by the owner's merge, with every check run, those of level `full` too.
@@ -879,7 +879,7 @@ Without a project home, the order of a lane definition lands only the edit that 
 - Code: `packages/cli/src/merge.ts:371-396`, `packages/cli/src/merge.ts:474-480`
 - Tests: `packages/cli/test/unit/lane-edit.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
-**Counts:** 43 entries. Covered by unit or rules tests: 6. Covered only by integration tests: 34. Gaps: 3 (landing-06, landing-16, landing-28).
+**Counts:** 43 entries. Covered by unit or rules tests: 7. Covered only by integration tests: 33. Gaps: 3 (landing-06, landing-16, landing-28).
 
 ## Allowance
 
@@ -1029,7 +1029,7 @@ The owner's lane at the hand-in decides, else the one that the draft proposes, a
 A lane has its own blueprint and the factory's checks plus its own; a lane's check may not take the name of a shared one.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
 - Code: `packages/definition/src/lanes.ts:14-56`
-- Tests: `packages/definition/test/integration/load.test.ts`, `packages/cli/test/unit/rules-testing-lane.test.ts`, `packages/definition/test/unit/layered-check-definition.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`
+- Tests: `packages/definition/test/integration/load.test.ts`, `packages/cli/test/unit/rules-testing-lane.test.ts`, `packages/definition/test/unit/layered-check-definition.test.ts`, `packages/cli/test/unit/lane-gate-coverage.test.ts`
 
 ### lanes-05
 A foreman sees only its lane's stages, roles and checks, and the worker of a task that the foreman adds gets the instructions of its own stage.
@@ -1054,7 +1054,7 @@ An order whose lane was removed lands by no other route: its merge is blocked un
 An order in a named lane passes the full gate into the default branch: every factory-wide check and the lane's own, and of another lane only a check that the order changes, except that layered checks leave out level `full` when no check changes, but for the files of a `full` check with `runFiles` that the landing adds or changes.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`, `docs/adr/0084-layered-checks.md`, `docs/adr/0094-run-changed-full-check-files-before-landing.md`; none states the part about another lane's check.
 - Code: `packages/cli/src/merge.ts:171-201`, `packages/cli/src/merge.ts:244-249`, `packages/cli/src/merge.ts:300-316`
-- Tests: `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`
+- Tests: `packages/cli/test/rules/lanes-01-13.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-09
 A pass of a lane's own check is never reused, because it may read the order's evidence, which is outside the commit.
@@ -1066,7 +1066,7 @@ A pass of a lane's own check is never reused, because it may read the order's ev
 Only a lane's own check sees the evidence directory and the plan of the order.
 - ADR: none states it; `docs/adr/0083-owner-gates-for-reviewed-changes.md` says only that a lane's own check may read the evidence.
 - Code: `packages/cli/src/checks.ts:23-40`, `packages/cli/src/checks.ts:319-340`
-- Tests: `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/rules/lanes-01-13.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-11
 An owner gate exists only in a named lane whose review stage has a gate that opens on `approve`; an answer whose edge leads to the merge stage is affirmative.
@@ -1078,43 +1078,43 @@ An owner gate exists only in a named lane whose review stage has a gate that ope
 A review that opens the owner gate blocks the order with each screenshot and mockup and the exact replies; the code decides this, and no model.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/wake.ts:110-145`, `packages/cli/src/owner-gate.ts:129-140`, `packages/cli/src/db/owner-gates.ts` (`openOwnerGate`)
-- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/rules/lanes-01-13.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-13
 Only a reply whose first line is exactly an answer and the current code passes an owner gate, and a revision needs directions; any other reply or grant is refused and changes nothing.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/owner-gate.ts:107-116`, `packages/cli/src/db/owner-gates.ts` (`answerOwnerGate`), `packages/cli/src/db/owner-gates.ts` (`reopenDelegated`)
-- Tests: `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/rules/lanes-01-13.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-14
 No one, the owner included, merges an order in a gated lane without the affirmative answer to its latest review, and an attempt started after the gate opened voids that answer.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/db/owner-gates.ts` (`ownerGateRefusal`), `packages/cli/src/db/merges.ts` (`mergeRefusal`)
-- Tests: `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/unit/lane-gate-coverage.test.ts`, `packages/cli/test/rules/lanes-14-25.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-15
 What lands is what the owner approved: a changed diff, evidence file or mockup stops the landing, and a clean rebase does not.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/merge.ts:429-442`, `packages/cli/src/merge.ts:519-521`, `packages/cli/src/merge.ts:550-552`
-- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/rules/lanes-14-25.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-16
 The owner's approval at a gate replaces no other condition: every check of the gate still runs, and a hold still defers the merge.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/wake.ts:391-437`, `packages/cli/src/db/merges.ts` (`mergeRefusal`), `packages/cli/src/merge.ts:529-535`
-- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+- Tests: `packages/cli/test/rules/lanes-14-25.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-17
 The owner's directions at an owner gate reach the worker who revises, not the reviewer; for a change sent back from the merge stop, see [retries-21](#retries-21).
 - ADR: none states the part about the reviewer; `docs/adr/0083-owner-gates-for-reviewed-changes.md` requires the directions.
 - Code: `packages/cli/src/db/owner-gates.ts` (`ownerDirections`), `packages/cli/src/wake.ts:221`, `packages/cli/src/wake.ts:234-235`
-- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`
+- Tests: `packages/cli/test/rules/lanes-14-25.test.ts`, `packages/cli/test/unit/lane-gate-coverage.test.ts`
 
 ### lanes-18
 A feature in a gated lane is handed in as one order for each slice, not as one order or on a feature branch.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/curate.ts:554-563`
-- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`
+- Tests: `packages/cli/test/rules/lanes-14-25.test.ts`
 
 ### lanes-19
 With layered checks enabled, every check, a lane's too, declares a level.
@@ -1158,7 +1158,7 @@ Without a project home, the last task of a lane definition's order passes only i
 - Code: `packages/cli/src/attempt.ts:529-537`
 - Tests: `packages/cli/test/integration/lane-intake.test.ts`
 
-**Counts:** 25 entries. Covered by unit or rules tests: 6. Covered only by integration tests: 19. Gaps: 0.
+**Counts:** 25 entries. Covered by unit or rules tests: 13. Covered only by integration tests: 12. Gaps: 0.
 
 ## Releases
 
@@ -1283,14 +1283,14 @@ While a restore is unfinished, every command but `churn update` is refused, and 
 
 | Area | Entries | Unit or rules | Only integration | Gaps |
 |---|---|---|---|---|
-| Orders and tasks | 59 | 15 | 44 | 0 |
+| Orders and tasks | 59 | 16 | 43 | 0 |
 | Holds and waits | 15 | 15 | 0 | 0 |
 | Retries and review limits | 23 | 12 | 11 | 0 |
-| Landing | 43 | 6 | 34 | 3 |
+| Landing | 43 | 7 | 33 | 3 |
 | Allowance | 20 | 2 | 18 | 0 |
-| Lanes | 25 | 6 | 19 | 0 |
+| Lanes | 25 | 13 | 12 | 0 |
 | Releases | 19 | 0 | 17 | 2 |
-| **Total** | **204** | **56** | **143** | **5** |
+| **Total** | **204** | **65** | **134** | **5** |
 
 ## Defects
 
