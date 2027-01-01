@@ -343,7 +343,6 @@ function gitRead(args: string[], allowed: boolean): boolean {
   if (/^--no-pager -c core\.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD\.\.[A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
   if (allowed && /^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
   if (allowed && exact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0) return true;
-  if (allowed && exact(head, ["--no-pager", "show", "--no-textconv", "main:docs/rules-catalogue.md"]) && separator < 0) return true;
   if (head.length === 11 && exact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1) return true;
   let i = 0;
   if (head[i++] !== "--no-pager") return false;
@@ -558,15 +557,20 @@ function judgeSimple(
     if (c >= 0 && (args.indexOf("-C", c + 1) >= 0 || c >= args.indexOf(plain[1]))) return "the command is not listed";
     const gitWords = c < 0 ? words.slice(1) : [...words.slice(1, c + 1), ...words.slice(c + 3)];
     const gitArgs = gitWords.map((word) => word.value);
-    if (gitRead(gitArgs, patterns(rules.allow, "Bash").some((rule) => rule.test(typed)))) {
+    const fileShow = c < 0 && gitArgs.length === 4 && gitArgs[0] === "--no-pager" && gitArgs[1] === "show" && gitArgs[2] === "--no-textconv"
+      ? /^(?!-)([A-Za-z0-9_./@+^~-]+):(.+)$/.exec(gitArgs[3]) : null;
+    const showAllowed = fileShow && !fileShow[1].includes("..") && rules.allow.includes(`Bash(git --no-pager show --no-textconv ${gitArgs[3]})`);
+    if (showAllowed || gitRead(gitArgs, patterns(rules.allow, "Bash").some((rule) => rule.test(typed)))) {
       const hasExclusions = gitEnvExclusions.every((path, index) => gitArgs[gitArgs.length - gitEnvExclusions.length + index] === path);
       if (hasExclusions && gitWords.slice(-gitEnvExclusions.length).some((word) => word.glob || word.unclear)) return "the git path is uncertain";
       const folder = gitDirectory(rules, cwd, c < 0 ? undefined : words[c + 2]);
       if (!folder) return "the git folder is outside the worktree or is not a directory";
       const separator = gitArgs.indexOf("--");
       const operands = separator < 0 ? [] : gitWords.slice(separator + 1, hasExclusions ? -gitEnvExclusions.length : undefined);
-      if (gitArgs.includes("main:docs/rules-catalogue.md")) {
-        operands.push({ value: join(rules.worktree, "docs/rules-catalogue.md"), at: 0, glob: false, unclear: false });
+      if (showAllowed && fileShow) {
+        const path = fileShow[2];
+        if (isAbsolute(path) || path.split("/").some((part) => !part || part === "." || part === "..")) return "the git path is uncertain";
+        operands.push({ ...gitWords[3], value: join(rules.worktree, path) });
       }
       for (const word of operands) {
         if (word.glob || word.unclear || (gitArgs[1] === "--literal-pathspecs" ? /[*?]/ : wildcard).test(word.value) || word.value.startsWith(":") || word.value.startsWith("~")) return "the git path is uncertain";
@@ -574,7 +578,7 @@ function judgeSimple(
         const problem = pathProblem(rules, folder, word);
         if (problem) return problem;
       }
-      const folders = [...((plain[1] === "diff" && !operands.length) || plain[1] === "status" || (plain[1] === "show" && !gitArgs.includes("main:docs/rules-catalogue.md")) ? [rules.worktree] : []),
+      const folders = [...((plain[1] === "diff" && !operands.length) || plain[1] === "status" || (plain[1] === "show" && !showAllowed) ? [rules.worktree] : []),
         ...(plain[1] === "ls-files" && !operands.length ? [folder] : []), ...operands.flatMap((word) => gitPaths(folder, word.value))];
       if (folders.some(
         (path) => rules.protected.some((entry) => holds(path, entry)),
@@ -585,6 +589,7 @@ function judgeSimple(
         const entries = [gitArgs[9], gitArgs[10]].map((commit) => metadata(folder, commit, path, expected));
         if (entries.includes("unavailable") || entries.every((entry) => entry === "absent")) return "the git file metadata is unavailable";
       }
+      if (showAllowed && fileShow && metadata(rules.worktree, fileShow[1], fileShow[2], fileShow[2]) !== "file") return "the git file metadata is unavailable";
       return undefined;
     }
   }

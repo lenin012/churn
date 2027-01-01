@@ -226,11 +226,37 @@ test("Git grammar is enforced with and without a role allow", () => {
     for (const command of recognized) assert.equal(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }, () => "file"), undefined, command);
     for (const command of invalid) assert.ok(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), command);
   }
-  for (const command of ["git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src", "git --no-pager show --no-textconv main:docs/rules-catalogue.md", "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD", "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options HEAD"]) {
+  for (const command of ["git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src", "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD", "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options HEAD"]) {
     const call = (allow: string[]) => judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
     assert.ok(call([]), command);
     assert.equal(call(["Bash(git *)"]), undefined, command);
   }
+});
+
+test("Git file show requires the role's exact invocation and file metadata", () => {
+  const { worktree, mine } = linked();
+  const command = "git --no-pager show --no-textconv main:docs/synthetic.txt";
+  const call = (text: string, allow: string[], protectedPaths = mine.protected, result: "file" | "absent" | "unavailable" = "file") =>
+    judge({ ...mine, allow, protected: protectedPaths }, { tool_name: "Bash", tool_input: { command: text }, cwd: join(worktree, "src") },
+      (folder, ref, path, expected) => {
+        assert.equal(folder, worktree);
+        assert.equal(ref, "main");
+        assert.equal(path, expected);
+        return result;
+      });
+  const exact = [`Bash(${command})`];
+  assert.equal(call(command, exact), undefined);
+  assert.ok(call(command, []));
+  assert.ok(call(command, ["Bash(git *)"]));
+  assert.ok(call(command, exact, [join(worktree, "docs/synthetic.txt")]));
+  assert.ok(call(command, exact, mine.protected, "absent"));
+  assert.ok(call(command, exact, mine.protected, "unavailable"));
+  for (const path of ["docs/.env", "../outside", "/absolute", "docs/*.txt"]) {
+    const unsafe = `git --no-pager show --no-textconv main:${path}`;
+    assert.ok(call(unsafe, [`Bash(${unsafe})`]));
+  }
+  const repositoryRule = "git --no-pager show --no-textconv main:docs/rules-catalogue.md";
+  assert.equal(call(repositoryRule, [`Bash(${repositoryRule})`]), undefined);
 });
 
 test("bare Git reads suggest safe commands", () => {
@@ -379,7 +405,7 @@ test("Git checks its effective directory and path operands", () => {
     assert.ok(call(`${prefix} a.ts ${envExclusions}`, worktree, { protected: [join(worktree, "src/a.ts")] }));
     assert.ok(call(`${prefix} a.ts ${envExclusions}`, worktree, { deny: ["Bash(git ls-files *)"] }));
     assert.ok(call("git --no-pager show --no-textconv main:docs/rules-catalogue.md", join(worktree, "src"),
-      { protected: [join(worktree, "docs/rules-catalogue.md")] }));
+      { allow: ["Bash(git --no-pager show --no-textconv main:docs/rules-catalogue.md)"], protected: [join(worktree, "docs/rules-catalogue.md")] }));
   }
 });
 
