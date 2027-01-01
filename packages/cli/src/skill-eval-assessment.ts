@@ -45,11 +45,43 @@ function summarize(values: Value[], ran: number) {
   };
 }
 
+function categorical(ledger: TrialLedger, indices: number[], arm: "with" | "without") {
+  const outcomes = indices.map((index) => measurements(ledger.entries[index]?.trial)?.run.outcome);
+  const recorded = outcomes.filter((value) => value === "done" || value === "failed" || value === "needs_input");
+  const rates = Object.fromEntries((["done", "failed", "needs_input"] as const).map((outcome) => {
+    const count = recorded.filter((value) => value === outcome).length;
+    return [outcome, { count, denominator: recorded.length, rate: recorded.length ? count / recorded.length : null }];
+  })) as Record<"done" | "failed" | "needs_input", { count: number; denominator: number; rate: number | null }>;
+  const evidence = indices.map((index) => arm === "without" ? "inapplicable" :
+    measurements(ledger.entries[index]?.trial)?.skillUse ?? "unknown");
+  return {
+    outcomes: { planned: indices.length, missing: indices.length - recorded.length, rates },
+    skillUse: { used: evidence.filter((value) => value === "used").length,
+      notUsed: evidence.filter((value) => value === "not_used").length,
+      unavailable: evidence.filter((value) => value === "unknown").length,
+      inapplicable: evidence.filter((value) => value === "inapplicable").length,
+      explanation: "Observed skill use is descriptive and does not establish quality." },
+  };
+}
+
 /** Assess numeric observations in the saved ledger without treating missing values as zero. */
 export function assessSkillTrials(ledger: TrialLedger) {
   const scenarios = [...new Map(ledger.plan.trials.map((trial) => [trial.scenario.id, trial.scenario])).values()];
-  return { scenarios: scenarios.map((scenario) => ({
+  const controlMeasured = scenarios.some((scenario) => scenario.kind === "control" &&
+    ["elapsedMs", "trialListPriceUsd"].some((name) => {
+      const measure = measures.find((item) => item.name === name)!;
+      return (["with", "without"] as const).every((arm) => ledger.plan.trials.some((trial, index) =>
+        trial.scenario.id === scenario.id && trial.arm === arm &&
+        "value" in measure.read(measurements(ledger.entries[index]?.trial), undefined)));
+    }));
+  return { carryingCost: controlMeasured ?
+    "A control has elapsed time or trial list-price observations in both arms; these describe carrying cost." :
+    "No control measured carrying cost in both arms (elapsed time or trial list-price equivalent).",
+  scenarios: scenarios.map((scenario) => ({
     id: scenario.id, title: scenario.title, kind: scenario.kind,
+    categories: Object.fromEntries((["with", "without"] as const).map((arm) => [arm, categorical(ledger,
+      ledger.plan.trials.flatMap((trial, index) => trial.scenario.id === scenario.id && trial.arm === arm ? [index] : []), arm)])) as
+      Record<"with" | "without", ReturnType<typeof categorical>>,
     measures: measures.map((measure) => {
       const arms = Object.fromEntries((["with", "without"] as const).map((arm) => {
         const indices = ledger.plan.trials.flatMap((trial, index) => trial.scenario.id === scenario.id && trial.arm === arm ? [index] : []);

@@ -30,3 +30,36 @@ test("numeric assessment preserves incomplete observations and compares observed
   ledger.entries[2] = entry(3, 4, true) as unknown as TrialLedger["entries"][number];
   assert.match(assessSkillTrials(ledger).scenarios[0]!.measures[0]!.reason, /overlap or touch/);
 });
+
+test("categorical outcomes and skill evidence retain missing and inapplicable observations", () => {
+  const fits = { id: "fits", title: "Fit", kind: "fits" };
+  const control = { id: "control", title: "Control", kind: "control" };
+  const trials = [
+    { scenario: fits, arm: "with" }, { scenario: fits, arm: "with" },
+    { scenario: fits, arm: "with" }, { scenario: fits, arm: "with" },
+    { scenario: fits, arm: "without" }, { scenario: control, arm: "with" },
+    { scenario: control, arm: "without" },
+  ];
+  const entry = (outcome: string | null, skillUse: string, elapsedMs: number | null) => ({
+    trial: { status: "complete", measurements: { run: { outcome, elapsedMs, changedLines: null, usage: null,
+      price: { unpriced: "missing" } }, skillUse } }, review: null,
+  });
+  const ledger = { plan: { trials }, entries: [entry("done", "used", 1), entry("failed", "not_used", 2),
+    entry("needs_input", "unknown", 3), { trial: { status: "interrupted" }, review: null },
+    entry(null, "not_used", 4), entry("done", "used", 5), entry("done", "not_used", null)] } as unknown as TrialLedger;
+  const assessment = assessSkillTrials(ledger);
+  const fit = assessment.scenarios[0]!;
+  assert.equal(fit.kind, "fits");
+  assert.deepEqual(fit.categories.with.outcomes, { planned: 4, missing: 1, rates: {
+    done: { count: 1, denominator: 3, rate: 1 / 3 }, failed: { count: 1, denominator: 3, rate: 1 / 3 },
+    needs_input: { count: 1, denominator: 3, rate: 1 / 3 },
+  } });
+  assert.deepEqual([fit.categories.with.skillUse.used, fit.categories.with.skillUse.notUsed,
+    fit.categories.with.skillUse.unavailable, fit.categories.with.skillUse.inapplicable], [1, 1, 2, 0]);
+  assert.equal(fit.categories.without.skillUse.inapplicable, 1);
+  assert.equal(fit.categories.without.outcomes.rates.done.rate, null);
+  assert.match(assessment.carryingCost, /No control measured/);
+  assert.equal(assessment.scenarios[1]!.kind, "control");
+  ledger.entries[6] = entry("done", "not_used", 6) as unknown as TrialLedger["entries"][number];
+  assert.match(assessSkillTrials(ledger).carryingCost, /A control has/);
+});
