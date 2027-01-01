@@ -3,6 +3,39 @@ import { test } from "node:test";
 import { tmpdir } from "node:os";
 import { createDriverMcpHandler, driverDiff, driverFloorDigest, driverOrder, driverRequest } from "../../src/driver-mcp.ts";
 import type { RequestRow } from "../../src/db.ts";
+import { driverArguments } from "../../src/driver.ts";
+
+test("driver registers its project MCP server and preserves launch settings and arguments", () => {
+  const ownerHook = { hooks: [{ type: "command", command: "owner" }] };
+  const input = {
+    repo: "/canonical/project", churn: "/state/bin/churn", db: "/state/project.sqlite", prompt: "session prompt",
+    model: "opus", side: "work", gateway: "https://gateway.invalid", settings: {
+      statusLine: { type: "command", command: "status" }, hooks: { SessionStart: [ownerHook], Stop: [ownerHook] },
+    }, args: ["--resume=previous", "--permission-mode", "plan", "--", "--mcp-config", "prompt"],
+  };
+  const argv = driverArguments(input);
+  const value = (flag: string) => argv[argv.indexOf(flag) + 1]!;
+  assert.equal(value("--model"), "opus");
+  assert.equal(value("--append-system-prompt"), input.prompt);
+  assert.deepEqual(JSON.parse(value("--mcp-config")), {
+    mcpServers: { churn: { command: input.churn, args: ["driver-mcp", "--repo", input.repo] } },
+  });
+  assert.equal(argv[argv.indexOf("--mcp-config") + 2], "--strict-mcp-config");
+  const settings = JSON.parse(value("--settings"));
+  assert.deepEqual(settings.statusLine, input.settings.statusLine);
+  assert.deepEqual(settings.env, { ANTHROPIC_BASE_URL: input.gateway });
+  assert.equal(settings.disableAllHooks, false);
+  assert.deepEqual(settings.hooks.Stop, [ownerHook]);
+  assert.deepEqual(settings.hooks.SessionStart[0], ownerHook);
+  assert.match(settings.hooks.SessionStart[1].hooks[0].command, /driver-floor --repo/);
+  assert.deepEqual(argv.slice(-input.args.length - 2), ["--system-prompt-snapshot", "off", ...input.args]);
+  assert.ok(!driverArguments({ ...input, args: [] }).includes("--system-prompt-snapshot"));
+  for (const flag of ["--mcp-config", "--strict-mcp-config"]) {
+    for (const arg of [flag, `${flag}=value`]) {
+      assert.throws(() => driverArguments({ ...input, args: [arg] }), /does not take --/);
+    }
+  }
+});
 
 test("diff handler returns a stat and changed files or one literal file's patch", async () => {
   const calls: string[][] = [];
