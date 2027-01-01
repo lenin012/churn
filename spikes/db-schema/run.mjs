@@ -135,8 +135,11 @@ const open = (path, options) => new DatabaseSync(join(scratch, path), { timeout:
 section("primary: apply, seed, apply the diff");
 const db = open("primary.sqlite");
 db.exec("PRAGMA journal_mode = WAL");
+show("apply", `new DatabaseSync(path).exec(<revision 1>), seed, .exec(<revision 1 to 2>), where the SQL is that of primary/migration.sql`);
 db.exec(baseline);
 seed(db);
+show("columns before the diff", db.prepare("SELECT name FROM pragma_table_info('home_patches')").all().map((c) => c.name));
+assert(!db.prepare("SELECT * FROM pragma_table_info('home_patches')").all().some((c) => c.name === "patch_path"));
 db.exec(diff);
 const seeded = plain(db.prepare("SELECT * FROM home_patches").get());
 assert.equal(seeded.patch_path, null);
@@ -184,17 +187,44 @@ thrown(() => transaction(db, () => {
 assert.deepEqual([patchNow(), keys()], ["patch.diff", 1]);
 show("an outer rollback after a successful inner call", "neither stayed");
 
+section("absence and nullability");
+writePatch(db, "missing", "a", "b", "c");
+assert.equal(homePatchOf(db, "missing"), undefined);
+assert.equal(patchNow(), "patch.diff");
+show("a typed write for a missing row", "changes nothing and does not throw");
+const unkeyed = [once(db, "say", undefined, () => 1), once(db, "say", undefined, () => 2)];
+assert.deepEqual([...unkeyed, keys()], [{ result: 1, repeated: false }, { result: 2, repeated: false }, 1]);
+show("no key, twice", unkeyed);
+const nulls = [once(db, "say", "null", () => null), once(db, "say", "null", () => "ran again")];
+assert.deepEqual(nulls, [{ result: null, repeated: false }, { result: null, repeated: true }]);
+show("a null result, twice", nulls);
+const nothing = thrown(() => once(db, "say", "undefined", () => {
+  rewrite("lost.diff");
+}));
+assert.deepEqual([patchNow(), keys()], ["patch.diff", 2]);
+show("a keyed callback that returns undefined throws, and neither stays", nothing.cause?.message ?? nothing.message);
+db.exec("UPDATE home_patches SET reviewed = 1, proposed_path = 'p', tree = 't'");
+const reviewed = homePatchOf(db, "t/o");
+assert.deepEqual(reviewed, { base: "base", patch: "patch.diff", reviewed: true, proposed: "p", tree: "t" });
+show("every nullable column set, reviewed = 1", reviewed);
+
 section("boundary: a saved result is JSON of unknown shape");
 db.exec(`INSERT INTO command_keys VALUES ('say', 'odd', '{"other":true}', 'at')`);
 const isN = (value) => typeof value?.n === "number";
-show("once without a check returns", once(db, "say", "odd", () => ({ n: 0 })).result);
-show("once with a check throws", thrown(() => once(db, "say", "odd", () => ({ n: 0 }), isN)).message);
-show("savedResult of no key", String(savedResult(db, "say", "none")));
+const unchecked = once(db, "say", "odd", () => ({ n: 0 })).result;
+assert.deepEqual(unchecked, { other: true });
+show("once without a check returns", unchecked);
+const shape = thrown(() => once(db, "say", "odd", () => ({ n: 0 }), isN)).message;
+assert.match(shape, /has another shape/);
+show("once with a check throws", shape);
+assert.equal(savedResult(db, "say", "none"), undefined);
+show("savedResult of no key", "undefined");
 
 section("Drizzle's own transaction() and errors");
 const { commandKeys } = await load("primary/schema.ts");
 const row = (key) => ({ command: "say", key, result: "1", at: "at" });
 const nested = thrown(() => transaction(db, () => orm(db).transaction(() => 1)));
+assert.match(nested.cause?.message ?? nested.message, /within a transaction/);
 show("inside transaction()", nested.cause?.message ?? nested.message);
 let release;
 const held = new Promise((done) => (release = done));
@@ -203,6 +233,7 @@ const pending = orm(db).transaction(async (tx) => {
   tx.insert(commandKeys).values(row("async")).run();
   throw new Error("meant to roll back");
 }, { behavior: "immediate" });
+assert.equal(db.isTransaction, false);
 show("async callback: in a transaction after transaction() returned", db.isTransaction);
 release();
 await pending.catch(() => {});
@@ -211,11 +242,12 @@ assert.equal(survived, true);
 show("async callback: its write stayed although it threw", survived);
 const duplicate = thrown(() => orm(db).insert(commandKeys).values(row("k")).run());
 show("a constraint error", { class: duplicate.constructor.name, errcode: duplicate.errcode ?? null, causeErrcode: duplicate.cause?.errcode });
-assert.equal(duplicate.errcode, undefined);
+assert.deepEqual([duplicate.errcode, duplicate.cause?.errcode], [undefined, 1555]);
 
 const early = transaction(db, async () => {
   await null;
 });
+assert.equal(db.isTransaction, false);
 show("the product's transaction() with an async callback: still open on return", db.isTransaction);
 await early;
 
@@ -227,6 +259,7 @@ transaction(db, () => {
   assert.equal(busy.errcode, 5);
   show("second handle, transaction()", { errcode: busy.errcode, message: busy.message });
   const write = thrown(() => writePatch(other, "t/o", "a", "b", "c"));
+  assert.equal(write.cause?.errcode, 5);
   show("second handle, typed write", { errcode: write.errcode ?? null, causeErrcode: write.cause?.errcode });
   assert.equal(homePatchOf(other, "t/o").patch, "patch.diff");
   show("second handle, typed read", "sees the committed value");
@@ -251,7 +284,9 @@ assert.equal(locked(lockFile), false);
 const unlock = lock(lockFile);
 const asked = performance.now();
 assert.equal(locked(lockFile), true);
-show("locked() while held", `true after ${(performance.now() - asked).toFixed(1)} ms`);
+const waited = performance.now() - asked;
+assert(waited < 1000, "locked() waited");
+show("locked() while held", `true after ${waited.toFixed(1)} ms`);
 unlock();
 assert.equal(locked(lockFile), false);
 show("after release", "false");
@@ -264,7 +299,9 @@ migrate(drizzle({ client: migrated }), { migrationsFolder: join(scratch, "primar
 show("its tables", migrated.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map((t) => t.name));
 migrated.close();
 const { openDb } = await load("connection.ts");
-show("openDb of the product on that file", thrown(() => openDb(join(scratch, "migrator.sqlite"))).message.replace(scratch, "<scratch>"));
+const foreign = thrown(() => openDb(join(scratch, "migrator.sqlite"))).message;
+assert.match(foreign, /is not a factory database/);
+show("openDb of the product on that file", foreign.replace(scratch, "<scratch>"));
 
 section("secondary: the in-repo generator");
 write("secondary/schema1.ts", removePatchPath(readFileSync(join(scratch, "secondary/schema.ts"), "utf8")));
@@ -280,13 +317,16 @@ small.exec(own[1]);
 assert.equal(small.prepare("SELECT patch_path FROM home_patches").get().patch_path, null);
 const changed = structuredClone(second.schema);
 delete changed.orders.columns.repo.notNull;
-show("a changed column", thrown(() => second.diff(second.schema, changed)).message);
+const byHand = thrown(() => second.diff(second.schema, changed)).message;
+assert.match(byHand, /write this migration by hand/);
+show("a changed column", byHand);
 
 section("a rename, without a terminal");
 write("primary/renamed.ts", revision2.replace("tree: text(),", 'tree: text("tree_sha"),'));
 cpSync(join(scratch, "primary/out"), join(scratch, "rename-out"), { recursive: true });
 const rename = spawnSync(process.execPath, [kit, "generate", "--dialect", "sqlite", "--schema", "primary/renamed.ts", "--out", "rename-out"],
   { cwd: scratch, env, encoding: "utf8", input: "" });
+assert.equal(rename.status, 2);
 show("exit", rename.status);
 console.log(`${rename.stdout}${rename.stderr}`.trim().slice(0, 1200));
 show("migration folders afterwards", folders("rename-out").length);
@@ -308,7 +348,9 @@ const filled = two.openDb(join(scratch, "rebuild.sqlite"));
 seed(filled);
 filled.close();
 const three = await runtime("three", [baseline, diff, rebuild]);
-show("openDb with a referenced row", thrown(() => three.openDb(join(scratch, "rebuild.sqlite"))).message);
+const rebuilt = thrown(() => three.openDb(join(scratch, "rebuild.sqlite"))).message;
+assert.match(rebuilt, /FOREIGN KEY constraint failed/);
+show("openDb with a referenced row", rebuilt);
 const after = two.openDb(join(scratch, "rebuild.sqlite"));
 assert.equal(two.schemaVersion(after), 2);
 show("version afterwards", 2);
@@ -326,7 +368,9 @@ kept.close();
 show("a failing migration", "version stays 1 and the column it added is gone");
 two.openDb(join(scratch, "floor.sqlite")).close();
 show("appended migration on an equal prefix", "opens at version 2");
-show("older list on the newer database", thrown(() => one.openDb(join(scratch, "floor.sqlite"))).message.replace(scratch, "<scratch>"));
+const older = thrown(() => one.openDb(join(scratch, "floor.sqlite"))).message;
+assert.match(older, /newer than this churn/);
+show("older list on the newer database", older.replace(scratch, "<scratch>"));
 
 const { migrations } = await load("migrations.ts");
 // The two functions of the release switch, copied. Their modules import workspace packages, so they are not loaded.
@@ -425,6 +469,7 @@ const prototype = ["connection.ts", "migrations.ts", "home-patches.ts", "outbox.
 tsconfig("tsconfig.json", prototype);
 const checked = tsc(["--noEmit", "--project", "tsconfig.json"]);
 assert.equal(checked.status, 0, checked.stdout);
+assert.equal(base.erasableSyntaxOnly, true);
 show("tsc --noEmit --project tsconfig.json (erasableSyntaxOnly)", `exit ${checked.status}`);
 const source = readFileSync(join(scratch, "home-patches.ts"), "utf8");
 write("home-patches.ts", source.replaceAll(/^ *\/\/ @ts-expect-error.*\n/gm, ""));

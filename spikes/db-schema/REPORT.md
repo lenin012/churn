@@ -19,7 +19,13 @@ node spikes/db-schema/run.mjs            # re-executes itself with ~/.nvm Node 2
 UPDATE=1 node spikes/db-schema/run.mjs   # also rewrites the two migration.sql files
 ```
 
-It needs the npm registry, makes a fresh directory under `$TMPDIR` on each run and leaves it there. Outputs below are from its last run, which ended `All assertions passed.` with exit 0. "Local" means that command showed it; "documented" means a page says it and no command here checked it.
+It needs the npm registry, makes a fresh directory under `$TMPDIR` on each run and leaves it there. It prints that path as `scratch:`, and the typecheck can be repeated there:
+
+```sh
+cd <scratch> && node node_modules/typescript/bin/tsc --noEmit --project tsconfig.json
+```
+
+The script runs that command itself; the `cd` form above was not typed separately. Outputs below are from its last run, which ended `All assertions passed.` with exit 0, except the `packages/cli` compile times, which were measured by hand. "Local" means that command showed it; "documented" means a page says it and no command here checked it.
 
 ## Versions
 
@@ -84,19 +90,30 @@ Commands that failed while looking, each exit 1: `npm view @prisma/orm-sqlite@8.
 | [Drizzle generate](https://orm.drizzle.team/docs/drizzle-kit-generate) | snapshot diff, rename prompts | agrees; without a terminal a rename exits 2 and wants `--hints` |
 | [Drizzle transactions](https://github.com/drizzle-team/drizzle-orm-docs/blob/main/src/content/docs/sqlite/transactions.mdx) (Context7) | `await db.transaction(async ...)` | **unsafe here**, see below |
 
+A second prototype was justified by one question: can a generator with no dependency meet the goal, so that no release candidate is needed? The answer is no (see below).
+
 ## The prototype
 
 `primary/schema.ts`, `home-patches.ts` and `outbox.ts` cover `homePatchOf`, the write of `completeHomePatch`, `savedResult` and `once`. `run.mjs` copies them to scratch beside the product's unchanged `connection.ts`, `migrations.ts` and `locks.ts`. `orders` holds only three columns there.
 
-Generated revision 1 and diff (`primary/migration.sql`, compared on each run):
+`primary/schema.ts` holds revision 2. The script removes its `patch_path` line in scratch, generates, restores the line and generates again, both times with
+
+```sh
+node node_modules/drizzle-kit/bin.js generate --dialect sqlite --schema primary/schema.ts --out primary/out
+```
+
+Both SQL files are in `primary/migration.sql`, compared on each run. The whole diff from revision 1 to 2:
 
 ```sql
 ALTER TABLE `home_patches` ADD `patch_path` text;
 ```
 
+It is applied with `DatabaseSync.exec`: revision 1, then a seeded `orders` and `home_patches` row, then the diff. The same two strings also go through the product's `openDb` in the sections on rebuilds and baselines.
+
 Results (local):
 
 ```
+columns before the diff: ["order_id","base_commit","attempt_id","ready_at","reviewed","proposed_path","tree"]
 row after the diff: {"order_id":"t/o","base_commit":"base",...,"reviewed":0,...,"patch_path":null}
 missing row: undefined
 read: {"base":"base","patch":null,"reviewed":false,"proposed":null,"tree":null}
@@ -104,10 +121,19 @@ first call: {"result":{"n":1},"repeated":false}
 repeat: {"result":{"n":1},"repeated":true}
 a throw in the callback: neither the key nor the write stayed
 an outer rollback after a successful inner call: neither stayed
+a typed write for a missing row: changes nothing and does not throw
+no key, twice: [{"result":1,"repeated":false},{"result":2,"repeated":false}]
+a null result, twice: [{"result":null,"repeated":false},{"result":null,"repeated":true}]
+a keyed callback that returns undefined throws, and neither stays: NOT NULL constraint failed: command_keys.result
+every nullable column set, reviewed = 1: {"base":"base","patch":"patch.diff","reviewed":true,"proposed":"p","tree":"t"}
+savedResult of no key: undefined
 second handle, transaction(): {"errcode":5,"message":"database is locked"}
 readSnapshot: typed reads stayed on one state
 locked() while held: true after 0.1 ms
+after release: false
 ```
+
+The read, write and keyed operations have no cast on a row field. `once` has one cast, `saved as T`, on the decoded JSON, as the product does. All are synchronous: `first.then` is undefined.
 
 `tsc --noEmit` with the repository's options (`erasableSyntaxOnly`) exits 0. With the `@ts-expect-error` lines removed, it rejects all six: an unknown column, a number in a text column, a missing required column, an unknown result field, a nullable read into `string`, and a result used as a promise.
 
@@ -205,19 +231,21 @@ The index `db.ts` and the `migrations: string[]` export stay. Tests keep working
 
 ## Cost
 
-Same compiler and options, 7 runs each, total seconds as min / median / max (local):
+Same compiler and options, 7 runs each, total seconds as min / median / max (local, last run):
 
 | Sample | Total | Files | Types | Instantiations | Memory |
 |---|---|---|---|---|---|
-| raw, three operations | 0.019 / 0.021 / 0.022 | 187 | 486 | 39 | 36 MB |
-| Drizzle, three operations | 0.032 / 0.037 / 0.039 | 601 | 3,916 | 8,619 | 63 MB |
-| Drizzle, all 46 tables, one select over them | 0.035 / 0.039 / 0.047 | 601 | 7,990 | 23,177 | 65 MB |
+| raw, three operations | 0.019 / 0.021 / 0.030 | 187 | 486 | 39 | 36 MB |
+| Drizzle, three operations | 0.034 / 0.039 / 0.044 | 601 | 3,916 | 8,619 | 63 MB |
+| Drizzle, all 46 tables, one select over them | 0.044 / 0.048 / 0.077 | 601 | 7,990 | 23,177 | 65 MB |
+
+Across three runs of the script on 2027-01-01 (the first before the assertions were added) the medians were 0.021 to 0.032 (raw), 0.037 to 0.041 (three operations) and 0.039 to 0.049 (all tables). The counts of files, types and instantiations did not change.
 
 `packages/cli` today, three runs of `node_modules/.bin/tsc -p packages/cli/tsconfig.json --extendedDiagnostics` after `npm ci`: 0.227 to 0.237 s, 203,635 instantiations, 224 MB.
 
 **Estimate, unverified:** at about 2,800 instantiations for each converted query, a few hundred queries could add around a million, several times today's count. Elapsed time should stay near a second, but measure it after order 2.
 
-Start-up (15 runs, median): a process that imports `node:sqlite` takes 23 ms, and one that imports `drizzle-orm/node-sqlite` and `sqlite-core` takes 48 ms. Every `churn` command would pay about 25 ms more. Query speed was not measured.
+Start-up (15 runs, median): a process that imports `node:sqlite` takes 23 to 25 ms, and one that imports `drizzle-orm/node-sqlite` and `sqlite-core` takes 48 to 55 ms, over the same three runs. Every `churn` command would pay about 25 to 30 ms more. Query speed was not measured.
 
 ## Not verified
 
@@ -236,7 +264,7 @@ unit passed: no files to run
 rules passed: no files to run
 ```
 
-`git status --short` showed only `?? spikes/db-schema/`.
+This is the run of the second spiker attempt, after its changes to `run.mjs`. `git status --short` then showed only `run.mjs` and this report, both under `spikes/db-schema/`.
 
 ## Scratch and failed attempts
 
