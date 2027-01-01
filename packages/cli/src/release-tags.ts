@@ -27,8 +27,8 @@ const git = (source: string, ...args: string[]) => execFileSync("git", ["-C", so
 });
 
 /** The object and peeled commit are taken together from one ref listing. */
-export function releaseTags(source: string, target: string): ReleaseTag[] {
-  const rows = git(source, "for-each-ref", "--merged", target,
+export function releaseTags(source: string, target?: string): ReleaseTag[] {
+  const rows = git(source, "for-each-ref", ...(target ? ["--merged", target] : []),
     "--format=%(refname:strip=2)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)", "refs/tags");
   return rows.split("\n").filter(Boolean).flatMap((row) => {
     const [name, object, type, peeled, peeledType] = row.split("\0");
@@ -41,7 +41,13 @@ export function releaseTags(source: string, target: string): ReleaseTag[] {
   });
 }
 
-export async function updateCandidate(source: string, rev?: string): Promise<ReleaseTag> {
+export async function updateCandidate(source: string, rev?: string, snapshot = releaseTags): Promise<ReleaseTag> {
+  const explicit = rev?.startsWith("refs/tags/") ? rev.slice("refs/tags/".length) : rev;
+  if (explicit && stableVersion(explicit)) {
+    const tags = snapshot(source);
+    const tag = tags.find(({ name }) => name === explicit);
+    if (tag) return tag;
+  }
   const commit = await resolveCommit(source, rev);
   const tags = releaseTags(source, commit).sort((a, b) => compareVersions(b.name, a.name));
   if (rev === undefined) {

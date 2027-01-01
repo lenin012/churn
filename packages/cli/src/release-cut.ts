@@ -26,12 +26,12 @@ export function releaseLandings(source: string, prior: string, target: string) {
       const db = openAsIs(path);
       try {
         return readSnapshot(db, () => {
+          if (!db.prepare("SELECT 1 FROM orders WHERE repo = ? LIMIT 1").get(source)) return [];
           const orders = timingRecords(db).orders.filter((order) => order.repo === source);
           return [...timingGroups(orders)].flatMap(([id, group]) => {
             const final = defaultLandingOf(group);
-            if (!final?.mergedCommit || !commits.has(final.mergedCommit)) return [];
             const adrs = [...new Set(group.flatMap((order) => adrNumbersOf(db, order.orderId).map((adr) => adr.number)))].sort((a, b) => a - b);
-            return [{ id, title: titleOf(group), commit: final.mergedCommit, adrs }];
+            return [{ id, title: titleOf(group), commit: final?.mergedCommit ?? null, adrs }];
           });
         });
       } finally { db.close(); }
@@ -39,7 +39,7 @@ export function releaseLandings(source: string, prior: string, target: string) {
       throw new Error(`cannot read release history from ${path}: ${(error as Error).message}`);
     }
   });
-  return firstOfEach(found, (landing) => landing.id);
+  return firstOfEach(found, (landing) => landing.id).filter((landing) => landing.commit !== null && commits.has(landing.commit));
 }
 
 export async function cutRelease(version: string) {

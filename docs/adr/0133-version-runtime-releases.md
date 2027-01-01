@@ -20,6 +20,8 @@ The installation records successfully selected copies and their optional version
 
 Rollback selects a previously installed copy without changing Git history or work. The switch guard, database compatibility checks, backups and explicit restoration rules of ADR 0082 remain in force.
 
+After a rollback to a runtime from before this decision, `churn releases` is unavailable until a newer release is selected again. A switch made by that runtime drops the inventory, which then starts again from the current and the previous copy.
+
 ## Consequences
 
 Tags and notes are local and do not publish artifacts. Classifications depend on the owner's judgment, and installed copies without stored version metadata remain usable as unversioned copies.

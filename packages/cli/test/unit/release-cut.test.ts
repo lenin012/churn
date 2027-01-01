@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { createRequest, openDb } from "../../src/db.ts";
-import { cutRelease } from "../../src/release-cut.ts";
+import { cutRelease, releaseLandings } from "../../src/release-cut.ts";
 import { compareVersions, releaseTags, stableVersion } from "../../src/release-tags.ts";
 
 test("stable tags are canonical and compare without numeric precision loss", () => {
@@ -85,6 +85,16 @@ test("cuts annotated releases from pinned Git history and leaves refs alone on r
     } finally { db.close(); }
     mkdirSync(join(state, "projects", "moved"), { recursive: true });
     copyFileSync(dbPath, join(state, "projects", "moved", "churn.sqlite"));
+    const shared = openDb(dbPath);
+    shared.prepare("UPDATE orders SET state = 'blocked' WHERE order_id = 't/landing'").run();
+    shared.close();
+    assert.deepEqual(releaseLandings(repo, first, landed), []);
+    const restored = openDb(dbPath);
+    restored.prepare("UPDATE orders SET state = 'merged' WHERE order_id = 't/landing'").run();
+    restored.close();
+    const unrelated = openDb(join(state, "projects", "unrelated", "churn.sqlite"));
+    unrelated.exec("DROP TABLE restored_landing_metrics");
+    unrelated.close();
     let moved = "";
     await run("v1.11.0", ["definition, database, output", "yes"], (index) => { if (index === 1) moved = commit("after prompt"); });
     assert.equal(git("rev-parse", "v1.11.0^{}"), landed);

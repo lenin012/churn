@@ -40,7 +40,8 @@ export function leave(): void {
 
 /** The selection is read under the shared lock, so that no process runs the old code after a switch. */
 export function enter(top: string): void {
-  const preview = process.argv[2] === "update" && process.argv.includes("--preview");
+  const args = process.argv.slice(2);
+  const preview = args.includes("update") && args.includes("--preview");
   share(top, 60_000, preview);
   dispatch(top);
   if (!preview) rmSync(markerFile(top, process.pid), { force: true });

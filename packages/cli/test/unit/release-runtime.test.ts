@@ -7,10 +7,21 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import { migrations, openDb } from "../../src/db.ts";
-import { updateCandidate } from "../../src/release-tags.ts";
+import { releaseTags, updateCandidate } from "../../src/release-tags.ts";
 import { forward, update } from "../../src/release-update.ts";
 import { installedReleases, mainOf, readSelection, releasesDir, runtimeDir, schemaOf, writeSelection } from "../../src/release-state.ts";
 import { rollBack, take } from "../../src/release-switch.ts";
+import { enter, leave } from "../../src/release-guard.ts";
+
+test("preview before update does not create a guard", (t) => {
+  const top = mkdtempSync(join(tmpdir(), "release-preview-"));
+  const argv = process.argv;
+  t.after(() => { process.argv = argv; leave(); rmSync(top, { recursive: true, force: true }); });
+  mkdirSync(releasesDir(top), { recursive: true });
+  process.argv = [process.execPath, "churn", "--preview", "update"];
+  enter(top);
+  assert.equal(existsSync(join(releasesDir(top), "guard.lock")), false);
+});
 
 test("update candidates pin reachable stable tags and explicit commits", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "release-candidate-"));
@@ -34,6 +45,13 @@ test("update candidates pin reachable stable tags and explicit commits", async (
   assert.deepEqual(await updateCandidate(dir, "v1.0.0"), { name: "v1.0.0", commit: first, annotation: "Release notes" });
   assert.equal((await updateCandidate(dir, first)).name, "v2.0.0");
   assert.deepEqual(await updateCandidate(dir, tip), { name: "unversioned", commit: tip, annotation: null });
+  const moved = await updateCandidate(dir, "v1.0.0", (source) => {
+    const snapshot = releaseTags(source);
+    git("tag", "-f", "-a", "v1.0.0", tip, "-m", "Moved notes");
+    return snapshot;
+  });
+  assert.deepEqual(moved, { name: "v1.0.0", commit: first, annotation: "Release notes" });
+  git("tag", "-f", "-a", "v1.0.0", first, "-m", "Release notes");
 
   const top = join(dir, "state");
   mkdirSync(releasesDir(top), { recursive: true });
@@ -41,18 +59,24 @@ test("update candidates pin reachable stable tags and explicit commits", async (
   const lines: string[] = [];
   const original = console.log;
   let prepared = "";
+  let quiet = 0;
+  let switched = 0;
   const ops = {
-    assertQuiet() {},
+    assertQuiet() { quiet++; },
     async prepareRelease(_top: string, _source: string, commit: string) {
       prepared = commit;
       assert.match(lines.join("\n"), /Release notes/);
       return { id: "new", commit, schema: [] };
     },
-    async take() { return undefined as never; },
+    async take() { switched++; return undefined as never; },
   };
   console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
   try {
     await forward(top, "v1.0.0", true, ops);
+    assert.equal(quiet, 0);
+    assert.equal(prepared, "");
+    assert.equal(switched, 0);
+    assert.equal(readSelection(top)?.current.id, "old");
     const preview = lines.join("\n");
     lines.length = 0;
     const log = console.log;
