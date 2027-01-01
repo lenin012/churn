@@ -4,7 +4,17 @@ macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then 
 
 **Update, 2026-12-31.** The first live run stopped after one prompt on a false positive of the runner (step 4). The owner authorized clearing that one stop after the check was fixed, and the rest of the trial then ran to the end (step 5): **G4 passed, all four G5 rows ran and there is no stop.** For `gpt-6.2-sol` (read-only) and `gpt-6.1-terra` (write) alike, the `PreToolUse` hook denied shell, `apply_patch` and nested code-mode commands and blocked on a hook crash, and the sandbox refused a write outside the worktree. **A resume did not apply new role text.** Statements below that the personal `AGENTS.md` reaches the model or that its `.env` is loaded describe the earlier, historical measurements; both files were empty for these runs.
 
-**Readiness verdict: none of the five worker roles is ready.** The live turns were hand-driven, and nothing was launched through the factory (no `hc`, `wt` or `churn` launch). A Codex role does not load today (row 1). A personal `AGENTS.md` with text would reach the model and its `.env` would be loaded (row 2); both are empty today. **Planner** and **reviewer** are the nearest: they only read, and live read-only turns ran, were denied by the hook and were held by the sandbox (row 10, step 5); they still need an adapter, a session ID and a transcript reader (rows 5 and 6), and their Claude memory hooks would be lost (row 4). **Implementer** is further: a live write turn edited the fixture and ran its test, but under the sandbox `churn check` cannot write its state (inference from a dummy-state write refused, row 3; `churn check` itself not run). **Tester-fixer** is further still: its work is running tests, and the probed profiles refused loopback; settings that open the network exist, untried. **Spiker** is not eligible on this evidence: `unlisted: auto` has no seen equivalent under `codex exec`. Allowance is unread and unenforced: a non-Claude worker is always admitted as open (row 9).
+**Update, 2026-12-31: second live trial, through the landed worker path** (the ledger's times are UTC and read 2027-01-01). A read-only `gpt-6.2-sol` planner and a write `gpt-6.1-terra` implementer each ran one turn through `claimAttempt`, `launchAttempt` and `churn attempt` on the personal login, in a disposable fixture project with a stub `hc`. Both completed. **Second-trial totals, counted apart from the first trial's: 2 of 8 prompts, 2 of 4 new sessions, US$0 of API credit, no stop** ([`second-live-ledger.md`](second-live-ledger.md); section 10, "second live trial").
+
+**Readiness verdict after the second trial:**
+- **Planner and implementer:** the landed path completed one turn each. That is not a showing of readiness for a real project: no `hc`, no daemon or foreman, no real repository, and no failed, rejected or interrupted turn.
+- **Reviewer and tester-fixer:** not run on the landed path. Not shown.
+- **Spiker:** not run; it stays on Claude Code ([ADR 0118](../../docs/adr/0118-stage-codex-worker-rollout.md), proposed).
+- What this means for a role switch, and the one runtime fix the records suggest, are listed at the end of section 10. Neither is implemented.
+
+The paragraph below is the first trial's verdict, kept as history. Code landed since then, so its statements about what does not load or does not exist describe that time.
+
+**First trial's readiness verdict: none of the five worker roles is ready.** The live turns were hand-driven, and nothing was launched through the factory (no `hc`, `wt` or `churn` launch). A Codex role does not load today (row 1). A personal `AGENTS.md` with text would reach the model and its `.env` would be loaded (row 2); both are empty today. **Planner** and **reviewer** are the nearest: they only read, and live read-only turns ran, were denied by the hook and were held by the sandbox (row 10, step 5); they still need an adapter, a session ID and a transcript reader (rows 5 and 6), and their Claude memory hooks would be lost (row 4). **Implementer** is further: a live write turn edited the fixture and ran its test, but under the sandbox `churn check` cannot write its state (inference from a dummy-state write refused, row 3; `churn check` itself not run). **Tester-fixer** is further still: its work is running tests, and the probed profiles refused loopback; settings that open the network exist, untried. **Spiker** is not eligible on this evidence: `unlisted: auto` has no seen equivalent under `codex exec`. Allowance is unread and unenforced: a non-Claude worker is always admitted as open (row 9).
 
 | Row | Question | Verdict | Basis |
 |---|---|---|---|
@@ -17,7 +27,7 @@ macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then 
 | 7 | Folder trust | possible with limits; `config.toml` unchanged in offline launches | offline, source |
 | 8 | Login and account | status and environment shown; no turn | command |
 | 9 | Allowance and rejection | nothing observed on a real login | offline shape, source |
-| 10 | Live trial | **ran to the end** (2026-12-31): G4 passed, four G5 rows ran; new role text did not apply on resume | live turns, command |
+| 10 | Live trials | first, hand-driven: **ran to the end**, G4 passed, four G5 rows ran, new role text did not apply on resume. Second, landed path: **planner and implementer each completed one turn**; reviewer, tester-fixer and several denials not shown | live turns, command |
 
 Rows 1 to 9 are offline, source and passive results; what the live turns add is under row 10, "step 4" and "step 5". "Offline" means the real 0.180.0 binary against the fake provider, in the direct-tool fixture mode `gpt-5.5`. The `gpt-6.2-sol` path, which needs a companion program, is unverified. All offline rows were reproduced by actual Codex under `sh rerun.sh --offline`. A "source" verdict is not a test. Neither an offline turn nor a sandbox probe is a model's turn.
 
@@ -32,6 +42,16 @@ node spikes/codex-workers/fixtures/read.mjs  # what the kept records of the 13 l
 sh spikes/codex-workers/rerun.sh --selftest  # the launcher's and probe's tests, with stand-ins; no real Codex
 sh spikes/codex-workers/rerun.sh --offline   # real Codex 0.180.0 against the fake provider, all eight probe rows
 ```
+
+The second trial has its own runner. Use the repository's Node 24:
+
+```sh
+. "$HOME/.nvm/nvm.sh" && nvm use
+node spikes/codex-workers/second-live-trial.mjs --show      # the ledger and the kept verdicts; starts nothing
+node spikes/codex-workers/second-live-trial.mjs --selftest  # stand-in codex, real wt on fixture repositories; no real Codex
+```
+
+Its `--live` ran once and **cannot be run again**: by the code and the self-test it now refuses on the ledger. The self-test first required the ledger's zero state, so it failed after the live run. It now requires that the ledger reads back, and still that the self-test leaves it unchanged.
 
 The last command is described under "Offline probe". The passive run needs the personal home. **While that home has a `.env`, as it does now, it starts no `codex` program.** It then measures only the launch environment, the shared server's socket and the ledger checks. The version, help, login, model, sandbox, rule, prompt, hook and skill results in this report are **historical**: they were measured in steps 1 and 2, before the script had this check, and cannot be rerun under this order's rules. With no `.env` the script would run them again, with `codex` from `PATH`. It runs the binary itself, not through the owner's shell, so the directory check that the owner's shell makes before starting it does not run. That check, run by hand for the personal route, passed in this worktree. The outputs, and the ledger, are in [`evidence.md`](evidence.md).
 
@@ -497,7 +517,7 @@ This is the Codex CLI's personal login. It says nothing about the allowance of p
 
 ## 10. Live trial
 
-**Current verdict (2026-12-31): the trial ran to the end; G4 passed and all four G5 rows ran. See "step 5" at the end of this section.** The text up to "step 1" is historical: it describes the first refusal, before a runner existed. Steps 1 to 4 are each true of their own time.
+**Current verdict (2026-12-31): two trials ran.** The first, hand-driven, ran to the end: G4 passed and all four G5 rows ran (13 of 16 prompts, 6 of 6 sessions; "step 5"). The second, through the landed worker path, completed one planner and one implementer turn (2 of 8 prompts, 2 of 4 sessions; "Second live trial, step 3", and its implications in "step 4"). Both cost US$0 of API credit. The text up to "step 1" is historical: it describes the first refusal, before a runner existed. Steps 1 to 4 are each true of their own time.
 
 **Historical verdict: not run, so nothing is proven. It was refused before any prompt, because its safety conditions could not be established with the personal home.**
 
@@ -1071,6 +1091,48 @@ Before the run the ledger said `Run: none` with no rows, and `--selftest` on Nod
 
 **Records at the end.** `--show` printed the same verdicts as the run, `ls -a` showed no `.second-live-*` folder, and a search of the records found no user name and no `/Users/` path.
 
+### Second live trial, step 4: implications (offline)
+
+2026-12-31. No Codex process was started, nothing was run live, and US$0 was spent. Row names below are those that `second-live-trial.mjs --show` prints.
+
+**Records.** They are present and were not withheld: 84 sanitized observations and the derived lines. By design they hold no developer, user or reasoning records, no stderr and no raw copy, so a question that needs those cannot be answered from them.
+
+#### What it means for part 5, the project role switch
+
+"Part 5" is read here as the owner's switch of a project's roles to Codex, which ADR 0118 confirms as policy and has not implemented. Nothing here implements it.
+
+| Implication | Evidence |
+|---|---|
+| A switch of the planner and the implementer would rest on one successful turn each, in a fixture | `session-binding`, `final-message`, `tokens`, `model`, `setup-before-session` for both; `check-proof`, `file-deleted-and-committed` for the implementer |
+| The reviewer and the tester-fixer would be switched without any landed-path turn. A project could declare alternates for the planner and the implementer only, until they are tried | no row for either role |
+| A worker's own commands have no network, so a check that needs it must go through `churn_check`. Only a `node --check` typecheck was run that way; a test check was not | `network-closed-sandbox`, `delivery-churn-check`, `check-proof` |
+| A newly switched project starts Codex work one task at a time until a session has left a fresh reading. After settlement the level was `open`, from one 10,080-minute window | `stored-windows`, `admission-after-settlement`; the one-at-a-time refusal is from step 1's self-test, with a stand-in |
+| Keeping personal instructions out was shown only for an empty `AGENTS.md`. By ADR 0118, text in that file reaches the model, so it would reach every switched role | ledger `home: ok agents-size=0`; `isolation-from-personal-instructions` |
+| For the real login file, only the hook was shown to refuse. The sandbox was measured on a synthetic file and on the fixture state, not on it | `login-*-hook`, `login-*-sandbox`, `synthetic-decoy-sandbox`, `state-write-sandbox` |
+
+#### Runtime fixes it suggests
+
+Nothing here was changed in the runtime.
+
+| Suggested fix | Evidence |
+|---|---|
+| Decide what happens to the announcing line when it does not bind. ADR 0119 says the file and row are written "and only then is the line forwarded", but in both turns the pair was not recorded when `thread.started` was forwarded. By the code, `relay` (`packages/cli/src/attempt.ts:114-116`) forwards every line, bound or not. Either hold the line until it binds, or state the actual order in a new ADR. That the first try failed because the session file did not yet exist (`packages/agents/src/codex.ts:254-255`) is **inferred** | `pair-at-forwarded-start` (`no`, both roles); `session-binding` (`yes`, later) |
+
+No other fix is suggested by these records. The rows marked `not shown` are missing evidence, not observed faults.
+
+#### Still not shown
+
+- **A real rejection** of the allowance, and what a limited or failed turn records.
+- **`reconcile` of a live Codex session**: both wrappers settled their own attempts.
+- **`hc`, and the status it reports for a Codex terminal**: the runner used a stub, and the wrapper's stdin was `/dev/null`, not a terminal.
+- **A reviewer or a tester-fixer**, and the spiker.
+- **Any effect of the recorder's `NODE_OPTIONS`.** It was set in the account, so the agent's whole environment held it; a landed launch has none. The self-test compared the hook's status and output with and without it, on stand-ins. Its effect on Codex, the `churn` server or a command was not measured.
+- `tool_search`: not among the tools the model listed, so neither its delivery nor the hook's refusal was seen.
+- The shell `churn check`, redirect and `git commit` denials: not tried by the model.
+- A hook denial of `apply_patch`, and whether `write_stdin` or the other listed tools reach the hook.
+- A failing check, a daemon or foreman that wakes, a real repository, and a non-empty `AGENTS.md`.
+- Which stdout line bound the session, and whether a turn refreshed the login.
+
 ## Candidate argv for rows 6, 7 and a future live trial
 
 A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown. The live runs of 2026-12-31 sent the read-only form to `gpt-6.2-sol`, the write form to `gpt-6.1-terra` and resumes of both, each with a hook (row 10, steps 4 and 5).
@@ -1276,6 +1338,8 @@ Before a work installation may run Codex:
 
 ## Not verified
 
+After the second trial, the list under "Still not shown" (end of section 10) applies. The list below is the first trial's, kept as history; the second trial has since shown a factory launch through `claimAttempt`, `launchAttempt` and `churn attempt`, with real `wt` and no `hc`.
+
 - With a real model: a failed or limited turn, a Sol write turn, a Terra read-only turn, and a denial of `write_stdin` or an MCP tool (row 10, step 5).
 - How often the provider changes a model's base text, which the pinned digests would refuse.
 - The allowance beyond the turns' `rate_limits`, and whether a turn refreshed the login.
@@ -1296,3 +1360,10 @@ The plan's file lists come from reading this repository; no slice was tried.
 **Step 4, 2026-12-31** (Node 26.14.0, not the repository's 24): `npm ci`; `rerun.sh --selftest` exit 0 before the one `--live` run and again after the report; `rerun.sh --live` exit 3; `churn check`. The changes are under `spikes/codex-workers/` only.
 
 **Step 5, 2026-12-31** (Node 26.14.0): `rerun.sh --selftest` exit 0 before the one `--continue` run and again after the report; `rerun.sh --continue` exit 0; `churn check`. The changes are under `spikes/codex-workers/` only.
+
+**Second trial, step 4, 2026-12-31** (Node 24.20.0, no Codex process):
+- `second-live-trial.mjs --selftest` first failed with exit 1 on the assertion that the real ledger is still in its zero state. After that one check was changed, it exited 0, with 62 lines ending `ok`, stand-ins only.
+- `--show`: exit 0, `run: ended; stop: none; 2 prompts of 8, 2 sessions of 4, US$0`, which matches the ledger and the totals in row 10. No `.second-live-*` folder remained.
+- `git diff --name-only HEAD && git ls-files --others --exclude-standard`: `REPORT.md` and `second-live-trial.mjs`. Against `main`, no change to `live-ledger.md`, `fixtures/live-*`, `live-trial.mjs`, `rerun.sh`, `packages`, `docs` or `.factory`. The last commit of the first trial's ledger and fixtures is still `0a9aa3f`.
+- A search of `REPORT.md`, the second runner, ledger and records for the user name, host name, home path, addresses, key and token forms, email addresses and non-stand-in IDs found only `127.0.0.1` in the report and one planted `/Users/planted/` path in the self-test.
+- `churn check` passed: typecheck; no unit, rules or integration files to run, so it does not test the spike. `npm ci` was not run again.
