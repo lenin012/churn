@@ -184,22 +184,6 @@
       ]
     },
     {
-      "id": "starter-factory-layers",
-      "title": "The starter factory offers layered checks and more lanes",
-      "stage": "running",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "2 to 4 h",
-      "summary": "Estimate: 2 to 4 h. `churn onboard` writes the lanes `build` and `line-assembly` and four plain checks. Layered checks and the lanes `architecture`, `integration` and `rules-testing` exist only in this repository's `.factory/`.",
-      "detail": "Why it is here: Found on 2027-01-01: a repository onboarded today gets none of the setup that shortens this repository's own cycle. Work on this repository reaches others only through the runtime or the starter factory. Why this estimate: Files of the starter factory and the tests of `churn onboard`. The range is wide because a repository needs its tests sorted by layer before layered checks can be on. Waits for a decision: what a new factory gets by default.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "wide-mechanical-change",
       "title": "The curator drafts a wide mechanical change",
       "stage": "later",
@@ -347,16 +331,20 @@
     {
       "id": "db-schema",
       "title": "One typed schema for the database, with generated migrations",
-      "stage": "running",
+      "stage": "later",
       "theme": "product",
-      "kind": "evaluation",
-      "estimate": "a spike of 2 to 3 h, then 1 to 2 days",
-      "summary": "Estimate: a spike of 2 to 3 h, then 1 to 2 days. The schema is declared once. A migration is generated from a change to it, in the way of Prisma, and the code reads and writes through a typed interface in place of SQL strings and casts. To find out: which tool fits a repository with no build step on `node:sqlite`, since Prisma generates its client in a build step; or whether a schema file with a small generator of our own is enough.",
-      "detail": "Why it is here: The owner asked for it on 2027-01-01. `packages/cli/src/db/migrations.ts` is 69 statements appended by hand, and the 26 modules of `packages/cli/src/db/` are 6,200 lines that cast each row field by field. Every floor starts fresh at the first update, so no old database has to be carried and the schema can be restated once. Why this estimate: The spike picks the tool on two or three modules. The move then touches all 26 modules and every caller's types, in several orders.",
+      "kind": "feature",
+      "estimate": "eight work orders; waits for a decision",
+      "summary": "Estimate: eight work orders, 2,000 to 3,500 changed lines. Decision: adopt now on a release candidate, or wait. The spike landed on 2027-01-01 (`spikes/db-schema/REPORT.md`). Drizzle 1.0.0-rc.6 gives one schema file, generated SQL and typed queries on Churn's own `node:sqlite` handle with no build step, but the stable release has no `node:sqlite` driver. Prisma is excluded: its transactions are async and it owns the connection.",
+      "detail": "Why it is here: The owner asked for it on 2027-01-01. `packages/cli/src/db/migrations.ts` is 71 statements appended by hand, and the 26 modules of `packages/cli/src/db/` hold 458 `prepare` and `exec` calls that cast each row field by field. Why this estimate: The spike's own count: one order for the schema file, the dependency and its ADR, then seven independent orders by module group; low confidence, from two sampled modules. The driver's recommendation: wait for Drizzle 1.0. A release candidate would be a dependency of every release, and the move rewrites every database module while the integration tests are parked.",
       "sources": [
         {
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
+        },
+        {
+          "label": "Spike report",
+          "path": "../../spikes/db-schema/REPORT.md"
         }
       ]
     },
