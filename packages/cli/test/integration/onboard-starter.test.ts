@@ -35,13 +35,17 @@ const PATHS = [
   "factory.yaml",
   "rules.md",
   "runners/mac.yaml",
+  "stages/architecture-assess.md",
+  "stages/architecture-implement.md",
+  "stages/architecture-plan.md",
+  "stages/architecture-review.md",
   "stages/implement.md",
   "stages/line-assembly-implement.md",
   "stages/line-assembly-plan.md",
   "stages/line-assembly-review.md",
   "stages/plan.md",
   "stages/review.md",
-  ...["curator", "foreman", "implementer", "lead", "planner", "reviewer", "spiker", "tester-fixer"].map(
+  ...["architect", "curator","foreman", "implementer", "lead", "planner", "reviewer", "spiker", "tester-fixer"].map(
     (name) => `workers/${name}/worker.md`,
   ),
 ].map((path) => `.factory/${path}`);
@@ -195,6 +199,7 @@ test("a new starter factory declares its effort and cache lifetime", async () =>
   assert.deepEqual(
     Object.fromEntries(claude.map((role) => [role.name, [role.harness.effort, role.promptCacheTtl]])),
     {
+      architect: ["high", "5m"],
       implementer: ["medium", "5m"],
       planner: ["high", "5m"],
       reviewer: ["medium", "5m"],
@@ -283,7 +288,8 @@ test("the rendered starter is a valid stackless factory", async () => {
   assert.deepEqual(
     Object.fromEntries(roles.map((role) => [role.name, [role.kind, role.harness.type, role.harness.model]])),
     {
-      curator: ["curator", "pi", "openai-codex/gpt-6.2-sol"],
+      architect: ["spec", "claude-code", "opus"],
+      curator: ["curator", "pi","openai-codex/gpt-6.2-sol"],
       foreman: ["foreman", "pi", "openai-codex/gpt-6.2-sol"],
       implementer: ["implement", "claude-code", "sonnet"],
       lead: ["lead", "pi", "openai-codex/gpt-6-luna"],
@@ -336,7 +342,7 @@ test("the rendered starter is a valid stackless factory", async () => {
     ],
   );
 
-  assert.deepEqual(Object.keys(definition.lanes ?? {}), ["build", "line-assembly"]);
+  assert.deepEqual(Object.keys(definition.lanes ?? {}), ["build", "architecture", "line-assembly"]);
   const { build, "line-assembly": assembly } = definition.lanes!;
   assert.deepEqual(build!.stages, definition.stages);
   assert.equal(build!.start, definition.start);
