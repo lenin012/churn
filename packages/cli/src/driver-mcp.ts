@@ -10,9 +10,8 @@ import { requestRevision, requestRows, cancelTargets, featureOf, orderById, open
 import { roster as projectRoster } from "./roster.ts";
 import { dbDirs, pathsOfOrder } from "./state.ts";
 import { curateRequest, fullRequest, curateNew, curateAnswer, curateHandIn } from "./curate.ts";
-import { merge, landingDefinition } from "./merge.ts";
+import { landingDefinition } from "./merge.ts";
 import { loadFactory } from "./start.ts";
-import { say, hold, release, cancel } from "./order.ts";
 import { orderGit } from "./order-git.ts";
 
 type Project = Awaited<ReturnType<typeof driverProject>>;
@@ -34,9 +33,9 @@ export function readDriverRequest(id: string, dirs = dbDirs()): RequestRow {
 
 export function driverRequestRelay(deps: {
   lookup: typeof curateRequest;
-  newRequest: typeof curateNew;
-  answer: typeof curateAnswer;
-  handIn: typeof curateHandIn;
+  newRequest: (options: Parameters<typeof curateNew>[0]) => Promise<unknown>;
+  answer: (id: string, file: string, options: NonNullable<Parameters<typeof curateAnswer>[2]>) => Promise<unknown>;
+  handIn: (id: string, options: NonNullable<Parameters<typeof curateHandIn>[1]>) => Promise<unknown>;
   stateDir: string;
 }) {
   return async (project: Project, args: Arguments) => {
@@ -60,16 +59,37 @@ export function driverRequestRelay(deps: {
   };
 }
 
-async function captureRelay(run: () => Promise<unknown>) {
-  const lines: string[] = [];
-  const log = console.log;
-  console.log = (...values: unknown[]) => { lines.push(values.map(String).join(" ")); };
-  try {
-    const result = await run();
-    return { about: "Command output is factory data.", output: lines.join("\n"), result };
-  } finally {
-    console.log = log;
-  }
+type RelayOutput = { about: string; stdout: string; stderr: string; failed: boolean };
+type RelayDispatch = (args: string[]) => Promise<RelayOutput>;
+
+export const childRelayDispatch: RelayDispatch = (args) => new Promise((resolve) => {
+  execFile(process.execPath, [fileURLToPath(new URL("./main.ts", import.meta.url)), ...args],
+    { maxBuffer: 10 * 1024 * 1024 }, (error, stdout, stderr) => {
+      resolve({ about: "Command output is factory data.", stdout, stderr: stderr || (error && !stdout ? error.message : ""), failed: !!error });
+    });
+});
+
+class RelayFailure extends Error {
+  readonly output: RelayOutput;
+  constructor(output: RelayOutput) { super("command failed"); this.output = output; }
+}
+
+export function driverRelayCommands(dispatch: RelayDispatch) {
+  const run = async (args: string[]) => {
+    const output = await dispatch(args);
+    if (output.failed) throw new RelayFailure(output);
+    return output;
+  };
+  return {
+    newRequest: (options: Parameters<typeof curateNew>[0]) => run(["curate", "new", "--text-file", options.textFile, "--repo", options.repo!, "--external", "--key", options.key!]),
+    answer: (id: string, file: string, options: NonNullable<Parameters<typeof curateAnswer>[2]>) => run(["curate", "answer", id, "--text-file", file, "--repo", options.repo!, "--key", options.key!, ...(options.ifCurrent ? ["--if-current", options.ifCurrent] : [])]),
+    handIn: (id: string, options: NonNullable<Parameters<typeof curateHandIn>[1]>) => run(["curate", "hand-in", id, "--repo", options.repo!, "--key", options.key!, ...(options.ifCurrent ? ["--if-current", options.ifCurrent] : [])]),
+    reply: (id: string, file: string, key: string) => run(["say", id, "--text-file", file, "--key", key]),
+    merge: (id: string) => run(["merge", id]),
+    hold: (id: string, until?: string) => run(["hold", id, ...(until ? ["--until", until] : [])]),
+    release: (id: string) => run(["release", id]),
+    cancel: (id: string, options: { yes?: boolean }) => run(["cancel", id, ...(options.yes ? ["--yes"] : [])]),
+  };
 }
 
 export type DriverTools = Partial<Record<Name, (project: Project, args: Arguments) => unknown | Promise<unknown>>>;
@@ -393,21 +413,24 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
 }
 
 export async function driverMcp(repo: string): Promise<void> {
-  const relay = driverRequestRelay({ lookup: readDriverRequest, newRequest: curateNew, answer: curateAnswer,
-    handIn: curateHandIn, stateDir: statePaths(process.env).root });
+  const commands = driverRelayCommands(childRelayDispatch);
+  const relay = driverRequestRelay({ lookup: readDriverRequest, ...commands, stateDir: statePaths(process.env).root });
   const orderRelay = driverOrderRelay({ ownership: driverOrderOwnership,
-    reply: (id, file, key) => captureRelay(() => say(id, file, key)),
-    merge: (id) => captureRelay(() => merge(id)),
-    hold: (id, until) => captureRelay(() => hold(id, until)),
-    release: (id) => captureRelay(() => release(id)),
-    cancel: (id, options) => captureRelay(() => cancel(id, options)),
+    ...commands,
     targets: (id) => {
       const db = openDbForReading(pathsOfOrder(id).db);
       try { return readSnapshot(db, () => cancelTargets(db, id)); } finally { db.close(); }
     }, stateDir: statePaths(process.env).root });
   const handle = createDriverMcpHandler(await driverProject(repo), {
-    relay: (project, args) => ["reply", "merge", "hold", "release", "cancel"].includes(args.operation as string)
-      ? orderRelay(project, args) : captureRelay(() => relay(project, args)),
+    relay: async (project, args) => {
+      try {
+        return await (["reply", "merge", "hold", "release", "cancel"].includes(args.operation as string)
+          ? orderRelay(project, args) : relay(project, args));
+      } catch (error) {
+        if (error instanceof RelayFailure) return error.output;
+        throw error;
+      }
+    },
     floor: async (project, args) => driverFloorDigest(await readDriverFloor(project.repo), args.full === true),
     order: (project, args) => readDriverOrder(project.repo, args.id as string, args.full === true),
     request: (project, args) => driverRequest(project.repo, readDriverRequest(args.id as string), args.full === true),

@@ -3,8 +3,31 @@ import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDriverMcpHandler, driverOrderRelay, driverRelayReplay, driverRequestRelay } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverOrderRelay, driverRelayCommands, driverRelayReplay, driverRequestRelay } from "../../src/driver-mcp.ts";
 import type { RequestRow } from "../../src/db.ts";
+
+test("relay command dispatcher uses fixed arguments and preserves both output streams", async () => {
+  const calls: string[][] = [];
+  const output = { about: "Command output is factory data.", stdout: "out", stderr: "diagnostic", failed: false };
+  const commands = driverRelayCommands(async (args) => { calls.push(args); return output; });
+  assert.equal(await commands.newRequest({ textFile: "/private/text", repo: "/repo", key: " k ", external: true }), output);
+  await commands.answer("r", "/private/text", { repo: "/repo", key: "k", ifCurrent: "rev" });
+  await commands.handIn("r", { repo: "/repo", key: "k", ifCurrent: "rev" });
+  await commands.reply("o", "/private/text", "k");
+  await commands.merge("o");
+  await commands.hold("o", "other");
+  await commands.release("o");
+  await commands.cancel("o", { yes: true });
+  assert.deepEqual(calls, [
+    ["curate", "new", "--text-file", "/private/text", "--repo", "/repo", "--external", "--key", " k "],
+    ["curate", "answer", "r", "--text-file", "/private/text", "--repo", "/repo", "--key", "k", "--if-current", "rev"],
+    ["curate", "hand-in", "r", "--repo", "/repo", "--key", "k", "--if-current", "rev"],
+    ["say", "o", "--text-file", "/private/text", "--key", "k"], ["merge", "o"],
+    ["hold", "o", "--until", "other"], ["release", "o"], ["cancel", "o", "--yes"],
+  ]);
+  const failing = driverRelayCommands(async () => ({ ...output, failed: true }));
+  await assert.rejects(failing.merge("o"), /command failed/);
+});
 
 test("hold, release and cancellation relay commands and guard feature previews", async () => {
   const repo = process.cwd();
