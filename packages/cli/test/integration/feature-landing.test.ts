@@ -1,9 +1,9 @@
 // A whole feature from hand-in to the default branch: the stand-in foreman against a fake model, which answers only it.
 import { git, repo, until } from "../env.ts";
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { assertLayout, sectionOf } from "../brief-layout.ts";
+import { assertLayout, referencesOf, sectionOf } from "../brief-layout.ts";
 import {
   attemptsOf, briefOf, commitOnMain, deliver, enroll, held, holdLine, inLine, ledger, ledgerLines, mainHead, merged,
   mergeFailures, model, needing, options, orderOf, repairing, rolesOf, rows, slice, testProofs,
@@ -139,7 +139,10 @@ test("a failed candidate leaves main, and its repair waits in line again and lan
     assert.deepEqual([failure.cause, more], ["check", []]);
     const told = briefOf(attemptsOf(landing)[1]!.attempt_id!);
     assert.ok(told.includes(`The merge failed the check \`test\` on the commit \`${failure.commit}\` rebased onto main`));
-    assert.ok(told.includes(`(full log: \`${failure.checks[0].logPath}\`)`));
+    const [copy] = referencesOf(told).filter(({ path }) => path.endsWith(".log"));
+    assert.deepEqual(copy!.content, readFileSync(failure.checks[0].logPath));
+    assert.ok(told.includes(`\nWhole log: \`${copy!.path}\`\n`), told);
+    assert.ok(!told.includes(failure.checks[0].logPath), told);
     assert.match(told, /~~~~\nMISSING-mended\nchurn: a check gets only a short environment\..*\n~~~~/);
     const candidate = orderOf(landing).merged_commit!;
     assert.equal(mainHead(), candidate);

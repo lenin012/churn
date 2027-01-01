@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { referencesOf } from "../brief-layout.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { mergeRow, orderState, waking } from "../wait-state.ts";
 
@@ -87,10 +88,16 @@ test("a handed in draft takes the lane's stages in turn and lands its report", o
   attempts.forEach((attempt, i) => {
     const brief = readFileSync(join(attempt.run_dir, "brief.md"), "utf8");
     assert.ok(brief.includes(`Stage: ${stages[i]}\n\n${prompt(stages[i]!).trim()}`), brief);
+    // The reviewer's brief names the plan's section and copies of the other reports.
+    const reviewing = roles[i] === "reviewer";
     stages.slice(0, i).forEach((earlier, j) => {
-      assert.ok(brief.includes(`### ${earlier}\n\nFull result: ${results[j]}`), brief);
+      const report = !reviewing
+        ? `Full result: ${results[j]}`
+        : `Its report is in the ${earlier === "plan" ? "section `Plan`." : "file `"}`;
+      assert.ok(brief.includes(`### ${earlier}\n\n${report}`), brief);
     });
-    if (i > 0) assert.ok(brief.includes("gain high, cost low: fix now."), brief);
+    const held = reviewing ? [brief, ...referencesOf(brief).map(({ content }) => content.toString())].join("\n") : brief;
+    if (i > 0) assert.ok(held.includes("gain high, cost low: fix now."), brief);
   });
 
   const landed = git(repo, "show", `main:${path}`);

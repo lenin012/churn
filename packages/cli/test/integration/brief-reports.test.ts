@@ -4,7 +4,7 @@ import { churn, CHURN_STATE_DIR, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, T
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { createOrder, createRequest, openDb, setOneOrderFeature } from "../../src/db.ts";
 import { referencesOf, sectionOf } from "../brief-layout.ts";
@@ -112,6 +112,22 @@ const onlyLinked = (brief: string, marker: string) =>
   assert.deepEqual([count(brief, marker), count(linked(brief), marker)], [0, 1], brief);
 const withLink = (brief: string, stage: string) =>
   assert.match(brief, new RegExp(`### ${stage}\\n\\nFull result: \\S+attempt-result\\.json`), brief);
+/** That the stage's report is said to be in that section of the brief. */
+const inSection = (brief: string, stage: string, section: string) =>
+  assert.ok(brief.includes(`### ${stage}\n\nIts report is in the section \`${section}\`.`), brief);
+const inFile = (brief: string, stage: string) =>
+  assert.ok(brief.includes(`### ${stage}\n\nIts report is in the file \``), brief);
+
+/** That every file that the brief names is in its own run folder, and that it names no other attempt's folder. */
+function ownFolderOnly(attemptId: string) {
+  const runs = rows(`SELECT attempt_id, run_dir FROM attempts WHERE order_id = 't/${attemptId.split("/")[0]}'`);
+  const brief = briefOf(attemptId);
+  for (const { attempt_id: other, run_dir: dir } of runs) {
+    if (other !== attemptId) assert.ok(!brief.includes(`${resolve(dir!)}/`), brief);
+  }
+  const own = resolve(runs.find((run) => run.attempt_id === attemptId)!.run_dir!);
+  for (const { path } of referencesOf(brief)) assert.equal(dirname(dirname(path)), own, brief);
+}
 
 /** A foreman that adds a task and starts it, numbering it after the ones before. */
 function foreman(route: (prompt: string) => [role: string, script: string, stage?: string] | "merge" | undefined) {
@@ -159,8 +175,10 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   const first = briefOf("alone/reviewer/1");
   onlyLinked(first, "PLAN-BODY");
   assert.match(first, /\n## Plan\n\nThe whole plan is in the file `/);
-  withLink(first, "plan");
-  assert.equal(count(first, "WORK-ONE"), 1, first);
+  inSection(first, "plan", "Plan");
+  inFile(first, "work");
+  onlyLinked(first, "WORK-ONE");
+  for (const id of ["alone/reviewer/1", "alone/reviewer/2", "alone/tester-fixer/1"]) ownFolderOnly(id);
   assert.doesNotMatch(sectionOf(first, "Reports of earlier stages"), /COMMIT: feat: add initial files/);
 
   const cold = briefOf("alone/implementer/2");
@@ -173,10 +191,18 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   const repeat = briefOf("alone/reviewer/2");
   onlyLinked(repeat, "PLAN-BODY");
   onlyLinked(repeat, "FINDINGS");
+  onlyLinked(repeat, "WORK-TWO");
 
   const fixer = briefOf("alone/tester-fixer/1");
   onlyLinked(fixer, "PLAN-BODY");
-  withLink(fixer, "plan");
+  onlyLinked(fixer, "WORK-TWO");
+  inSection(fixer, "plan", "Plan");
+  // The failed check's excerpt stays, and its whole log is a copy.
+  const [failure] = rows("SELECT payload FROM events WHERE order_id = 't/alone' AND kind = 'merge_failed'");
+  const logPath: string = JSON.parse(failure!.payload!).checks[0].logPath;
+  const [copy] = referencesOf(fixer).filter(({ path }) => path.endsWith(".log"));
+  assert.deepEqual(copy!.content, readFileSync(logPath));
+  assert.match(sectionOf(fixer, "Failed checks"), /\nWhole log: `[^`]+`\n[\s\S]+\n~~~~\n[\s\S]+\n~~~~/);
 
   // A first review reads the whole diff. A repeat with a baseline, and the tester-fixer, get the changed files.
   assert.match(first, /\n## Diff\n/);
@@ -254,7 +280,8 @@ test("a repeat review at another stage of the reviewer holds the previous review
   assert.match(brief, /Stage: recheck\n/);
   assert.match(brief, /## The previous review\n[\s\S]+ It is in the file `/);
   onlyLinked(brief, "FINDINGS");
-  withLink(brief, "review");
+  inSection(brief, "review", "The previous review");
+  ownFolderOnly("again/reviewer/2");
 });
 
 test("the reviewer and the tester-fixer of a one-order feature get the plan and the review once", options, async () => {
@@ -279,8 +306,8 @@ test("the reviewer and the tester-fixer of a one-order feature get the plan and 
   const [plan] = referencesOf(sectionOf(review, "Plan"));
   assert.deepEqual(plan!.content.toString().split("\n").slice(2, 5),
     ["## Step 1: Add it", "**Goal:** Add the file.", "**Files to change:** `src/fixed.ts`"]);
-  withLink(review, "plan");
-  assert.equal(count(review, "WORK-ONE"), 1, review);
+  inSection(review, "plan", "Plan");
+  onlyLinked(review, "WORK-ONE");
 
   const brief = briefOf("whole/tester-fixer/1");
   onlyLinked(brief, "PLAN-BODY");
@@ -288,8 +315,9 @@ test("the reviewer and the tester-fixer of a one-order feature get the plan and 
   onlyLinked(brief, "FINDINGS");
   assert.match(sectionOf(brief, "The review of the whole change"),
     /Its report is in the file `[^`]+`\.\n\nIts findings, as data:\n\n```json\n\[\]\n```/);
-  withLink(brief, "plan");
-  withLink(brief, "review");
+  inSection(brief, "plan", "Plan");
+  inSection(brief, "review", "The review of the whole change");
+  ownFolderOnly("whole/tester-fixer/1");
 });
 
 test("a first review lists generated, lock and deleted files in place of their patches", options, async () => {
@@ -328,6 +356,7 @@ test("a report that equals the plan's text is still shown under its own stage", 
   await ended("equal/reviewer/1");
 
   const brief = briefOf("equal/reviewer/1");
-  assert.deepEqual([count(brief, "SAME-TEXT"), count(linked(brief), "SAME-TEXT")], [1, 1], brief);
-  assert.match(brief, /### work\n\nFull result: \S+\n\nReport\.\nSAME-TEXT/);
+  assert.deepEqual([count(brief, "SAME-TEXT"), count(linked(brief), "SAME-TEXT")], [0, 2], brief);
+  inSection(brief, "plan", "Plan");
+  inFile(brief, "work");
 });

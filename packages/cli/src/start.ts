@@ -16,7 +16,7 @@ import { wtDriver } from "@churn/wt";
 import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
 import { type ChangedFiles, changedFiles, codeChangeSections, gitChangeSource, splitReviewDiff } from "./brief-diff.ts";
-import { briefFiles } from "./brief-files.ts";
+import { type BriefFiles, briefFiles } from "./brief-files.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   adrNumbersOf, attemptByEvent, claimAttempt, type Db, earlierFindings, featureOf, homePatchOf, isStopped,
@@ -347,6 +347,8 @@ export interface ClaimedAttempt {
   startedAt: string;
   /** The run directories whose report bodies the brief already shows. */
   shown?: string[];
+  /** The reference files that the wake's sections name, for a brief that has them. */
+  files?: BriefFiles;
 }
 
 const conflictSection = ({ files, notes, subjects }: Unresolved, target: string) => `The branch \`${target}\` changed the same things as this work order. These files hold conflict markers:
@@ -536,7 +538,7 @@ export async function launchAttempt(
     let listed: ChangedFiles | undefined;
     /** The files whose patches a first review leaves out of its diff. */
     let omitted: ChangedFiles | undefined;
-    const files = compactBrief(role.kind, reviewing, patch) ? briefFiles(runDir) : undefined;
+    const files = compactBrief(role.kind, reviewing, patch) ? attempt.files ?? briefFiles(runDir) : undefined;
     /** The diff since the commit that the previous review read, and what stands for it where it is not pasted. */
     let fix: string | undefined;
     let fixBody: string | undefined;

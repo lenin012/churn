@@ -200,7 +200,7 @@ test("each brief of a lane order, through a repeat review and a failed merge", o
     "Changed files",
   ]);
   assert.match(sectionOf(fixer, "Failed checks"), /^\n### The merge failed the check `test` on the commit `[0-9a-f]{40}`/);
-  assert.match(sectionOf(fixer, "Failed checks"), /\nWhole log: \//);
+  assert.match(sectionOf(fixer, "Failed checks"), /\nWhole log: `\/[^`]+\.log`\n/);
 });
 
 test("the planner, the reviewer and the tester-fixer of a one-order feature", options, async () => {
@@ -229,5 +229,6 @@ test("the planner, the reviewer and the tester-fixer of a one-order feature", op
   ]);
   const [whole] = referencesOf(sectionOf(fixer, "The review of the whole change"));
   assert.match(whole!.content.toString(), /FINDINGS: a is wrong\./);
-  assert.ok(fixer.includes(resultOf("whole/reviewer/1")), fixer);
+  assert.ok(fixer.includes("Its report is in the section `The review of the whole change`."), fixer);
+  assert.ok(!fixer.includes(resultOf("whole/reviewer/1")), fixer);
 });

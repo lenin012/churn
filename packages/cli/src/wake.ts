@@ -1,7 +1,7 @@
 // `churn wake` starts a background `churn wake-run`, unless a wake or a merge is at work on the order. `churn wake-run` handles
 // the events of the order, then exits (ADR 0026).
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { FactoryDefinition, HcDriver, HcTerminal } from "@churn/contracts";
@@ -10,6 +10,7 @@ import { createHcDriver } from "@churn/hc";
 import { type BriefSections, lastRunDir, type StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted } from "./admission.ts";
+import { type BriefFiles, briefFiles } from "./brief-files.ts";
 import { excerpt } from "./check-log.ts";
 import { evidenceDir, ownChecks } from "./checks.ts";
 import {
@@ -32,8 +33,10 @@ import { piAccess, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { changeId, reviewRole, verifyRole } from "./review.ts";
+import { findingLines } from "./review-findings.ts";
 import {
-  type Factory, launchAttempt, loadFactory, newestPlan, ofAnotherProject, previousReview, terminalName, testForemanPi,
+  compactBrief, type Factory, launchAttempt, loadFactory, newestPlan, ofAnotherProject, previousReview, terminalName,
+  testForemanPi,
 } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { startAllowances, workerRoles } from "./worker-allowance.ts";
@@ -120,8 +123,12 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
   }
 }
 
-const failedCheck = (what: string, logPath: string, maxChars: number) =>
-  `### ${what}. From its log:\n\nWhole log: ${resolve(logPath)}\nThe end of a log may show only the last package, so read the whole log for other failures.\n\n~~~~\n${excerpt(logPath, LOG_LINES, maxChars)}\n~~~~`;
+/** With `files`, the log is named as a copy of the run folder, and one that is gone is said to be. */
+function failedCheck(what: string, logPath: string, maxChars: number, files?: BriefFiles) {
+  if (files && !existsSync(logPath)) return `### ${what}. Its log no longer exists.`;
+  const log = files ? `\`${files.add("log", "check", readFileSync(logPath))}\`` : resolve(logPath);
+  return `### ${what}. From its log:\n\nWhole log: ${log}\nThe end of a log may show only the last package, so read the whole log for other failures.\n\n~~~~\n${excerpt(logPath, LOG_LINES, maxChars)}\n~~~~`;
+}
 
 /**
  * If the event ended a review whose outcome opens the lane's owner gate, blocks the order at it and settles the event.
@@ -177,17 +184,19 @@ async function freeName(hc: HcDriver, order: string, role: string, state: string
 }
 
 /**
- * The task's stage as the order's pinned lane declares it, and what the other stages reported. `held` are the run
- * directories of the reports whose body the brief has elsewhere. `evidence` is the order's evidence directory, if its
- * lane has a use for one. `shown` are the run directories of the reports whose body the brief then has.
+ * The task's stage as the order's pinned lane declares it, and what the other stages reported. `held` gives, by run
+ * directory, the section of the brief that has the report's body. `evidence` is the order's evidence directory, if its
+ * lane has a use for one. `shown` are the run directories of the reports whose body the brief then has. With `files`,
+ * a report that no section has is a file of the run folder, and no earlier attempt's path is given.
  */
 function stageSections(
   db: Db,
   orderId: string,
   { stages }: FactoryDefinition,
   name: string,
-  held: string[],
+  held: Map<string, string>,
   evidence?: string,
+  files?: BriefFiles,
 ) {
   const { prompt, inputs, outputs } = stages[name]!;
   const reports = stageReports(db, orderId);
@@ -196,8 +205,17 @@ function stageSections(
     const report = other === name ? undefined : reports.get(other);
     if (!report) return [];
     shown.push(report.runDir);
+    const section = held.get(report.runDir);
+    if (files) {
+      const body = !report.summary.trim()
+        ? "Its report is blank."
+        : section
+          ? `Its report is in the section \`${section}\`.`
+          : `Its report is in the file \`${files.add("report", `stage-${other}`, report.summary)}\`.`;
+      return [`### ${other}\n\n${body}`];
+    }
     const path = `Full result: ${resolve(report.runDir, "attempt-result.json")}`;
-    return [[`### ${other}`, path, ...(held.includes(report.runDir) ? [] : [report.summary.trim()])].join("\n\n")];
+    return [[`### ${other}`, path, ...(section ? [] : [report.summary.trim()])].join("\n\n")];
   });
   const sections: BriefSections = {
     stage: [
@@ -255,28 +273,39 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const plan = reviewing || (kind === "verify" && !isLanding(db, order.orderId))
       ? newestPlan(db, order.orderId, factory.definition)
       : undefined;
-    const reviewRun = reviewing
-      ? previousReview(db, order.orderId)?.runDir
+    const [reviewRun, reviewSection] = reviewing
+      ? [previousReview(db, order.orderId)?.runDir, "The previous review"]
       : whole && kind === "verify"
-        ? reviewReport(db, order.orderId)?.runDir
-        : findings ? attempt.findingsRunDir : undefined;
-    const held = [plan?.runDir, reviewRun].filter((dir) => dir !== undefined);
+        ? [reviewReport(db, order.orderId)?.runDir, "The review of the whole change"]
+        : [findings ? attempt.findingsRunDir : undefined, "Findings to fix"];
+    const held = new Map<string, string>();
+    if (plan) held.set(plan.runDir, "Plan");
+    if (reviewRun) held.set(reviewRun, reviewSection);
+    const files = kind && compactBrief(kind, reviewing, homePatchOf(db, order.orderId)) ? briefFiles(runDir) : undefined;
     const evidence = ownChecks(factory.shared, factory.definition).length || hasOwnerGate(order, factory.definition)
       ? evidenceDir(paths, order)
       : undefined;
     const staged = attempt.stage === null
       ? undefined
-      : stageSections(db, order.orderId, factory.definition, attempt.stage, held, evidence);
+      : stageSections(db, order.orderId, factory.definition, attempt.stage, held, evidence, files);
+    let toFix = findings && `The review asked for changes. Its findings:\n\n${findings}`;
+    // With records, what is to be fixed stays in the brief, and the whole report is a file.
+    if (files && findings && attempt.findingRecords) {
+      const open = findingLines(attempt.findingRecords.filter((finding) => finding.state === "open"));
+      toFix = `The review asked for changes. Its open findings:\n\n${open.join("\n")}\n\n` +
+        `The whole report is in the file \`${files.add("report", "review", findings)}\`.`;
+    }
     const failed = [
       ...attempt.failedChecks.map((check) =>
-        failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath, logChars),
+        failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath, logChars, files),
       ),
       ...(merge?.cause === "check" ? merge.checks.map((check) =>
         failedCheck(
-          `The merge failed the check \`${check.name}\` on the commit \`${merge.commit}\` rebased onto ${target} ` +
-            `(full log: \`${check.logPath}\`)`,
+          `The merge failed the check \`${check.name}\` on the commit \`${merge.commit}\` rebased onto ${target}` +
+            (files ? "" : ` (full log: \`${check.logPath}\`)`),
           check.logPath,
           logChars,
+          files,
         ),
       ) : []),
     ];
@@ -285,7 +314,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       ...staged?.sections,
       // The reviewer judges the revision anew.
       directions,
-      findings: findings ? `The review asked for changes. Its findings:\n\n${findings}` : undefined,
+      findings: toFix,
       failedChecks: failed.join("\n\n"),
     };
     await freeName(hc, order.slug, role, paths.root);
@@ -302,7 +331,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     }
     const claimed = {
       id, order: order.slug, role, repo: order.repo, title: order.title, brief: attempt.brief, sections, checks, runDir,
-      startedAt, shown: staged?.shown,
+      startedAt, shown: staged?.shown, files,
     };
     const terminal = await launchAttempt({ db, hc, paths, factory }, claimed);
     if (terminal !== null) log(`started ${id} on terminal ${terminal}`);

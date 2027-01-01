@@ -1,7 +1,7 @@
 // The claims of tasks for events, and the starts that wait in the queue.
 import { waitMessage } from "../wait-message.ts";
 import { allowanceRefusal, insertAttempt, type StartAllowance } from "./attempt-claims.ts";
-import { budgetUsed, isCharged, isPendingStop, setNotStarted, shownSummary } from "./attempts.ts";
+import { budgetUsed, findingsOf, isCharged, isPendingStop, setNotStarted, shownSummary } from "./attempts.ts";
 import { type Db, now, transaction } from "./connection.ts";
 import type { Event } from "./events.ts";
 import { isWaiting, orderById, waitsFor } from "./orders.ts";
@@ -227,6 +227,7 @@ export function unstartedAttempt(db: Db, eventId: string) {
   const asked = review?.outcome === "changes_requested" ? review : undefined;
   return {
     findings: (asked && shownSummary(asked)) as string | undefined,
+    findingRecords: (asked && findingsOf(asked.findings)) ?? undefined,
     findingsRunDir: asked?.run_dir as string | undefined,
     attemptId: row.attempt_id as string,
     role: row.role as string,
