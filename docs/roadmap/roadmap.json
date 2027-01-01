@@ -68,65 +68,14 @@
   ],
   "items": [
     {
-      "id": "incomplete-steps",
-      "title": "The next attempt is told that the earlier work is in the worktree",
-      "stage": "running",
+      "id": "foreman-sees-landings",
+      "title": "A foreman can see that another order has landed",
+      "stage": "later",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 1 h",
-      "summary": "Estimate: about 1 h. A step that does not end `done` is not committed, but its work stays in the order's worktree and the next attempt starts from it. The brief says so only after an allowance ending or a switch of harness, and each try counts against the limit of three.",
-      "detail": "Why it is here: On 2027-01-01 four orders blocked this way: the first conversion order (nine implementer attempts, cancelled), the driver's MCP server twice (six attempts) and the Git reads order once (three). In each, the plan's step was larger than one attempt, and each block cost an owner's reply. Why this estimate: A section of the brief in `start.ts` and, if the owner wants it, the count in `claimTask`. Checked against the code on 2027-01-01: the work is not lost. Decided by the owner on 2027-01-01: a try that added work still counts against the limit.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ],
-      "needsOwner": true
-    },
-    {
-      "id": "review-convergence",
-      "title": "A repeat review keeps to its findings",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "about 1 h",
-      "summary": "Estimate: about 1 h. A review that reads a fix may raise new findings in parts that it read before. The third `changes_requested` then blocks the order, though every earlier finding was fixed.",
-      "detail": "Why it is here: On 2027-01-01 five orders blocked at the third round, one of them twice. Each round fixed what the round before had found and met new, rarer cases: a nested bare repository, a directory named like a subcommand, a rounding difference of $0.0001. The driver's direction that closed them: a repeat review requires only what fails a case that the order names or breaks behavior that existed before; anything else is a note for a later order. Why this estimate: Text of the reviewer's brief for a repeat review, and the rule for what counts toward the block. The owner decides the rule. Later the same day the Git reads order took 10 review runs and 15 implementer runs for 362 lines, and the MCP server order reached finding F16 over six reviews. Decided by the owner on 2027-01-01: a repeat review requires only what fails a case the order names, breaks earlier behavior or was not fixed.",
-      "needsOwner": true,
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "tester-fixer-dead-end",
-      "title": "An order goes on after a task fails for good or is replaced",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "1 to 2 h",
-      "summary": "Estimate: 1 to 2 h. After a task's third failure the task cannot start again, and the owner's reply does not reset its attempts. When the owner's reply makes the foreman plan the rest again, the tasks of the old plan stay: a failed one refuses the review until the owner runs `churn retire-task`, and a waiting one cannot be retired at all, so it must be run as an empty check.",
-      "detail": "Why it is here: On the commit-subjects order the owner changed the database by hand to go on. On 2027-01-01 the driver retired superseded tasks on two orders, three times, and one order had to run two replaced tasks to reach its review. No owner of a work repository can be asked to do that. Why this estimate: The foreman replaces tasks when it plans again, or a retirement that takes a waiting task, and a new ADR. Checked against the code on 2027-01-01. On the release order of 2027-01-01 the one tester-fixer task of a one-order feature used its three attempts: it could not start again, a second one was refused, and `churn retire-task` refused because no later task had passed. Decided by the owner on 2027-01-01: the owner's reply gives a failed task fresh attempts, and the foreman retires the tasks it replaces. It changes ADR 0063.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ],
-      "needsOwner": true
-    },
-    {
-      "id": "foreman-fresh-session",
-      "title": "The foreman starts each wake with a fresh session",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "about 1 h",
-      "summary": "Estimate: about 1 h. Each wake sends the foreman the order's whole record, and its pi session keeps every one of them. On a long order the session outgrows the model's context, pi's own recovery fails, and every later wake ends with \"the model stopped with reason length\".",
-      "detail": "Why it is here: On 2027-01-01 the MCP server order's foreman failed three times after 39 wakes, with a session of 2.9 MB and about 581,000 tokens. The driver moved the session file aside by hand to go on. The prompt says itself that the tables are the truth and not the model's memory, so a saved session adds cost on every wake and no knowledge. Why this estimate: The arguments of the foreman's pi run in `packages/cli/src/pi.ts` and a unit test.",
+      "summary": "Estimate: about 1 h. A plan may say that a step waits for another order's landing. The foreman has no tool to read that, so it blocks the order and asks the owner.",
+      "detail": "Why it is here: On 2027-01-01 the driver's grant order blocked after its plan, though the order it named had landed two hours before. One owner's reply for a fact that the record holds. Why this estimate: One line of the foreman's prompt for each order that the plan or the lead's wait names, from the orders table, and a unit test.",
       "sources": [
         {
           "label": "Backlog",
@@ -235,11 +184,11 @@
     {
       "id": "other-sources",
       "title": "Other sources of work",
-      "stage": "running",
+      "stage": "later",
       "theme": "product",
       "kind": "feature",
       "estimate": "3 to 5 h for each source",
-      "summary": "Estimate: 3 to 5 h for each source. A backlog file in the repository, then GitHub issues and Jira.",
+      "summary": "Estimate: 3 to 5 h for each source. GitHub issues and Jira. A backlog file in the repository is read since `bab5022` (`churn curate backlog`, ADR 0131).",
       "detail": "Why it is here: The owner's goal is to automate day-job work, and that work arrives as issues and tickets. A request is typed by hand today. Why this estimate: One reader for each source, which enters as external text and waits for Hand in.",
       "sources": [
         {
