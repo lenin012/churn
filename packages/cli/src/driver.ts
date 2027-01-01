@@ -8,7 +8,7 @@ import { configDir } from "./admission.ts";
 import { openDb, recordDriverSession } from "./db.ts";
 import { now } from "./db/connection.ts";
 import { driverProject } from "./driver-project.ts";
-import { codexDriverPrompt, prepareCodexDriver } from "./driver-codex.ts";
+import { codexDriverPrompt, launchCodexDriver } from "./driver-codex.ts";
 import { knownDefaultBranch } from "./onboard-preflight.ts";
 import { quoted } from "./project-home.ts";
 import { writeShim } from "./start.ts";
@@ -119,10 +119,8 @@ export async function driver(dir = process.cwd(), args: string[] = [], harness: 
       side: config.side, config: join(configDir(), "config.yaml"), churn,
       home: home ? `${home.path}, approved commit ${home.commit}` : "none", branch,
       node: process.execPath, helper: fileURLToPath(new URL("wait.mjs", skillDir)) });
-    const launch = prepareCodexDriver({ repo, config, account, churn, instructions, args });
-    writeShim(churn);
-    process.chdir(repo);
-    replaceProcess(launch.argv, launch.env);
+    launchCodexDriver({ repo, config, account, churn, instructions, args, db: statePaths(process.env, id).db },
+      { writeShim, chdir: (path) => process.chdir(path), replace: replaceProcess });
     return;
   }
   // Also the routing check, before anything is written.
