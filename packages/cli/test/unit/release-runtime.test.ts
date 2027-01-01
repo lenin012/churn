@@ -108,8 +108,9 @@ test("update candidates pin reachable stable tags and explicit commits", async (
 test("same-commit version is recorded once on the exact copy", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "release-version-"));
   const top = join(dir, "state");
-  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION, CHURN_CHECK: process.env.CHURN_CHECK };
   Object.assign(process.env, { CHURN_STATE_DIR: top, CHURN_CONFIG_DIR: join(dir, "config"), HC_SESSION: "release-version-test" });
+  delete process.env.CHURN_CHECK;
   t.after(() => { for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(dir, { recursive: true, force: true }); });
   const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -128,13 +129,15 @@ test("same-commit version is recorded once on the exact copy", async (t) => {
   const bytes = readFileSync(file, "utf8");
   let calls = 0;
   const ops = { assertQuiet() { calls++; }, async prepareRelease() { calls++; throw new Error("prepare"); }, async take() { calls++; throw new Error("take"); } };
+  let resumed = 0;
   const lines: string[] = []; const log = console.log;
   console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
   try {
     await forward(top, undefined, true, ops);
     assert.match(lines.join("\n"), /first notes/);
     assert.equal(readFileSync(file, "utf8"), bytes);
-    await forward(top, undefined, false, ops);
+    await update({}, () => { resumed++; }, ops);
+    assert.equal(resumed, 0);
     assert.deepEqual(readSelection(top), { ...selection, current: { ...current, version: "v1.0.0" }, inventory: [{ ...current, version: "v1.0.0" }, other] });
     assert.deepEqual(installedReleases(top).map(({ id, version }) => [id, version]), [["current", "v1.0.0"], ["other", undefined]]);
     await assert.rejects(recordVersion(top, selection, "v2.0.0"), /another update ran meanwhile/);

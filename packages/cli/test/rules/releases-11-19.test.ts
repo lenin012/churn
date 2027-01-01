@@ -38,6 +38,7 @@ const fresh = () => ({
   info: { status: 0, stdout: "" },
   /** Whether an update is resolving its explicit revision. */
   updating: false,
+  revisionLookups: 0,
 });
 let world = fresh();
 
@@ -64,7 +65,10 @@ function git(args: string[]): string {
   if (command === "fetch" && world.failing.has("fetch")) throw new Error("the source has no such commit");
   if (command === "fetch" || command === "checkout") return "";
   if (command === "rev-parse") {
-    if (world.updating && rest[0] === "--verify") assert.deepEqual(rest, ["--verify", "--end-of-options", `${commit}^{commit}`]);
+    if (world.updating) {
+      assert.deepEqual(rest, ["--verify", "--end-of-options", `${commit}^{commit}`]);
+      world.revisionLookups++;
+    }
     return `${commit}\n`;
   }
   if (command === "for-each-ref") return "";
@@ -139,12 +143,14 @@ const { backupDir, opens, restoreDatabase, rollBack, take } = await import("../.
 const { update: updateRuntime } = await import("../../src/release-update.ts");
 const { dbDirs } = await import("../../src/state.ts");
 
-const update = async (options: Parameters<typeof updateRuntime>[0]) => {
+const update = async (options: Parameters<typeof updateRuntime>[0], resolvesRevision = true) => {
   world.updating = true;
+  const before = world.revisionLookups;
   try {
     return await updateRuntime(options);
   } finally {
     world.updating = false;
+    assert.equal(world.revisionLookups - before, resolvesRevision ? 1 : 0);
   }
 };
 
@@ -793,7 +799,7 @@ test("releases-19: while a restore is unfinished only `churn update` runs, and a
   leave();
   assert.deepEqual(replacedBy.splice(0), [[process.execPath, mainOf(runtimeDir(top, "r1")), ...finishing]]);
 
-  await assert.rejects(update({ commit }), /a rollback has not finished/);
+  await assert.rejects(update({ commit }, false), /a rollback has not finished/);
   await assert.rejects(take(top, release("r2", ["a", "b", "c"]), "/source", half), /a rollback has not finished/);
   await assert.rejects(rollBack(top, half), /a rollback has not finished/);
   assert.deepEqual(contents(top), before);
