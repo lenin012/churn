@@ -267,7 +267,7 @@ export function referencedOrderLandings(db: Db, order: Order, factory: string, p
   }
   const exists = db.prepare("SELECT 1 FROM orders WHERE order_id = ?");
   const scan = (text: string) => {
-    for (const match of text.matchAll(/(?<![a-zA-Z0-9_\-/.])[a-z][a-z0-9]{0,7}\/[a-z0-9][a-z0-9_-]*(?![a-zA-Z0-9_\-/]|\.[a-zA-Z0-9_\-/])/g)) {
+    for (const match of text.matchAll(/(?<![a-zA-Z0-9_\-/.])[a-z][a-z0-9]{0,7}\/[a-z0-9][a-z0-9_-]*(?![a-zA-Z0-9_\-/]|\.+[a-zA-Z0-9_\-/])/g)) {
       const id = match[0];
       if (id.startsWith(`${factory}/`) || exists.get(id)) ids.add(id);
     }

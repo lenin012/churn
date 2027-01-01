@@ -19,6 +19,12 @@ test("foreman sees recorded landings from the full current plan, lead waits and 
     const blocked = make("blocked");
     const cancelled = make("cancelled");
     const noCommit = make("no-commit");
+    const sendbackOnly = make("sendback-only");
+    make("title-only");
+    make("prefix-only");
+    make("path-only");
+    make("case-only");
+    make("file-only");
     const foreign = make("foreign", "/other", "other");
     const commit = "0123456789abcdef0123456789abcdef01234567";
     setLeadWaits(db, "/repo", [{ order: current, waitsFor: [lead], reason: "depends on it" }]);
@@ -44,10 +50,10 @@ test("foreman sees recorded landings from the full current plan, lead waits and 
     settleEvent(db, reply);
     const gate = insertInput(db, current, { text: "answer", answer: "revise", directions: "`t/cancelled` and t/no-commit", to: "work", affirmative: false });
     settleEvent(db, gate);
-    const sendback = insertInput(db, current, { text: "t/open", revisesAfter: 3 });
+    const sendback = insertInput(db, current, { text: "t/sendback-only.", revisesAfter: 3 });
     settleEvent(db, sendback);
     insertInput(db, current, { text: "t/delegated-only", delegated: "grant" });
-    addInput(db, current, "bare-slug Title planned x/t/planned t/planned/path t/planned-extra-long/path T/planned unrelated/path");
+    addInput(db, current, "bare-slug Title title-only x/t/prefix-only t/path-only/path T/case-only t/file-only..txt unrelated/path");
 
     const plan = newestPlan(db, current, definition)?.summary;
     const rows = referencedOrderLandings(db, orderById(db, current), "t", plan);
@@ -62,8 +68,10 @@ test("foreman sees recorded landings from the full current plan, lead waits and 
       `  ${foreign}: not found here`,
       `  ${cancelled}: cancelled`,
       `  ${noCommit}: merged`,
+      `  ${sendbackOnly}: open`,
     ]);
     assert.match(section, /Use a merged record with a landing commit to satisfy the plan dependency without asking the owner for proof/);
+    assert.match(section, /Missing, unmerged, and merged records without a landing commit leave the existing wait or block behavior in effect/);
     assert.match(prompt, /one\n    two\n    three\n    \[cut\]/);
     assert.doesNotMatch(section, /foreign-secret-commit|old-plan|unrelated-report|goal-only|delegated-only|planned-extra-long/);
   } finally { db.close(); }
