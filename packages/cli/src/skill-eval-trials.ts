@@ -5,6 +5,10 @@ import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSyn
 import { basename, dirname, join } from "node:path";
 import { savedScenariosPath } from "./skill-eval-input.ts";
 import type { observeChecks, observeRun, observeReviewFindings, SkillUse } from "./skill-eval-observations.ts";
+import { observeChecks as checksFor, observeRun as measurementFor, observeSkillUse } from "./skill-eval-observations.ts";
+import { runIsolatedRole } from "./isolated-role-run.ts";
+import type { Factory } from "./start.ts";
+import type { PriceCard } from "./list-price.ts";
 
 export interface PlannedTrial {
   scenario: Scenario;
@@ -53,7 +57,7 @@ export interface ReviewMeasurements {
   findings: ReturnType<typeof observeReviewFindings>;
 }
 type Entry<T> = { status: "pending" } | { status: "complete"; measurements: T } |
-  { status: "refused" | "interrupted" | "incomplete" };
+  { status: "incomplete"; measurements?: T } | { status: "refused" | "interrupted" };
 export interface TrialLedger {
   version: 1;
   plan: TrialPlan;
@@ -109,15 +113,15 @@ export function settleTrialEntry(path: string, index: number, kind: "trial" | "r
       throw new Error("ledger entry is not pending");
     if (entry.status === "pending") throw new Error("cannot settle an entry as pending");
     if (!["complete", "refused", "interrupted", "incomplete"].includes(entry.status)) throw new Error("invalid entry status");
-    if (entry.status !== "complete") row[kind] = { status: entry.status };
+    if (entry.status !== "complete" && !(entry.status === "incomplete" && entry.measurements)) row[kind] = { status: entry.status };
     else if (kind === "trial") {
-      const value = entry.measurements as TrialMeasurements;
-      row.trial = { status: "complete", measurements: { run: copyRun(value.run), skillUse: value.skillUse,
+      const value = (entry as { measurements: TrialMeasurements }).measurements;
+      row.trial = { status: entry.status as "complete" | "incomplete", measurements: { run: copyRun(value.run), skillUse: value.skillUse,
         checks: value.checks.map((check) => ({ name: check.name, verdict: check.verdict,
           ...(check.timedOut === undefined ? {} : { timedOut: check.timedOut }) })) } };
     } else {
-      const value = entry.measurements as ReviewMeasurements;
-      row.review = { status: "complete", measurements: { run: copyRun(value.run), findings: value.findings &&
+      const value = (entry as { measurements: ReviewMeasurements }).measurements;
+      row.review = { status: entry.status as "complete" | "incomplete", measurements: { run: copyRun(value.run), findings: value.findings &&
         { total: value.findings.total, required: value.findings.required } } };
     }
     writeFileSync(temporary, JSON.stringify(ledger, null, 2) + "\n", { flag: "wx", mode: 0o600 });
@@ -125,5 +129,64 @@ export function settleTrialEntry(path: string, index: number, kind: "trial" | "r
   } finally {
     try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     unlinkSync(lock);
+  }
+}
+
+/** Execute the persisted opportunities once, keeping each result scoped to its live checkout. */
+export async function executeSkillTrials(options: {
+  path: string; factory: Factory; repo: string; candidate: string; card: PriceCard; signal?: AbortSignal;
+  review?: (trial: PlannedTrial, checkout: { id: string; worktree: string }) => Promise<Entry<ReviewMeasurements>>;
+  run?: typeof runIsolatedRole;
+  checks?: typeof checksFor;
+  skillUse?: typeof observeSkillUse;
+}): Promise<void> {
+  const { path, factory, repo, candidate, card, signal } = options;
+  const ledger = readTrialLedger(path);
+  for (const [index, trial] of ledger.plan.trials.entries()) {
+    if (ledger.entries[index]!.trial.status !== "pending") continue;
+    if (signal?.aborted) {
+      settleTrialEntry(path, index, "trial", { status: "interrupted" });
+      if (trial.review) settleTrialEntry(path, index, "review", { status: "interrupted" });
+      continue;
+    }
+    let consumed = false;
+    try {
+      await (options.run ?? runIsolatedRole)({ factory, repo, commit: trial.scenario.commit, role: trial.role,
+        brief: trial.scenario.brief, signal,
+        consume: async (settled, checkout) => {
+          consumed = true;
+          const run = measurementFor(settled, trial.role.harness.type, card);
+          if (settled.result === "not_started") {
+            settleTrialEntry(path, index, "trial", { status: "refused" });
+            if (trial.review) settleTrialEntry(path, index, "review", { status: "incomplete" });
+            return;
+          }
+          let incomplete = false;
+          let skillUse: SkillUse = "unknown";
+          let checks: TrialMeasurements["checks"] = [];
+          try { skillUse = await (options.skillUse ?? observeSkillUse)(trial.role.harness.type, checkout.transcriptPath,
+            { name: candidate, deliveredPath: join(checkout.runDir, "skills", candidate, "SKILL.md") }, checkout.transcriptOffset); }
+          catch { incomplete = true; }
+          try { checks = await (options.checks ?? checksFor)(trial.scenario, checkout.worktree, checkout.runDir,
+            factory.config, { account: factory.definition.account, secrets: trial.role.secrets }); }
+          catch { incomplete = true; checks = Object.keys(trial.scenario.checks).map((name) => ({ name, verdict: "unknown" })); }
+          settleTrialEntry(path, index, "trial", { status: incomplete ? "incomplete" : "complete", measurements: { run, skillUse, checks } });
+          if (trial.review) {
+            let review: Entry<ReviewMeasurements> = { status: "incomplete" };
+            if (settled.result !== "not_started" && options.review) {
+              try { review = await options.review(trial, checkout); }
+              catch { review = { status: signal?.aborted ? "interrupted" : "incomplete" }; }
+            }
+            settleTrialEntry(path, index, "review", review);
+          }
+        },
+      });
+    } catch (error) {
+      const current = readTrialLedger(path).entries[index]!;
+      const interrupted = signal?.aborted || error instanceof Error && error.message === "isolated run cancelled";
+      const status = interrupted ? "interrupted" : consumed ? "incomplete" : "refused";
+      if (current.trial.status === "pending") settleTrialEntry(path, index, "trial", { status });
+      if (current.review?.status === "pending") settleTrialEntry(path, index, "review", { status: interrupted ? "interrupted" : "incomplete" });
+    }
   }
 }

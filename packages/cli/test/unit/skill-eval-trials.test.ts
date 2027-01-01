@@ -9,7 +9,60 @@ import { observeChecks, observeReviewFindings, observeRun, observeSkillUse, prep
 import type { observeRoleSettlement } from "../../src/attempt.ts";
 import { parseScenarios } from "../../src/skill-eval-input.ts";
 import type { guardedRunCheck } from "../../src/checks.ts";
-import { createTrialLedger, planSkillTrials, readTrialLedger, settleTrialEntry } from "../../src/skill-eval-trials.ts";
+import { createTrialLedger, executeSkillTrials, planSkillTrials, readTrialLedger, settleTrialEntry } from "../../src/skill-eval-trials.ts";
+import type { runIsolatedRole } from "../../src/isolated-role-run.ts";
+import type { Factory } from "../../src/start.ts";
+
+test("execution visits each persisted arm once and saves scoped results and refusals", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trial-execution-"));
+  try {
+    const skill = { name: "candidate", files: { "SKILL.md": "content" } };
+    const role: Role = { name: "implementer", kind: "implement", instructions: "goal",
+      harness: { type: "codex", model: "model", effort: "high" }, guidance: [], secrets: [],
+      permissions: { access: "write", unlisted: "deny", allow: [], deny: [] }, limits: { minutes: 5 },
+      mcpServers: {}, skills: [skill], setupCommands: [], hooks: [] };
+    const scenarios = parseScenarios({ one: { title: "One", brief: "brief", kind: "fits", checks: [] } },
+      {}, () => "base", (id) => id);
+    const plan = planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 2);
+    const path = createTrialLedger(dir, dir, dir, plan);
+    const requests: { commit: string; brief: string; role: Role; id: string }[] = [];
+    const settled: Awaited<ReturnType<typeof observeRoleSettlement>> = { result: "reported", feedback: undefined,
+      commit: undefined, notStarted: undefined, direction: undefined,
+      summary: { result: "reported", outcome: "done", denied: [], changedLines: 2, exitCode: 0, signal: null,
+        startedAt: "2027-01-01T00:00:00Z", endedAt: "2027-01-01T00:00:01Z" } };
+    const run: typeof runIsolatedRole = async (input) => {
+      const id = String(requests.length);
+      requests.push({ commit: input.commit, brief: input.brief, role: input.role, id });
+      if (id === "2") throw new Error("refused");
+      return input.consume(settled, { id, worktree: `/checkout/${id}`, runDir: `/run/${id}`, transcriptPath: `/transcript/${id}` });
+    };
+    const reviews: string[] = [];
+    await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
+      factory: { config: {}, definition: { account: "a" } } as Factory, run,
+      checks: async (_scenario, checkout) => { if (checkout.endsWith("/3")) throw new Error("unavailable");
+        return [{ name: "unit", verdict: "passed" }]; }, skillUse: async () => "used",
+      review: async (_trial, checkout) => { reviews.push(checkout.id); return { status: "incomplete" }; } });
+    assert.equal(requests.length, 4);
+    assert.deepEqual(requests.map((request) => request.id), ["0", "1", "2", "3"]);
+    assert.deepEqual({ ...requests[0], id: "1", role: requests[1]!.role }, requests[1]);
+    assert.deepEqual(requests[0]!.role.skills, [skill]);
+    assert.deepEqual(requests[1]!.role.skills, []);
+    assert.deepEqual(reviews, ["0", "1", "3"]);
+    const ledger = readTrialLedger(path);
+    assert.deepEqual(ledger.entries.map((row) => [row.trial.status, row.review?.status]),
+      [["complete", "incomplete"], ["complete", "incomplete"], ["refused", "incomplete"], ["incomplete", "incomplete"]]);
+    const first = ledger.entries[0]!.trial;
+    assert.equal(first.status, "complete");
+    if (first.status === "complete") {
+      assert.equal(first.measurements.skillUse, "used");
+      assert.equal(first.measurements.run.changedLines, 2);
+      assert.deepEqual(first.measurements.checks, [{ name: "unit", verdict: "passed" }]);
+    }
+    const partial = ledger.entries[3]!.trial;
+    assert.equal(partial.status, "incomplete");
+    if (partial.status === "incomplete") assert.equal(partial.measurements?.run.changedLines, 2);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 
 test("trial ledgers retain frozen plans and independently settled measurements", async () => {
   const dir = await mkdtemp(join(tmpdir(), "trial-ledger-"));

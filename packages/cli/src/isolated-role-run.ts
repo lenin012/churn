@@ -24,7 +24,8 @@ export async function consumeReleased<T, R>(run: () => Promise<R>, release: () =
 export async function runIsolatedRole<T>(options: {
   factory: Factory; repo: string; commit: string; role: Role; brief: string;
   signal?: AbortSignal;
-  consume: (result: Awaited<ReturnType<typeof observeRoleSettlement>>, checkout: { id: string; worktree: string }) => Promise<T>;
+  consume: (result: Awaited<ReturnType<typeof observeRoleSettlement>>, checkout: { id: string; worktree: string;
+    runDir: string; transcriptPath?: string; transcriptOffset?: number }) => Promise<T>;
   boundaries?: {
     paths?: typeof pathsForNew; adapter?: Parameters<typeof trustedAdapter>[3];
     hc?: typeof createHcDriver; run?: typeof runAgent; admit?: typeof assertAttemptAdmitted;
@@ -100,7 +101,7 @@ export async function runIsolatedRole<T>(options: {
       }, async () => {
         await releaseIsolatedAndWake(db, paths, id);
         reserved = false;
-      }, (result) => consume(result, checkout));
+      }, (result) => consume(result, { ...checkout, runDir, transcriptPath: record.transcriptPath, transcriptOffset: record.transcriptOffset }));
     }, (worktree) => isolatedCheckoutIntent(db, id, worktree), (error) => isolatedDiagnostic(db, id, String(error)));
   } finally {
     try { if (reserved) await releaseIsolatedAndWake(db, paths, id); } finally {
