@@ -159,7 +159,7 @@ function wakeInTurn(db: Db, paths: StatePaths, orders: { orderId: string; slug: 
 }
 
 /** Ends what runs for stopped attempts, and says which of them are not settled yet. */
-async function finishStops(db: Db, paths: StatePaths, attemptIds: string[]) {
+export async function finishStops(db: Db, paths: StatePaths, attemptIds: string[]) {
   if (!attemptIds.length) return;
   const hc = createHcDriver();
   try {

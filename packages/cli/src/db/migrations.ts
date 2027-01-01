@@ -757,4 +757,22 @@ export const migrations = [
      transcript_path TEXT,
      PRIMARY KEY (repo, session_id)
    );`,
+  // A driver merge retains the exact operation and grant that admitted it across recovery.
+  `CREATE TABLE merges_new (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     pid INTEGER NOT NULL,
+     asked_at TEXT NOT NULL,
+     doing TEXT NOT NULL CHECK (doing IN ('waiting', 'checking')),
+     asked_by TEXT NOT NULL CHECK (asked_by IN ('owner', 'foreman', 'driver')),
+     started TEXT,
+     restarted INTEGER NOT NULL DEFAULT 0,
+     operation_id TEXT,
+     grant_id TEXT,
+     CHECK ((asked_by = 'driver' AND operation_id IS NOT NULL AND grant_id IS NOT NULL)
+       OR (asked_by != 'driver' AND operation_id IS NULL AND grant_id IS NULL))
+   );
+   INSERT INTO merges_new (order_id, pid, asked_at, doing, asked_by, started, restarted)
+     SELECT order_id, pid, asked_at, doing, asked_by, started, restarted FROM merges;
+   DROP TABLE merges;
+   ALTER TABLE merges_new RENAME TO merges;`,
 ];

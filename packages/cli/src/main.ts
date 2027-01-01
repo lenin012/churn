@@ -18,6 +18,7 @@ import { driver } from "./driver.ts";
 import { dispatchDriver } from "./driver-codex.ts";
 import { driverFloor } from "./driver-floor.ts";
 import { driverMcp } from "./driver-mcp.ts";
+import { driverGrantCommand } from "./driver-grant.ts";
 import { fullCheck, fullCheckRun } from "./full-check.ts";
 import { grantRun } from "./grant-run.ts";
 import { leadRun } from "./lead-run.ts";
@@ -92,6 +93,8 @@ const usage = `usage:
   churn console [<repo>] [--continue]
   churn driver-floor --repo <repo> --json [--details [--after <seq>]]
   churn driver-mcp --repo <repo>
+  churn driver-grant issue --repo <repo> --until <future time>
+  churn driver-grant revoke --repo <repo>
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]
@@ -237,6 +240,7 @@ async function main() {
       slug: { type: "string" },
       direct: { type: "boolean" },
       foreman: { type: "boolean" },
+      driver: { type: "boolean" },
       again: { type: "boolean" },
       external: { type: "boolean" },
       "assume-defaults": { type: "boolean" },
@@ -366,7 +370,8 @@ async function main() {
     await merge(first);
   } else if (command === "merge-run" && first) {
     // What `churn merge`, and a wake for the foreman, start in the background.
-    await mergeRun(first, values.foreman ? "foreman" : "owner");
+    if (values.foreman && values.driver) throw new Error("merge runner has conflicting askers");
+    await mergeRun(first, values.foreman ? "foreman" : values.driver ? "driver" : "owner");
   } else if (command === "factories" && values.json) {
     await factories();
   } else if (
@@ -470,6 +475,10 @@ async function main() {
     await warnHomes(await warnRefused());
   } else if (command === "driver-mcp" && !first && values.repo?.trim() && Object.keys(values).length === 1) {
     await driverMcp(values.repo);
+  } else if (command === "driver-grant" && positionals.length === 2 && values.repo?.trim() &&
+    ((first === "issue" && values.until?.trim() && Object.keys(values).every((name) => ["repo", "until"].includes(name))) ||
+     (first === "revoke" && Object.keys(values).length === 1))) {
+    await driverGrantCommand(first as "issue" | "revoke", values.repo, values.until);
   } else if (command === "console" && !second && Object.keys(values).every((name) => name === "continue")) {
     await ownerConsole(first, { continue: values.continue });
   } else if (

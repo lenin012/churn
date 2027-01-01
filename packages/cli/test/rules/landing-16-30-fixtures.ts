@@ -531,6 +531,7 @@ export function landing(
     async restarted() {
       let by: "owner" | "foreman" | undefined;
       restartMerge(db, orderId, (asker) => {
+        if (asker === "driver") throw new Error("driver merge is not supported by this fixture");
         by = asker;
         return process.pid;
       }, { layered: Boolean(factory.layered) });

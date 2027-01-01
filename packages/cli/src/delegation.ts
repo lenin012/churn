@@ -87,7 +87,7 @@ function assertLimits({ retries, concurrent, ceilingMicros }: Limits) {
 }
 
 /** The expiry as it is stored, so that expiries compare as text. */
-function expiry(value: string, now: Date): string {
+export function expiry(value: string, now: Date): string {
   const at = new Date(value ?? Number.NaN);
   if (!(at > now)) throw new DelegationError("bad_input", "an expiry is required, and it must be in the future");
   return at.toISOString();
@@ -101,7 +101,7 @@ function seen(db: Db, grant: Grant, now: Date): Grant {
   return expired;
 }
 
-function assertAuthority(grant: Grant, authority: Authority, fields: (keyof Authority)[]) {
+export function assertAuthority(grant: Grant, authority: Authority, fields: (keyof Authority)[]) {
   for (const field of fields) {
     if (grant[field] !== authority[field]) {
       throw new DelegationError(field, `grant ${grant.grantId} is bound to another ${field}`);
@@ -131,6 +131,7 @@ function once(db: Db, authority: Authority, key: string, action: string, input: 
 }
 
 export function issueGrant(db: Db, authority: Authority, key: string, input: GrantInput, now = new Date()): Grant {
+  if (authority.route.startsWith("driver:")) throw new DelegationError("route", "the driver route has dedicated grant administration");
   return once(db, authority, key, "grant.issue", { authority, input }, () => {
     const { level, session, requestId, outcome, criteria, scope, actions, choices, limits } = input;
     for (const pattern of [...scope.paths, ...scope.leave]) assertPattern(pattern);
@@ -181,11 +182,13 @@ function change(
   // In its own transaction, which a refusal does not undo.
   transaction(db, () => {
     const grant = grantById(db, grantId);
+    if (grant?.route.startsWith("driver:")) throw new DelegationError("route", "the driver route has dedicated grant administration");
     if (grant) seen(db, grant, now);
   });
   return once(db, authority, key, action, [grantId, input, version], () => {
     const grant = grantById(db, grantId);
     if (!grant) throw new DelegationError("unknown_grant", `no grant ${grantId}`);
+    if (grant.route.startsWith("driver:")) throw new DelegationError("route", "the driver route has dedicated grant administration");
     assertAuthority(grant, authority, bound);
     if (version !== undefined && grant.version !== version) {
       throw new DelegationError("revision", `grant ${grantId} has changed since it was read: it is at version ${grant.version}`);

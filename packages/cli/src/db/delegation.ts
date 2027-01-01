@@ -89,7 +89,7 @@ export function grantById(db: Db, grantId: string): Grant | undefined {
 export function boundGrants(db: Db, repo: string, session: string | undefined): Grant[] {
   const newest = (level: string, of: string | null) => db
     .prepare(
-      `SELECT * FROM grants WHERE repo = ? AND level = ? AND session IS ? AND state != 'revoked'
+      `SELECT * FROM grants WHERE repo = ? AND level = ? AND session IS ? AND state != 'revoked' AND route NOT LIKE 'driver:%'
        ORDER BY rowid DESC LIMIT 1`,
     )
     .get(repo, level, of);

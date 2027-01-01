@@ -262,6 +262,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0129](0129-record-driver-session-usage.md) | Record Claude Code driver sessions and report their usage separately | proposed |
 | [0130](0130-driver-mcp.md) | Bind the driver MCP server to one project | proposed |
 | [0131](0131-import-requests-from-committed-backlogs.md) | Import requests from committed backlogs | proposed |
+| [0132](0132-project-wide-driver-delegation.md) | Project-wide driver delegation | proposed |
 | [0128](0128-store-agent-feedback-with-attempts.md) | Store optional agent feedback separately and show it in the production report | proposed |
 | [0134](0134-codex-check-progress.md) | Codex check calls return bounded progress and collect one verdict | proposed |
 | [0133](0133-version-runtime-releases.md) | Version runtime releases and carry their notes in tags | proposed |

@@ -124,4 +124,4 @@ export function superviseDelegated(db: Db, paths: StatePaths) {
   for (const repo of delegatedRepos(db)) superviseDetached(db, paths, repo);
 }
 export const mergeDetached =(paths: StatePaths, order: DetachedOrder, by: Merger) =>
-  detach(paths, paths.order(order.slug), ["merge-run", ...(by === "foreman" ? ["--foreman"] : []), order.orderId], "merge.log");
+  detach(paths, paths.order(order.slug), ["merge-run", ...(by === "foreman" ? ["--foreman"] : by === "driver" ? ["--driver"] : []), order.orderId], "merge.log");

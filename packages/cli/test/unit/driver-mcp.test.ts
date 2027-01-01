@@ -5,7 +5,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverOrderRelay, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
 
@@ -89,13 +89,7 @@ test("feature cancellation checks members in the selected store before dispatch"
     shared.close(); projectDb.close();
     const paths = (id: string) => id === member ? sharedPath : projectPath;
     assert.equal(driverOrderOwnership(root, member, paths).repo, root);
-    let calls = 0;
-    const relay = driverOrderRelay({ stateDir: root, ownership: (repo, id) => driverOrderOwnership(repo, id, paths),
-      targets: (id, repo) => driverCancelTargets(repo, id, paths), reply: async () => {}, merge: async () => {},
-      cancel: async () => { calls++; },
-    });
-    await assert.rejects(relay({ repo: root } as Parameters<typeof relay>[0], { operation: "cancel", id: primary, key: "k" }), /outside/);
-    assert.equal(calls, 0);
+    assert.throws(() => driverCancelTargets(root, primary, paths), /outside/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -329,6 +323,7 @@ test("request handler returns the resolved record only for the bound project", a
   assert.ok((digest.request as { revision: string }).revision);
   const full = JSON.parse((await call(true)).content[0].text).request;
   assert.equal(full.state, row.state);
+  assert.equal(full.revision, digest.request.revision);
   assert.deepEqual(full.entries, row.entries);
   assert.equal(full.request, row.requestId);
   resolved = { ...row, repo: foreign };

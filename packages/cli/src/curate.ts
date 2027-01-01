@@ -152,7 +152,7 @@ interface Guard {
 }
 
 /** Call inside the transaction of the write, so that what was compared is what is written to. */
-function assertGuard(db: Db, requestId: string, { repo, ifCurrent }: Guard) {
+export function assertGuard(db: Db, requestId: string, { repo, ifCurrent }: Guard) {
   if (repo === undefined && ifCurrent === undefined) return;
   requestById(db, requestId);
   const row = requestRows(db).find((row) => row.requestId === requestId)!;
@@ -550,7 +550,7 @@ export async function handInDraft(
   paths: StatePaths,
   db: Db,
   requestId: string,
-  { key, lane, automatic, by, committed, commit, wake = wakeDetached, ...guard }: Guard & {
+  { key, lane, automatic, by, committed, commit, refreshStale = true, wake = wakeDetached, ...guard }: Guard & {
     key?: string;
     lane?: string;
     automatic?: boolean;
@@ -558,6 +558,7 @@ export async function handInDraft(
     by?: "owner_hand_in" | "grant_hand_in";
     committed?: (result: HandedIn) => void;
     commit?: (hand: () => HandedIn, definition: FactoryDefinition) => HandedIn;
+    refreshStale?: boolean;
     wake?: typeof wakeDetached;
   } = {},
 ) {
@@ -636,7 +637,9 @@ export async function handInDraft(
     result = commit ? commit(hand, definition) : once(db, "curate hand-in", key, hand).result;
   } catch (error) {
     // After the rollback, so that the newer draft stays.
-    if (error instanceof StalePreviewError) refreshDraft(db, requestId, withPreview(error.order, error.affected));
+    if (error instanceof StalePreviewError && refreshStale) {
+      refreshDraft(db, requestId, withPreview(error.order, error.affected));
+    }
     throw error;
   }
   committed?.(result);

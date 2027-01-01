@@ -22,7 +22,8 @@ export function fixStep(orderId: string, by: Merger): OwnerStep {
 }
 
 /** Who gives the command to merge. */
-export type Merger = "owner" | "foreman";
+export type Merger = "owner" | "foreman" | "driver";
+export type MergeAttribution = { operationId: string; grantId: string };
 
 /** Why a merge that a worker can fix did not land. */
 export type MergeFailure =
@@ -49,10 +50,11 @@ export const mergeLives = (pid: number, started: string | null) => (started === 
 export function mergeUnderWay(
   db: Db,
   orderId: string,
-): { askedAt: string; doing: "waiting" | "checking"; by: Merger } | undefined {
-  const row = db.prepare("SELECT pid, started, asked_at, doing, asked_by FROM merges WHERE order_id = ?").get(orderId);
+): { askedAt: string; doing: "waiting" | "checking"; by: Merger; operationId?: string | null; grantId?: string | null } | undefined {
+  const row = db.prepare("SELECT pid, started, asked_at, doing, asked_by, operation_id, grant_id FROM merges WHERE order_id = ?").get(orderId);
   if (!row || row.pid === process.pid || !mergeLives(row.pid as number, row.started as string | null)) return undefined;
-  return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by as Merger };
+  return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by as Merger,
+    ...(row.asked_by === "driver" ? { operationId: row.operation_id as string | null, grantId: row.grant_id as string | null } : {}) };
 }
 
 /**
@@ -158,18 +160,23 @@ export function addMerge(
   orderId: string,
   by: Merger,
   start: () => number | undefined,
-  { leftover = false, review = false, gate = false, layered = false } = {},
+  { leftover = false, review = false, gate = false, layered = false, attribution }: {
+    leftover?: boolean; review?: boolean; gate?: boolean; layered?: boolean; attribution?: MergeAttribution;
+  } = {},
 ): string | undefined {
   // The new process opens the database, which takes the write lock, so it waits there until its row is committed. Two
   // callers at once wait for each other in the same way.
   return transaction(db, () => {
+    if ((by === "driver") !== Boolean(attribution?.operationId && attribution?.grantId)) {
+      throw new Error("driver merge requires an operation and grant");
+    }
     const refusal = mergeRefusal(db, orderId, by, review, { gate });
     if (refusal && (!leftover || mergeUnderWay(db, orderId))) return refusal;
     const pid = start();
     if (pid === undefined) throw new Error("the merge process did not start");
     db.prepare(
-      "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by) VALUES (?, ?, ?, ?, 'waiting', ?)",
-    ).run(orderId, pid, startTime(pid) ?? null, now(), by);
+      "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by, operation_id, grant_id) VALUES (?, ?, ?, ?, 'waiting', ?, ?, ?)",
+    ).run(orderId, pid, startTime(pid) ?? null, now(), by, attribution?.operationId ?? null, attribution?.grantId ?? null);
     // The place in line is the order of asking, not of when the process gets to run. A slice lands without the line.
     if (!featureOf(db, orderId)) {
       joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid, merge: mergeClass(layered) });
@@ -220,6 +227,11 @@ export function restartMerge(
 
 export function hasMerge(db: Db, orderId: string, pid: number): boolean {
   return Boolean(db.prepare("SELECT 1 FROM merges WHERE order_id = ? AND pid = ?").get(orderId, pid));
+}
+
+export function mergeRunner(db: Db, orderId: string, pid: number): { by: Merger; operationId: string | null; grantId: string | null } | undefined {
+  const row = db.prepare("SELECT asked_by, operation_id, grant_id FROM merges WHERE order_id = ? AND pid = ?").get(orderId, pid);
+  return row && { by: row.asked_by as Merger, operationId: row.operation_id as string | null, grantId: row.grant_id as string | null };
 }
 
 export function setMergeChecking(db: Db, orderId: string, pid: number) {

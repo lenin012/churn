@@ -15,7 +15,7 @@ import {
 import {
   addMerge, addPendingLanding, addRuntimeWait, approvedOwnerGate, blockOrder, type Db, defaultLanding,
   dropPendingLanding, dropRuntimeWait, failedChecks, featureOf, fileProof, firstPassEvidence, fixStep, foremanOrder,
-  hasMerge,
+  mergeRunner,
   hasOwnerGateRecord, hasPassingProof, mergedCommit, homePatchOf, isLanding, laneDefinitionOf, latestReview, lock,
   type Merger, type MergeFailure, mergeRefusal, mergeUnderWay, newestAttempt, oneOrderFeature, openDb, type Order,
   orderById, type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, runtimeWait,
@@ -24,6 +24,7 @@ import {
 import { landingRefusal } from "./delegated-hand-in.ts";
 import { firstPassOf } from "./landing-first-pass.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
+import { driverMergeAttributed } from "./driver-merge.ts";
 import { type LaneDefinitionDraft, operationProblem } from "./draft.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { isLineAssembly } from "./line-assembly.ts";
@@ -778,7 +779,14 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   try {
     const { repo, slug } = orderById(db, orderId);
     // openDb waited for the asker's transaction, so a missing row means that the asker was killed before it committed.
-    if (!hasMerge(db, orderId, process.pid)) return log(`not merged: the merge of ${orderId} was never recorded`);
+    const runner = mergeRunner(db, orderId, process.pid);
+    if (!runner || runner.by !== by) return log(`not merged: the merge of ${orderId} was not recorded for this asker`);
+    if (by === "driver") {
+      if (!driverMergeAttributed(db, repo, orderId, process.pid)) {
+        return log(`not merged: the driver merge of ${orderId} has inconsistent attribution`);
+      }
+      return log(`not merged: driver merge execution is not yet enabled`);
+    }
     const feature = featureOf(db, orderId);
     // One merge at a time for a repository, in the order they asked. Always this turn before the order's locks.
     // A slice runs no check, so it takes no turn: only the landings on its feature branch wait for each other.
