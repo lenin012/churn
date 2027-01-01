@@ -5,8 +5,9 @@ import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSyn
 import { basename, dirname, join } from "node:path";
 import { savedScenariosPath } from "./skill-eval-input.ts";
 import type { observeChecks, observeRun, observeReviewFindings, SkillUse } from "./skill-eval-observations.ts";
-import { observeChecks as checksFor, observeRun as measurementFor, observeSkillUse } from "./skill-eval-observations.ts";
+import { observeChecks as checksFor, observeRun as measurementFor, observeSkillUse, observeReviewFindings as findingsFor, prepareReviewInput } from "./skill-eval-observations.ts";
 import { runIsolatedRole } from "./isolated-role-run.ts";
+import { reviewRole } from "./review.ts";
 import type { Factory } from "./start.ts";
 import type { PriceCard } from "./list-price.ts";
 
@@ -135,7 +136,6 @@ export function settleTrialEntry(path: string, index: number, kind: "trial" | "r
 /** Execute the persisted opportunities once, keeping each result scoped to its live checkout. */
 export async function executeSkillTrials(options: {
   path: string; factory: Factory; repo: string; candidate: string; card: PriceCard; signal?: AbortSignal;
-  review?: (trial: PlannedTrial, checkout: { id: string; worktree: string }) => Promise<Entry<ReviewMeasurements>>;
   run?: typeof runIsolatedRole;
   checks?: typeof checksFor;
   skillUse?: typeof observeSkillUse;
@@ -173,10 +173,21 @@ export async function executeSkillTrials(options: {
           settleTrialEntry(path, index, "trial", { status: incomplete ? "incomplete" : "complete", measurements: { run, skillUse, checks } });
           if (trial.review) {
             let review: Entry<ReviewMeasurements> = { status: "incomplete" };
-            if (settled.result !== "not_started" && options.review) {
-              try { review = await options.review(trial, checkout); }
-              catch { review = { status: signal?.aborted ? "interrupted" : "incomplete" }; }
-            }
+            try {
+              const input = prepareReviewInput(trial.scenario.brief, checkout.worktree, trial.scenario.commit);
+              const name = reviewRole(factory.definition);
+              const selected = name && factory.definition.roles[name];
+              if (input.available && selected) {
+                const role = structuredClone(selected);
+                role.permissions.access = "read";
+                review = await (options.run ?? runIsolatedRole)({ factory, repo, commit: trial.scenario.commit, role,
+                  brief: input.brief, signal, consume: async (result) => {
+                    const findings = findingsFor(true, result);
+                    return { status: findings ? "complete" : "incomplete",
+                      measurements: { run: measurementFor(result, role.harness.type, card), findings } };
+                  } });
+              }
+            } catch { review = { status: signal?.aborted ? "interrupted" : "incomplete" }; }
             settleTrialEntry(path, index, "review", review);
           }
         },

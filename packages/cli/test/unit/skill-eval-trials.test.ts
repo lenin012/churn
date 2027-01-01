@@ -36,18 +36,16 @@ test("execution visits each persisted arm once and saves scoped results and refu
       if (id === "2") throw new Error("refused");
       return input.consume(settled, { id, worktree: `/checkout/${id}`, runDir: `/run/${id}`, transcriptPath: `/transcript/${id}` });
     };
-    const reviews: string[] = [];
     await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
       factory: { config: {}, definition: { account: "a" } } as Factory, run,
       checks: async (_scenario, checkout) => { if (checkout.endsWith("/3")) throw new Error("unavailable");
         return [{ name: "unit", verdict: "passed" }]; }, skillUse: async () => "used",
-      review: async (_trial, checkout) => { reviews.push(checkout.id); return { status: "incomplete" }; } });
+    });
     assert.equal(requests.length, 4);
     assert.deepEqual(requests.map((request) => request.id), ["0", "1", "2", "3"]);
     assert.deepEqual({ ...requests[0], id: "1", role: requests[1]!.role }, requests[1]);
     assert.deepEqual(requests[0]!.role.skills, [skill]);
     assert.deepEqual(requests[1]!.role.skills, []);
-    assert.deepEqual(reviews, ["0", "1", "3"]);
     const ledger = readTrialLedger(path);
     assert.deepEqual(ledger.entries.map((row) => [row.trial.status, row.review?.status]),
       [["complete", "incomplete"], ["complete", "incomplete"], ["refused", "incomplete"], ["incomplete", "incomplete"]]);
@@ -135,6 +133,56 @@ test("paired plans snapshot scenarios and roles with only the candidate differin
   assert.equal(planSkillTrials(scenarios, placement, 1).reviewOpportunities, 0);
   assert.throws(() => planSkillTrials(scenarios, placement, 0), /positive integer/);
   assert.throws(() => planSkillTrials(scenarios, { ...placement, recipients: [] }, 1), /cannot receive/);
+});
+
+test("available results receive one neutral read-only isolated review", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trial-reviews-"));
+  const state = await mkdtemp(join(tmpdir(), "trial-review-state-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  try {
+    git("init", "-q");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.test");
+    await writeFile(join(dir, "file"), "base\n");
+    git("add", "file");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    await writeFile(join(dir, "file"), "result\n");
+    const skill = { name: "candidate", files: { "SKILL.md": "content" } };
+    const role: Role = { name: "implementer", kind: "implement", instructions: "goal",
+      harness: { type: "codex", model: "model", effort: "high" }, guidance: [], secrets: [],
+      permissions: { access: "write", unlisted: "deny", allow: [], deny: [] }, limits: { minutes: 5 },
+      mcpServers: {}, skills: [skill], setupCommands: [], hooks: [] };
+    const reviewer: Role = { ...structuredClone(role), name: "reviewer", kind: "review", skills: [] };
+    const scenarios = parseScenarios({ one: { title: "One", brief: "Implement goal", kind: "fits", checks: [] } },
+      {}, () => base, (id) => id);
+    const plan = planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 1);
+    const path = createTrialLedger(state, dir, dir, plan);
+    const settled: Awaited<ReturnType<typeof observeRoleSettlement>> = { result: "reported", feedback: undefined,
+      commit: undefined, notStarted: undefined, direction: undefined,
+      summary: { result: "reported", outcome: "done", denied: [], changedLines: 1, exitCode: 0, signal: null,
+        startedAt: "", endedAt: "" } };
+    const requests: { role: Role; brief: string; commit: string }[] = [];
+    const run: typeof runIsolatedRole = async (input) => {
+      requests.push({ role: input.role, brief: input.brief, commit: input.commit });
+      const result = input.role.name === "reviewer" ? { ...settled, summary: { ...settled.summary, outcome: "approve" as const, findings: [] } } : settled;
+      return input.consume(result, { id: "fresh", worktree: dir, runDir: "/private/trial" });
+    };
+    const factory = { config: {}, definition: { account: "a", roles: { reviewer }, stages: {
+      review: { role: "reviewer", gate: { openOn: ["approve", "changes_requested", "too_large"] }, to: [] },
+    } } } as unknown as Factory;
+    await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
+      factory, run, checks: async () => [], skillUse: async () => "unknown" });
+    const reviews = requests.filter((request) => request.role.name === "reviewer");
+    assert.equal(reviews.length, 2);
+    assert.equal(reviews[0]!.role.permissions.access, "read");
+    assert.equal(reviews[0]!.commit, base);
+    assert.equal(reviews[0]!.brief, reviews[1]!.brief);
+    assert.match(reviews[0]!.brief, /result/);
+    assert.ok(!reviews[0]!.brief.includes(dir));
+    assert.ok(!reviews[0]!.brief.includes("/private/trial"));
+    assert.deepEqual(readTrialLedger(path).entries.map((entry) => entry.review?.status), ["complete", "complete"]);
+  } finally { await rm(dir, { recursive: true, force: true }); await rm(state, { recursive: true, force: true }); }
 });
 
 test("cold review finding counts require an available diff and a valid settled report", () => {
