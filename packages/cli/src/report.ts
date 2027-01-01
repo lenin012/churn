@@ -6,7 +6,7 @@ import { priceChangeOf, priceChangeText } from "./report-price-change.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
 import { feedbackIn, feedbackText } from "./report-feedback.ts";
-import { coldStartsOf, gapFlagsOf, recordedLaunch, wasteFlagsOf, wasteText } from "./report-waste.ts";
+import { coldStartsOf, gapFlagsOf, recordedImplementer, recordedLaunch, wasteFlagsOf, wasteText } from "./report-waste.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
@@ -299,23 +299,27 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
 }
 
 export function assembleReport(repo: string, from: number, to: number, found: ReturnType<typeof recordsIn>[], card = bundledCard(), previous = false) {
-  const orders = firstOfEach(found.flatMap((records) => records.orders), (order) => order.orderId);
-  const attempts = firstOfEach(found.flatMap((records) => records.attempts), (attempt) => attempt.attemptId);
+  const orders = firstOfEach(found.flatMap((records) => records.orders ?? records.groups.flatMap((group) => group.orders)), (order) => order.orderId);
+  const attempts = firstOfEach(found.flatMap((records) => records.attempts ?? records.groups.flatMap((group) => group.attempts)), (attempt) => attempt.attemptId);
   const commitFlags = wasteFlagsOf(orders, attempts, from, to, card);
-  const evidence = firstOfEach(found.flatMap((records) => records.resumeEvidence), (row) => row.attemptId);
+  const evidence = firstOfEach(found.flatMap((records) => records.resumeEvidence ?? []), (row) => row.attemptId);
   const coldStarts = coldStartsOf(evidence.flatMap((row) => {
     const attempt = attempts.find((item) => item.attemptId === row.attemptId);
     const predecessor = attempts.find((item) => item.attemptId === row.predecessorId);
     if (!attempt || attempt.result === "not_started" || !predecessor || predecessor.result !== "reported" ||
         predecessor.outcome !== "done" || !predecessor.sessionId) return [];
     return [{ orderId: attempt.orderId, taskId: attempt.taskId, role: attempt.role, attemptId: attempt.attemptId,
-      predecessorId: predecessor.attemptId, predecessorRole: predecessor.role, harness: attempt.harness,
+      predecessorId: predecessor.attemptId, predecessorRole: predecessor.role, predecessorTaskId: predecessor.taskId,
+      roleKind: recordedImplementer(row.runDir, row.attemptId) ? "implement" : null, harness: attempt.harness,
       predecessorHarness: predecessor.harness, taskNumber: row.taskNumber, eligibleRoute: row.eligibleRoute === 1,
       resumed: attempt.resumed, launchAt: recordedLaunch(row.runDir, row.attemptId), reason: null }];
   }), from, to);
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const wasteFlags = [...commitFlags, ...coldStarts.findings,
-    ...gapFlagsOf(orders, attempts, histories.flatMap((group) => group.gates), from, to)];
+    ...gapFlagsOf(orders, attempts.map((attempt) => {
+      const row = evidence.find((item) => item.attemptId === attempt.attemptId);
+      return { ...attempt, startedAt: row ? recordedLaunch(row.runDir, row.attemptId) ?? "" : "" };
+    }), histories.flatMap((group) => group.gates), from, to)];
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);

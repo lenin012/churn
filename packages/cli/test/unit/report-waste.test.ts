@@ -51,6 +51,22 @@ test("inter-task gaps use the union of coverage and the unrounded order share", 
     [{ ...rows[0]!, stoppedBy: "cancel" }, ...rows.slice(1)], [], from, to), []);
 });
 
+test("handoff share includes gaps outside the window and excludes overlapping attempt work", () => {
+  const at = (hour: number) => new Date(from + hour * 3600000).toISOString();
+  const open = { ...order, state: "open", createdAt: at(0) } as Order;
+  const rows = [attempt("a", 1, { taskId: "a", startedAt: at(0), endedAt: at(1) }),
+    attempt("b", 1, { taskId: "b", startedAt: at(5), endedAt: at(6) }),
+    attempt("c", 1, { taskId: "c", startedAt: at(10), endedAt: at(11) })];
+  const flags = gapFlagsOf([open], rows, [], Date.parse(at(9)), Date.parse(at(20)));
+  assert.equal(flags.length, 1);
+  assert.equal(flags[0]!.orderShare, 0.4);
+  assert.equal(flags[0]!.taskId, "c");
+  const overlap = attempt("overlap", 1, { taskId: "other", startedAt: at(0), endedAt: at(7) });
+  const covered = gapFlagsOf([open], [overlap, ...rows], [], from, Date.parse(at(11)));
+  assert.equal(covered.find((flag) => flag.taskId === "c")!.durationSeconds, 10800);
+  assert.equal(covered[0]!.orderShare, 3 / 11);
+});
+
 test("reports maximal streaks and their recorded usage and local price", () => {
   const rows = [attempt("1", 1), attempt("2", 2, { tokensLowerBound: 1 }), attempt("3", 3, { headCommit: "b" }),
     attempt("4", 4), attempt("5", 5, { model: "unknown" })];
@@ -140,16 +156,103 @@ test("report deduplicates state copies, isolates repositories, and leaves usage 
 
 test("cold follow-ons require attributable evidence and exclude policy and safety cases", () => {
   const row: ColdStartEvidence = { orderId: order.orderId, taskId: "second", role: "implementer", attemptId: "b",
-    predecessorId: "a", predecessorRole: "implementer", harness: "claude-code", predecessorHarness: "claude-code",
+    predecessorId: "a", predecessorRole: "implementer", predecessorTaskId: "first", roleKind: "implement", harness: "claude-code", predecessorHarness: "claude-code",
     taskNumber: 2, eligibleRoute: true, resumed: 0, launchAt: "2026-01-02T00:00:00Z",
     reason: { attemptId: "b", predecessorId: "a", conclusion: "missed" } };
   assert.equal(coldStartsOf([row], from, to).findings.length, 1);
   const result = coldStartsOf([{ ...row, reason: null }, { ...row, reason: { ...row.reason!, conclusion: "unreadable" } },
-    { ...row, taskNumber: 1 }, { ...row, resumed: 1 }, { ...row, role: "tester-fixer" },
+    { ...row, taskNumber: 1 }, { ...row, resumed: 1 }, { ...row, roleKind: "verify" }, { ...row, predecessorTaskId: "second" },
     { ...row, harness: "codex" }, { ...row, eligibleRoute: false },
     { ...row, reason: { ...row.reason!, conclusion: "excluded" } }, { ...row, launchAt: null }], from, to);
   assert.equal(result.missingReasons, 2);
   assert.deepEqual(result.findings, []);
+  assert.equal(coldStartsOf([{ ...row, role: "build", predecessorRole: "build" }], from, to).findings.length, 1);
+});
+
+test("assembled report counts evidenced cold follow-ons only alongside findings", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-cold-report-"));
+  const env = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  Object.assign(process.env, { CHURN_STATE_DIR: join(root, "state"), CHURN_CONFIG_DIR: join(root, "config"), HC_SESSION: "cold-test" });
+  try {
+    const repo = join(root, "repo");
+    const db = openDb(join(root, "state/projects/a/churn.sqlite"));
+    createOrder(db, { factory: "t", repo, slug: "cold", title: "cold", goal: "g", direct: false, definitionHash: "" });
+    for (const n of [1, 2]) {
+      db.prepare(`INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+        VALUES (?, 't/cold', ?, 'build', '', 'waiting', '[]', '2026-01-01', '2026-01-01')`).run(`t/cold#${n}`, n);
+      const dir = join(root, `run${n}`);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "attempt.json"), JSON.stringify({ id: `a${n}`, homePatch: { makes: true } }));
+      writeFileSync(join(dir, "attempt-result.json"), JSON.stringify({ startedAt: `2026-01-0${n + 1}T00:00:00Z` }));
+      db.prepare(`INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, outcome, minutes,
+        started_at, ended_at, base_commit, head_commit, session_id, resumed, harness)
+        VALUES (?, 't/cold', ?, 1, ?, 'reported', 'done', 1, ?, ?, 'a', 'b', ?, 0, 'claude-code')`)
+        .run(`a${n}`, `t/cold#${n}`, dir, `2026-01-0${n + 1}T00:00:00Z`, `2026-01-0${n + 1}T01:00:00Z`, `s${n}`);
+    }
+    db.close();
+    const empty = reportOf(repo, from, to, card);
+    assert.equal(empty.wasteFlags, undefined);
+    assert.equal(empty.missingResumeReasons, undefined);
+    const update = openDb(join(root, "state/projects/a/churn.sqlite"));
+    update.prepare(`INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes,
+      started_at, ended_at, base_commit, head_commit) VALUES ('retry', 't/cold', 't/cold#1', 1, '/unused', 'no_report', 1,
+      '2026-01-04T00:00:00Z', '2026-01-04T01:00:00Z', 'a', 'a')`).run();
+    update.prepare("UPDATE attempts SET head_commit = 'a' WHERE attempt_id = 'a1'").run();
+    update.close();
+    const report = reportOf(repo, from, to, card);
+    assert.equal(report.missingResumeReasons, 1);
+    assert.equal(JSON.parse(JSON.stringify(report)).missingResumeReasons, 1);
+    assert.match(reportText(report), /Cold follow-on starts with missing or unreadable reasons: 1/);
+    const retryDir = join(root, "same-task");
+    mkdirSync(retryDir);
+    writeFileSync(join(retryDir, "attempt.json"), JSON.stringify({ id: "same-task", homePatch: { makes: true } }));
+    writeFileSync(join(retryDir, "attempt-result.json"), JSON.stringify({ startedAt: "2026-01-05T00:00:00Z" }));
+    const retryDb = openDb(join(root, "state/projects/a/churn.sqlite"));
+    retryDb.prepare("UPDATE attempts SET result = 'not_started' WHERE attempt_id = 'retry'").run();
+    retryDb.prepare(`INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes,
+      started_at, ended_at, base_commit, head_commit, resumed, harness)
+      VALUES ('same-task', 't/cold', 't/cold#2', 1, ?, 'no_report', 1,
+      '2026-01-05T00:00:00Z', '2026-01-05T01:00:00Z', 'a', 'b', 0, 'claude-code')`).run(retryDir);
+    retryDb.close();
+    assert.equal(reportOf(repo, from, to, card).missingResumeReasons, 1);
+  } finally {
+    for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("assembled handoff uses launch inside the window when the claim precedes it", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-gap-report-"));
+  const env = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  Object.assign(process.env, { CHURN_STATE_DIR: join(root, "state"), CHURN_CONFIG_DIR: join(root, "config"), HC_SESSION: "gap-test" });
+  try {
+    const repo = join(root, "repo");
+    const db = openDb(join(root, "state/projects/a/churn.sqlite"));
+    createOrder(db, { factory: "t", repo, slug: "gap", title: "gap", goal: "g", direct: false, definitionHash: "" });
+    db.prepare("UPDATE orders SET created_at = '2026-01-01T00:00:00Z' WHERE order_id = 't/gap'").run();
+    for (const n of [1, 2]) {
+      db.prepare(`INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+        VALUES (?, 't/gap', ?, 'build', '', 'waiting', '[]', '2026-01-01', '2026-01-01')`).run(`t/gap#${n}`, n);
+      const dir = join(root, `gap${n}`);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "attempt.json"), JSON.stringify({ id: `gap${n}` }));
+      writeFileSync(join(dir, "attempt-result.json"), JSON.stringify({ startedAt: n === 1 ? "2026-01-01T01:00:00Z" : "2026-01-01T08:00:00Z" }));
+      db.prepare(`INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at, ended_at)
+        VALUES (?, 't/gap', ?, 1, ?, 'no_report', 1, ?, ?)`).run(`gap${n}`, `t/gap#${n}`, dir,
+        n === 1 ? "2026-01-01T01:00:00Z" : "2026-01-01T04:00:00Z",
+        n === 1 ? "2026-01-01T02:00:00Z" : "2026-01-01T09:00:00Z");
+    }
+    db.close();
+    const report = reportOf(repo, Date.parse("2026-01-01T06:00:00Z"), Date.parse("2026-01-01T10:00:00Z"), card);
+    const gap = report.wasteFlags!.find((flag) => flag.kind === "inter_task_gap");
+    assert.equal(gap?.durationSeconds, 21600);
+    assert.equal(gap?.orderShare, 0.6);
+    assert.equal(gap?.taskId, "t/gap#2");
+    assert.match(reportText(report), /21600s inter-task idle/);
+  } finally {
+    for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("launch time comes from the matching wrapper result", () => {
@@ -175,6 +278,7 @@ test("transcript measurements require explicit carry and a repeated measured pre
   const flags = transcriptFlagsOf([carry, carry], [earlier, prefix, prefix], from, to, card);
   assert.equal(flags.length, 2);
   assert.equal(flags[0]!.requests, 1);
+  assert.equal(flags[0]!.resultTokens, 4097);
   assert.equal(flags[0]!.listPriceUsd, 9000);
   assert.equal(transcriptFlagsOf([{ ...carry, resultTokens: 4096 }, { ...carry, context: "broken" }], [], from, to, card).length, 0);
   assert.equal(transcriptFlagsOf([], [{ ...earlier, tokens: 8192 }, { ...prefix, tokens: 8192 }], from, to, card).length, 0);
@@ -224,6 +328,9 @@ test("measured observations respect request, session, context and window boundar
   assert.equal(flags[0]!.requests, 2);
   assert.equal(flags[0]!.tokens, 300);
   assert.equal(flags[0]!.listPriceUsd, 300);
+  const split = transcriptFlagsOf([row, { ...second, taskId: "next" }], [], from, to, card);
+  assert.deepEqual(split.map((flag) => [flag.taskId, flag.resultTokens, flag.tokens, flag.listPriceUsd]),
+    [["t", 4097, 100, 100], ["next", 4097, 200, 200]]);
   assert.deepEqual(transcriptFlagsOf([row, { ...row, tokens: 101 }], [], from, to, card), []);
   assert.equal(transcriptFlagsOf([{ ...row, category: null }], [], from, to, card)[0]!.listPriceUsd, null);
   const prefix: MeasuredPrefix = { ...row, identity: "same", tokens: 8193 };

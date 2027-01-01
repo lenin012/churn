@@ -40,17 +40,19 @@ export function transcriptFlagsOf(carries: MeasuredCarry[], prefixes: MeasuredPr
     return [...groups.values()].flatMap((group) => group.every((row) => JSON.stringify(row) === JSON.stringify(group[0])) ? [group[0]!] : []);
   };
   const findings: { kind: "large_tool_result" | "fixed_prefix"; orderId: string; taskId: string; role: string;
-    requests: number; tokens: number; listPriceUsd: number | null; remedy: string }[] = [];
+    requests: number; tokens: number; resultTokens?: number; listPriceUsd: number | null; remedy: string }[] = [];
   const distinctCarries = unique(carries, (row) => JSON.stringify([row.sessionId, row.resultId, row.requestId]));
   for (const rows of Map.groupBy(distinctCarries, (row) => JSON.stringify([row.sessionId, row.resultId])).values()) {
     const eligible = rows.filter((row) => valid(row) && row.resultId && row.resultTokens !== null &&
       Number.isSafeInteger(row.resultTokens) && row.resultTokens > 4096 && row.context && row.context === row.resultContext &&
       Date.parse(row.at) > Date.parse(row.resultAt) && Date.parse(row.at) >= from && Date.parse(row.at) < to);
     if (!eligible.length) continue;
-    const first = eligible[0]!;
+    for (const taskRows of Map.groupBy(eligible, (row) => JSON.stringify([row.orderId, row.taskId, row.role, row.resultTokens])).values()) {
+    const first = taskRows[0]!;
     findings.push({ kind: "large_tool_result", orderId: first.orderId, taskId: first.taskId, role: first.role,
-      requests: eligible.length, tokens: eligible.reduce((sum, row) => sum + row.tokens!, 0),
-      listPriceUsd: measuredPrice(eligible, card), remedy: "Reduce the tool result carried into later requests." });
+      resultTokens: first.resultTokens!, requests: taskRows.length, tokens: taskRows.reduce((sum, row) => sum + row.tokens!, 0),
+      listPriceUsd: measuredPrice(taskRows, card), remedy: "Reduce the tool result carried into later requests." });
+    }
   }
   const distinctPrefixes = unique(prefixes, (row) => JSON.stringify([row.sessionId, row.requestId]));
   for (const rows of Map.groupBy(distinctPrefixes.filter((row) => valid(row) && row.identity && row.tokens! > 8192),
@@ -76,9 +78,16 @@ export function recordedLaunch(runDir: string, attemptId: string): string | null
   } catch { return null; }
 }
 
+export function recordedImplementer(runDir: string, attemptId: string): boolean {
+  try {
+    const record = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
+    return record.id === attemptId && record.homePatch?.makes === true;
+  } catch { return false; }
+}
+
 export interface ColdStartEvidence {
   orderId: string; taskId: string; role: string; attemptId: string; predecessorId: string;
-  predecessorRole: string; harness: string | null; predecessorHarness: string | null; taskNumber: number;
+  predecessorRole: string; predecessorTaskId: string; roleKind: string | null; harness: string | null; predecessorHarness: string | null; taskNumber: number;
   eligibleRoute: boolean; resumed: number | null; launchAt: string | null;
   reason: { attemptId: string; predecessorId: string; conclusion: "missed" | "excluded" | "unreadable" } | null;
 }
@@ -89,7 +98,7 @@ export function coldStartsOf(rows: ColdStartEvidence[], from: number, to: number
   let missingReasons = 0;
   for (const row of rows) {
     const at = row.launchAt === null ? NaN : Date.parse(row.launchAt);
-    if (!(at >= from && at < to) || !row.eligibleRoute || row.taskNumber <= 1 || row.role !== "implementer" ||
+    if (!(at >= from && at < to) || !row.eligibleRoute || row.taskNumber <= 1 || row.roleKind !== "implement" || row.taskId === row.predecessorTaskId ||
         row.predecessorRole !== row.role || row.harness !== "claude-code" || row.predecessorHarness !== row.harness ||
         row.resumed !== 0 || !row.predecessorId || row.attemptId === row.predecessorId) continue;
     const reason = row.reason;
@@ -164,7 +173,7 @@ export function gapFlagsOf(orders: Records["orders"], attempts: Attempt[], gates
     for (let i = 1; i < tasks.length; i++) {
       const task = tasks[i]!;
       const previous = tasks[i - 1]!;
-      if (task.start >= from && task.start < to && previous.end < task.start && previous.end >= start && task.start <= end)
+      if (previous.end < task.start && previous.end >= start && task.start <= end)
         candidates.push({ task, interval: [previous.end, task.start] });
     }
     // Split overlapping candidates so that no idle instant is attributed twice.
@@ -177,7 +186,7 @@ export function gapFlagsOf(orders: Records["orders"], attempts: Attempt[], gates
     });
     const total = measured.reduce((sum, row) => sum + row.duration, 0);
     if (total / (end - start) <= 0.25) continue;
-    for (const { task, duration } of measured) if (duration > 0) findings.push({ kind: "inter_task_gap",
+    for (const { task, duration } of measured) if (duration > 0 && task.start >= from && task.start < to) findings.push({ kind: "inter_task_gap",
       orderId: order.orderId, taskId: task.first.taskId, role: task.first.role, durationSeconds: duration / 1000,
       orderShare: total / (end - start), remedy: "Inspect the handoff to reduce the idle gap." });
   }
