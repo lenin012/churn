@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { addPiRun, createOrder, openDb, recordDriverSession } from "../../src/db.ts";
+import { reportOf, reportText } from "../../src/report.ts";
+
+test("driver usage is windowed, priced by entry, and separate from factory usage", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-report-driver-"));
+  const env = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  Object.assign(process.env, { CHURN_STATE_DIR: join(root, "state"), CHURN_CONFIG_DIR: join(root, "config"), HC_SESSION: "report-driver-test" });
+  try {
+    const repo = join(root, "repo");
+    const path = join(root, "state/projects/a/churn.sqlite");
+    const transcript = join(root, "session.jsonl");
+    const at = (day: number) => new Date(Date.UTC(2026, 0, day)).toISOString();
+    const line = (id: string, day: number, model: string, cache = 0, split = false) => JSON.stringify({ type: "assistant", timestamp: at(day),
+      message: { id, model, usage: { input_tokens: 10, output_tokens: 2, cache_creation_input_tokens: cache,
+        ...(split && { cache_creation: { ephemeral_5m_input_tokens: 1, ephemeral_1h_input_tokens: 2 } }) } } }) + "\n";
+    const card = { path: "test", models: { known: { input_cost_per_token: 1, output_cost_per_token: 2,
+      cache_creation_input_token_cost: 2, cache_creation_input_token_cost_above_1hr: 3 } } };
+    writeFileSync(transcript, line("a", 2, "known", 4, true) + line("b", 3, "unknown") + line("c", 4, "known"));
+    const db = openDb(path);
+    createOrder(db, { factory: "t", repo, slug: "one", title: "one", goal: "g", direct: false, definitionHash: "" });
+    db.prepare("UPDATE orders SET state = 'merged', merged_commit = 'commit', created_at = ?, updated_at = ? WHERE order_id = 't/one'")
+      .run(at(1), at(3));
+    db.prepare("INSERT INTO outbox (name, data, at) VALUES ('order.merged', ?, ?)")
+      .run(JSON.stringify({ id: "t/one" }), at(3));
+    addPiRun(db, { kind: "foreman", orderId: "t/one", runId: "run", startedAt: at(2), endedAt: at(3), model: "known",
+      tokens: { input: 10, cacheRead: 0, cacheCreation: 0, output: 2 } });
+    db.close();
+    const baseline = reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card, true);
+    const withSessions = openDb(path);
+    recordDriverSession(withSessions, { repo, sessionId: "session", startedAt: at(1), transcriptPath: transcript });
+    recordDriverSession(withSessions, { repo, sessionId: "missing", startedAt: at(2), transcriptPath: join(root, "missing") });
+    recordDriverSession(withSessions, { repo: "other", sessionId: "other", startedAt: at(2), transcriptPath: transcript });
+    withSessions.close();
+    const duplicate = openDb(join(root, "state/projects/copy/churn.sqlite"));
+    recordDriverSession(duplicate, { repo, sessionId: "session", startedAt: at(1), transcriptPath: transcript });
+    duplicate.close();
+    const old = openDb(join(root, "state/projects/old/churn.sqlite"));
+    old.exec("DROP TABLE driver_sessions; UPDATE schema_version SET version = 1");
+    old.close();
+    const first = reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card, true);
+    assert.ok(first.driver);
+    assert.equal(first.driver.sessions, 2);
+    assert.equal(first.driver.tokens.input, 20);
+    assert.equal(first.driver.listPriceUsd, 25);
+    assert.equal(first.driver.tokens.cacheCreation5m, 1);
+    assert.equal(first.driver.tokens.cacheCreation1h, 2);
+    assert.equal(first.driver.partial, true);
+    assert.deepEqual(first.driver.unreadableSessions, ["missing"]);
+    assert.deepEqual(first.driver.unpricedSessions, ["session"]);
+    assert.equal(first.driver.byModel.known!.listPriceUsd, 25);
+    assert.equal(first.driver.byModel.unknown!.listPriceUsd, null);
+    assert.equal(first.driver.oneHourRate, true);
+    assert.match(reportText(first), /\nDriver\n/);
+    assert.match(reportText(first), /1-hour rate/);
+    assert.match(reportText(first), /25 \(partial\)/);
+    assert.deepEqual(JSON.parse(JSON.stringify(first)).driver, first.driver);
+    const next = reportOf(repo, Date.parse(at(4)), Date.parse(at(5)), card, true);
+    assert.equal(next.driver!.sessions, 1);
+    assert.equal(next.driver!.tokens.input, 10);
+    appendFileSync(transcript, line("d", 4, "known"));
+    assert.equal(reportOf(repo, Date.parse(at(4)), Date.parse(at(5)), card).driver!.tokens.input, 20);
+    const inactive = reportOf(repo, Date.parse(at(5)), Date.parse(at(6)), card);
+    assert.equal(inactive.driver, undefined);
+    assert.doesNotMatch(reportText(inactive), /\nDriver\n/);
+    const other = reportOf("no-such-repo", Date.parse(at(2)), Date.parse(at(4)), card, true);
+    assert.equal(other.driver, undefined);
+    assert.equal(reportOf("other", Date.parse(at(2)), Date.parse(at(4)), card).driver!.sessions, 1);
+    assert.equal(first.usage.window.listPriceUsdPerLanding, 14);
+    assert.deepEqual(first.usage, baseline.usage);
+    assert.deepEqual(first.previous, baseline.previous);
+  } finally {
+    for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

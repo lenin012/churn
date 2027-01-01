@@ -1,8 +1,9 @@
 // `churn report`: what one project produced in a window of time. It only reads.
-import { hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
+import { driverSessionsOf, hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
 import { SAME } from "./landing-first-pass.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
+import { driverSection, driverText } from "./report-driver.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
@@ -36,13 +37,16 @@ function recordsIn(path: string, repo: string) {
   try {
     const asIs = openAsIs(path);
     try {
-      if (!hasRecords(asIs, repo)) return { groups: [], fullRuns: [], runs: [] };
+      const table = asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'driver_sessions'").get();
+      if (!hasRecords(asIs, repo) && !(table && driverSessionsOf(asIs, repo).length)) {
+        return { groups: [], fullRuns: [], runs: [], sessions: [] };
+      }
     } finally {
       asIs.close();
     }
     const db = openDbForReading(path);
     try {
-      const records = readSnapshot(db, () => reportRecords(db, repo));
+      const { records, sessions } = readSnapshot(db, () => ({ records: reportRecords(db, repo), sessions: driverSessionsOf(db, repo) }));
       const groups = [...timingGroups(records.orders)].map(([key, orders]) => {
         const ids = new Set(orders.map((order) => order.orderId));
         const own = <T extends { orderId: string }>(rows: T[]) => rows.filter((row) => ids.has(row.orderId));
@@ -59,7 +63,7 @@ function recordsIn(path: string, repo: string) {
           runs: lifetimeRuns(orders, records),
         };
       });
-      return { groups, fullRuns: records.fullRuns, runs: runsOf(records) };
+      return { groups, fullRuns: records.fullRuns, runs: runsOf(records), sessions };
     } finally {
       db.close();
     }
@@ -287,6 +291,8 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
 export function reportOf(repo: string, from: number, to: number, card = bundledCard(), previous = false) {
   // A killed `move-state` leaves copies.
   const found = dbDirs().map(({ db }) => recordsIn(db, repo));
+  const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.sessionId]));
+  const driver = driverSection(sessions, from, to, card);
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const groups = histories.map((group) => closureOf(group, from, to));
   const runs = firstOfEach(found.flatMap((records) => records.runs),
@@ -328,6 +334,7 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     fullRuns,
     usage: usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups,
       landingGroups(from, to)),
+    ...(driver && { driver }),
     ...(previous && { previous: before() }),
   };
 }
@@ -346,13 +353,14 @@ function textOf(key: string, value: unknown, indent: string): string[] {
 }
 
 export function reportText(
-  { repo, from, to, overall, lanes, fullRuns, usage, previous }: ReturnType<typeof reportOf>,
+  { repo, from, to, overall, lanes, fullRuns, usage, previous, driver }: ReturnType<typeof reportOf>,
 ): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
   return [
     `repo: ${repo}`, `from: ${from}`, `to: ${to}`,
     ...usageText(usage),
+    ...(driver ? driverText(driver) : []),
     ...(previous ? previousText(previous) : []),
     ...section("Project", overall),
     ...lanes.length
