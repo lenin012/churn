@@ -395,12 +395,16 @@ function gitDirectory(rules: HookRules, cwd: string, word?: Word): string | unde
       if (!statSync(folder).isDirectory() || !gitInside(rules.worktree, folder)) return undefined;
     }
     for (let path = folder; path !== rules.worktree; path = dirname(path)) {
-      try {
-        lstatSync(join(path, ".git"));
-        return undefined;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
-      }
+      const present = (name: string) => {
+        try {
+          lstatSync(join(path, name));
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          return false;
+        }
+      };
+      if (present(".git") || (present("HEAD") && present("objects") && present("refs"))) return undefined;
     }
     return folder;
   } catch {
@@ -506,7 +510,7 @@ function judgeSimple(
         const problem = pathProblem(rules, folder, word);
         if (problem) return problem;
       }
-      const folders = [...((plain[1] === "diff" && !operands.length) || (plain[1] === "show" && !gitArgs.includes("main:docs/rules-catalogue.md")) ? [rules.worktree] : []),
+      const folders = [...((plain[1] === "diff" && !operands.length) || plain[1] === "status" || (plain[1] === "show" && !gitArgs.includes("main:docs/rules-catalogue.md")) ? [rules.worktree] : []),
         ...(plain[1] === "ls-files" && !operands.length ? [folder] : []), ...operands.flatMap((word) => gitPaths(folder, word.value))];
       if (folders.some(
         (path) => rules.protected.some((entry) => holds(path, entry)),

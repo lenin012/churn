@@ -303,6 +303,34 @@ test("Git uses the parsed separator and refuses nested repository discovery", ()
   }
 });
 
+test("Git refuses nested bare repository discovery", () => {
+  const { worktree, mine } = linked();
+  mkdirSync(join(worktree, "bare/objects"), { recursive: true });
+  mkdirSync(join(worktree, "bare/refs"));
+  mkdirSync(join(worktree, "bare/deep"));
+  writeFileSync(join(worktree, "bare/HEAD"), "ref: refs/heads/main\n");
+  const branch = "--no-pager -c core.fsmonitor=false branch --list";
+  for (const allow of [[], ["Bash(git *)"]]) {
+    const call = (command: string, cwd = worktree) =>
+      judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd });
+    assert.ok(call(`git ${branch}`, join(worktree, "bare/deep")));
+    assert.ok(call(`git -C bare/deep ${branch}`));
+    assert.equal(call(`git ${branch}`), undefined);
+  }
+});
+
+test("Git status refuses a worktree holding a protected path", () => {
+  const { worktree, mine } = linked();
+  const command = "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all";
+  for (const allow of [[], ["Bash(git *)"]]) {
+    const call = (protectedPaths: string[], cwd = worktree) =>
+      judge({ ...mine, allow, protected: protectedPaths }, { tool_name: "Bash", tool_input: { command }, cwd });
+    assert.ok(call([join(worktree, "src/a.ts")])?.includes("holds a protected path"));
+    assert.ok(call([join(worktree, "src/a.ts")], join(worktree, "src/deep"))?.includes("holds a protected path"));
+    assert.equal(call(mine.protected), undefined);
+  }
+});
+
 test("allows the commands that the rules allow", () => {
   for (const command of allowed) assert.equal(bash(command), undefined, command);
 });
