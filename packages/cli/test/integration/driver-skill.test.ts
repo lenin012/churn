@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   addForemanRun, addMerge, addRuntimeWait, addTask, blockOrder, claimTask, createOrder, createRequest, type Db,
   failRequest, finishAttempt, finishRequest, handIn, holdOrder, openDb, type OwnerAction, recordMergeFailure,
-  recordResult, rosterRows, runtimeWaits, setLanding, setLeadWaits, setMerged, setRuntimeWaitLanded,
+  recordResult, rosterRows, runtimeWaits, setLanding, setLeadWaits, setMerged, setRuntimeWaitLanded, setWorkerHarness,
 } from "../../src/db.ts";
 import { roster as shownRoster } from "../../src/roster.ts";
 import { cli, configure, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, CHURN_STATE_DIR, until } from "../env.ts";
@@ -585,7 +585,7 @@ function rosterSample() {
   const { orderId: waiting } = make("other", [], "/other");
   addRuntimeWait(db, { repo: "/other", orderId: waiting, target: "main", commit: "c", reason: "r" });
   setRuntimeWaitLanded(db, "/other", "c");
-  claim(make("running"));
+  db.prepare("UPDATE attempts SET harness = 'codex' WHERE attempt_id = ?").run(claim(make("running")));
   const reported = claim(make("reported"));
   const endedAt = new Date().toISOString();
   recordResult(db, reported, { result: "reported", outcome: "done", summary: "s", changedLines: 1, endedAt });
@@ -614,8 +614,12 @@ function rosterSample() {
     ({ title: "F", target: "churn-feature/f", brief: { need: "n" } as any, landing }));
   setLanding(db, first!.orderId, "abcdef1234");
   setMerged(db, first!.orderId, "abcdef1234");
+  setWorkerHarness(db, "/repo", "codex");
 
-  const sample = JSON.parse(JSON.stringify(shownRoster(rosterRows(db), runtimeWaits(db))));
+  const rows = rosterRows(db);
+  // `addAllowanceHolds` sets it from a factory, which this sample has none of.
+  Object.assign(rows.find((row: any) => row.slug === "held")!, { harnessWait: "why" });
+  const sample = JSON.parse(JSON.stringify(shownRoster(rows, runtimeWaits(db))));
   db.close();
   return sample;
 }

@@ -17,6 +17,7 @@ import {
 import { ownerHold } from "./owner-stops.ts";
 import { fileProof } from "./proofs.ts";
 import { queuedTasks, startable } from "./queue.ts";
+import { workerHarness } from "./repository-records.ts";
 import { groupState, occupies, projectedLine, type Ticket } from "./test-line.ts";
 
 /** Everything the roster shows, newest work order first. */
@@ -30,14 +31,14 @@ export function rosterRows(db: Db) {
   const tasks = db.prepare("SELECT task_id, n, role, brief, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
   const attempts = db.prepare(
     `SELECT attempt_id, terminal, result, stopped_by, outcome, summary, findings, changed_lines, minutes, started_at,
-       ended_at, head_commit
+       ended_at, head_commit, harness
      FROM attempts WHERE task_id = ? ORDER BY rowid`,
   );
   const proofs = db.prepare(
     "SELECT name, passed, timed_out, commit_sha, ran_at, log_path FROM proofs WHERE order_id = ? AND commit_sha = ?",
   );
   const queued = db.prepare("SELECT 1 FROM queued_starts WHERE order_id = ?");
-  const startableRole = db.prepare(`SELECT role FROM ${queuedTasks} WHERE order_id = ? AND ${startable}`);
+  const startableTask = db.prepare(`SELECT role, n FROM ${queuedTasks} WHERE order_id = ? AND ${startable}`);
   const failed = db.prepare(
     `SELECT json_extract(payload, '$.cause') AS cause, created_at AS at FROM events
      WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC LIMIT 1`,
@@ -62,6 +63,7 @@ export function rosterRows(db: Db) {
       const step: OwnerStep | undefined = hold
         ? { action: { kind: "release" }, next: order.reason === null ? undefined : `\`churn release ${order.order_id}\`` }
         : ownerStep(order);
+      const next = startableTask.get(order.order_id!);
       return {
         ...order,
         home_patch: homePatchOf(db, order.order_id as string) ?? null,
@@ -74,7 +76,9 @@ export function rosterRows(db: Db) {
         linePlace: linePlace(order.repo as string, order.order_id as string),
         mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
         queued: Boolean(queued.get(order.order_id!)),
-        queuedRole: (startableRole.get(order.order_id!)?.role as string | undefined) ?? null,
+        queuedRole: (next?.role as string | undefined) ?? null,
+        queuedTask: (next?.n as number | undefined) ?? null,
+        workerHarness: workerHarness(db, order.repo as string) ?? null,
         waitsFor: waitsFor(db, order.order_id as string),
         merge: mergeUnderWay(db, order.order_id as string) ?? null,
         mergeFailure: (order.state === "open" && failed.get(order.order_id!)) || null,

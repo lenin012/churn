@@ -168,6 +168,10 @@ function statusOf(order: any) {
     const release = hold.until ? `${hold.until} merges, or the owner releases it` : "the owner releases it";
     return { status: "held", cause: "owner", until: hold.until, release, next: `\`churn release ${order.order_id}\`` };
   }
+  if (order.harnessWait) {
+    const release = `the owner switches the workers back; ${order.harnessWait}`;
+    return { status: "held", cause: "harness", release, next: null };
+  }
   if (allowanceHold) {
     const { until } = allowanceHold;
     const release = until ? `the allowance hold ends at ${until}` : "a reading shows that the allowance allows the worker";

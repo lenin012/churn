@@ -30,6 +30,10 @@ function reasonOf(provider: "Claude" | "Codex", verdict: AllowanceVerdict | Code
   return `${state}: the ${window}${model === null ? "" : ` ${model}`} window, ${reset}${slow}`;
 }
 
+/** Why the role of an order cannot start while the project runs its workers on Codex. */
+export const unswitchedReason = (role: string, why: string): string =>
+  `the project runs its workers on Codex, and this order's factory cannot run the role "${role}" there: ${why}`;
+
 /**
  * The verdicts of those of `roles` that are workers. One that is on neither Claude nor Codex is open under the key
  * 'none', and nothing is asked for it. It may ask the provider, so it is called outside any transaction. A verdict holds nothing secret.
@@ -63,9 +67,7 @@ export async function startAllowances(
   return Object.fromEntries(
     workers.map((role): [string, StartAllowance] => {
       if (Object.hasOwn(unswitched, role.name)) {
-        const reason = `the project runs its workers on Codex, and this order's factory cannot run the role ` +
-          `"${role.name}" there: ${unswitched[role.name]}`;
-        return [role.name, { key: "none", level: "hold", reason }];
+        return [role.name, { key: "none", level: "hold", reason: unswitchedReason(role.name, unswitched[role.name]!) }];
       }
       if (role.harness.type === "codex") {
         const verdict = evaluateCodexMeter(codexMeter(top, account), at);

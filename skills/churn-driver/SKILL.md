@@ -132,6 +132,11 @@ churn roster --json
 | Field of `churn roster --json` | Meaning |
 |---|---|
 | repos[].repo | The project's main checkout |
+| repos[].workerHarness | The harness that the owner chose for the project's workers. Only the owner changes it. May be absent |
+| repos[].workerHarness.harness | `claude-code` or `codex`. May be absent |
+| repos[].workerHarness.changedAt | When the owner chose it. May be absent |
+| repos[].orders[].harnessWait | Why the queued task cannot start on the chosen harness. May be absent |
+| repos[].orders[].tasks[].harness | The harness of a running or queued task, `null` if not recorded. May be absent |
 | repos[].orders[].order | The order id |
 | repos[].orders[].title | The title |
 | repos[].orders[].state | `open`, `blocked`, `merged` or `cancelled` |

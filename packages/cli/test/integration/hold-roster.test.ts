@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { applyReading, readAllowance, recordHold } from "../../src/allowance.ts";
 import {
   addTask, blockOrder, cancelOrder, claimTask, createOrder, type Db, holdOrder, openDb, type OwnerStep, releaseOrder,
-  replyStep, rosterRows, setMerged, settleEvent,
+  replyStep, rosterRows, setMerged, settleEvent, setWorkerHarness,
 } from "../../src/db.ts";
 import { addAllowanceHolds, roster } from "../../src/roster.ts";
 import { makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, worker } from "../env.ts";
@@ -264,6 +264,75 @@ test("a stub worker, a slow allowance, no queued work, and an unloaded factory s
   for (const orderId of [stubbed, unloaded, idle]) assert.equal((await allowed(db, orderId)).allowanceHold, null);
   cache(reading(85));
   assert.equal((await allowed(db, claude)).allowanceHold, null);
+  db.close();
+});
+
+/** A recorded Codex window, with its reset and its observation so many milliseconds from now. */
+const meter = (usedPercent: number, reset = HOUR_MS, observed = 0) => {
+  const row = {
+    window: "primary", usedPercent, windowMinutes: 300, resetsAt: fromNow(reset), observedAt: fromNow(observed),
+  };
+  writeFileSync(join(root, "codex-meter.json"), JSON.stringify({ version: 1, codex: { personal: [row] } }));
+  return row;
+};
+
+test("a Claude-only project has none of the harness keys", async () => {
+  const db = openDb(join(root, "claude-only.sqlite"));
+  const { orderId } = queued(db, "a");
+  const order = await allowed(db, orderId);
+  const [found] = roster(rosterRows(db)).repos as any[];
+  assert.ok(!("workerHarness" in found) && !("harnessWait" in order) && !("harness" in order.tasks[0]));
+  db.close();
+});
+
+test("a chosen harness shows beside a running Claude attempt and a queued Codex task with its hold", async () => {
+  const db = openDb(join(root, "codex.sqlite"));
+  const planner = join(repo, ".factory/workers/planner/worker.md");
+  const implementer = join(repo, ".factory/workers/implementer/worker.md");
+  const alternate = "x-churn:\n  alternateHarness: { type: codex, model: gpt-6.1-terra }\n";
+  writeFileSync(implementer, worker("implement", `harness:\n  type: claude-code\n  model: sonnet\n${alternate}`));
+  writeFileSync(planner, worker("spec", "harness:\n  type: claude-code\n  model: opus\n"));
+
+  const { orderId: running, eventId } = createOrder(db, {
+    factory: "t", repo, slug: "running", title: "running", goal: "g", direct: true, definitionHash: "h",
+  });
+  addTask(db, running, { role: "implementer", brief: "b", checks: [] });
+  claimTask(db, {
+    orderId: running, n: 1, eventId, starterPid: process.pid, attempts: 1, workers: 100,
+    minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+  });
+  db.prepare("UPDATE attempts SET harness = 'claude-code' WHERE order_id = ?").run(running);
+  const { orderId } = queued(db, "codex");
+  const unable = queued(db, "unable", "planner").orderId;
+  setWorkerHarness(db, repo, "codex");
+
+  const full = meter(96);
+  const shownAll = async () => {
+    const rows = rosterRows(db);
+    await addAllowanceHolds(rows, root);
+    const [found] = roster(rows).repos as any[];
+    const of = (id: string) => found.orders.find((order: any) => order.order === id);
+    return { choice: found.workerHarness.harness, running: of(running), queued: of(orderId), unable: of(unable) };
+  };
+  let all = await shownAll();
+  assert.equal(all.choice, "codex");
+  assert.equal(all.running.tasks[0].harness, "claude-code");
+  assert.equal(all.queued.tasks[0].harness, "codex");
+  const hold = {
+    role: "implementer", provider: "codex", window: "primary", model: null, windowMinutes: 300, usedPercent: 96,
+    readAt: full.observedAt, until: full.resetsAt,
+  };
+  assert.deepEqual(all.queued.allowanceHold, hold);
+  assert.match(all.unable.harnessWait, /"planner" there: it declares no alternateHarness/);
+  assert.equal(all.unable.allowanceHold, null);
+  assert.equal(all.unable.tasks[0].harness, "claude-code");
+
+  const stale = meter(96, HOUR_MS, -HOUR_MS);
+  all = await shownAll();
+  assert.deepEqual(all.queued.allowanceHold, { ...hold, usedPercent: null, readAt: stale.observedAt, until: stale.resetsAt });
+
+  meter(96, -1000, -HOUR_MS);
+  assert.equal((await shownAll()).queued.allowanceHold, null);
   db.close();
 });
 

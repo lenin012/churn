@@ -14,7 +14,7 @@ import { statePaths } from "@churn/journal";
 import { recordHold } from "../../src/allowance.ts";
 import {
   addForemanRun, addTask, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
-  finishRequest, holdOrder, migrations, openDb, requestRevision, requestRows,
+  finishRequest, holdOrder, migrations, openDb, requestRevision, requestRows, setWorkerHarness,
 } from "../../src/db.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
@@ -384,7 +384,7 @@ blueprint:
       prompt: Do the work.
       to: end
 `);
-  const workers = [["foreman", "foreman", "type: pi\n  model: fake/fake"], ["implementer", "custom", "type: claude-code\n  model: sonnet"]];
+  const workers = [["foreman", "foreman", "type: pi\n  model: fake/fake"], ["implementer", "implement", "type: claude-code\n  model: sonnet"]];
   for (const [name, role, harness] of workers) {
     mkdirSync(join(claude, ".factory/workers", name!), { recursive: true });
     writeFileSync(join(claude, ".factory/workers", name!, "worker.md"),
@@ -413,6 +413,14 @@ blueprint:
   // The queued role makes the read load the factory, which elsewhere asks `wt` for the default branch.
   assert.equal(existsSync(marker), false);
   assert.equal(readFileSync(join(claude, ".git/config"), "utf8"), gitConfig);
+
+  // The implementer declares no alternate, so on Codex its queued task waits for the owner.
+  const chosen = openDb(project("c"));
+  setWorkerHarness(chosen, claude, "codex");
+  chosen.close();
+  const [waiting] = detailed(claude).orders;
+  assert.deepEqual([waiting.status, waiting.cause], ["held", "harness"]);
+  assert.match(waiting.release, /switches the workers back; .*"implementer" there: it declares no alternateHarness/);
 });
 
 test("in one shared database, the details and events are of one project", () => {

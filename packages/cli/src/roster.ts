@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import type { AccountAllowance, AllowanceWindow, UserConfig } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
+import { codexHold, codexMeter, freshPercent } from "./codex-meter.ts";
 import type { rosterRows, RuntimeWait } from "./db.ts";
 import { isApplied, patchCommand } from "./home-patch.ts";
 import type { FullCheckStatus } from "./periodic-full-checks.ts";
@@ -10,13 +11,15 @@ import { releaseStatus } from "./release-state.ts";
 import { type Factory, loadFactory } from "./start.ts";
 import { firstOfEach } from "./state.ts";
 import { UPDATE_STEP } from "./wait-message.ts";
-import { workerRoles } from "./worker-allowance.ts";
+import { unswitchedReason, workerRoles } from "./worker-allowance.ts";
+import { onChosenHarness } from "./worker-harness.ts";
 
 const short = (commit: unknown) => (commit as string | null)?.slice(0, 7) ?? null;
 
 /**
- * Sets `allowanceHold` on the rows whose queued Claude worker the allowance holds. It reads only the cache, so the
- * provider is not asked. A repository whose factory does not load gets none. `options` are those of `loadFactory`.
+ * Sets on the rows with a queued task the harness that it would run on, `harnessWait` if the chosen harness cannot run
+ * its role, and `allowanceHold` if the allowance holds its worker. It reads only the cache and the recorded meter, so no
+ * provider is asked. A repository whose factory does not load gets none. `options` are those of `loadFactory`.
  */
 export async function addAllowanceHolds(
   rows: ReturnType<typeof rosterRows>,
@@ -28,12 +31,11 @@ export async function addAllowanceHolds(
     const { repo, home_commit: pin } = orders[0]!;
     let factory: Factory;
     try {
-      factory = await loadFactory(repo, pin, options);
+      factory = onChosenHarness(await loadFactory(repo, pin, options), orders[0]!.workerHarness?.harness);
     } catch {
       continue;
     }
-    const { definition, config } = factory;
-    if (config.side === "work") continue;
+    const { definition, config, unswitched = {} } = factory;
     let entry: AccountAllowance | undefined;
     try {
       entry = readAllowance(top, definition.account);
@@ -43,7 +45,30 @@ export async function addAllowanceHolds(
     const at = new Date();
     for (const order of orders) {
       const role = workerRoles(definition).find((worker) => worker.name === order.queuedRole);
-      if (role?.harness.type !== "claude-code") continue;
+      if (!role) continue;
+      order.queuedHarness = role.harness.type;
+      if (Object.hasOwn(unswitched, role.name)) {
+        order.harnessWait = unswitchedReason(role.name, unswitched[role.name]!);
+        continue;
+      }
+      if (config.side === "work") continue;
+      if (role.harness.type === "codex") {
+        const held = codexHold(codexMeter(top, definition.account), at);
+        if (held) {
+          order.allowanceHold = {
+            role: role.name,
+            provider: "codex",
+            window: held.window,
+            model: null,
+            windowMinutes: held.windowMinutes,
+            usedPercent: freshPercent(held, at),
+            readAt: held.observedAt,
+            until: held.resetsAt,
+          };
+        }
+        continue;
+      }
+      if (role.harness.type !== "claude-code") continue;
       const verdict = evaluateAllowance(entry, config.allowance.claude, role.harness.model, at);
       if (verdict.level !== "hold") continue;
       order.allowanceHold = {
@@ -150,6 +175,7 @@ export function roster(rows: ReturnType<typeof rosterRows>, waits: RuntimeWait[]
   type Repo = {
     repo: string; name: string; running: number; orders: object[]; features?: object[];
     pendingRuntimeUpdate?: { commit: string; reason: string; nextStep: string };
+    workerHarness?: { harness: string; changedAt: string };
   };
   const repos = new Map<string, Repo>();
   const repoOf = (path: string) => {
@@ -157,10 +183,25 @@ export function roster(rows: ReturnType<typeof rosterRows>, waits: RuntimeWait[]
     if (!repo) repos.set(path, (repo = { repo: path, name: basename(path), running: 0, orders: [] }));
     return repo;
   };
+  // Only their records say which harness, so that the roster of a Claude-only project stays as it was.
+  const harnessed = new Set(
+    (rows as any[])
+      .filter((order) => order.workerHarness || order.queuedHarness === "codex" ||
+        order.tasks.some((task: any) => task.attempts.some((a: any) => a.harness === "codex")))
+      .map((order) => order.repo),
+  );
   // The sort is stable, so equal times keep each database's own order.
   const newestFirst = (rows as any[]).toSorted((a, b) => b.created_at.localeCompare(a.created_at));
   for (const order of newestFirst) {
     const repo = repoOf(order.repo);
+    const harnesses = harnessed.has(order.repo);
+    if (order.workerHarness) repo.workerHarness ??= order.workerHarness;
+    /** The harness of a running or queued task, of a project that shows them. */
+    const harnessOf = (task: any) => {
+      if (!harnesses) return undefined;
+      if (task.state === "running") return task.attempts.at(-1)?.harness ?? null;
+      return task.n === order.queuedTask ? order.queuedHarness : undefined;
+    };
     repo.running += order.tasks.filter((task: any) => task.state === "running").length;
     // The row of the order that lands a feature carries it.
     if (order.feature) {
@@ -190,6 +231,7 @@ export function roster(rows: ReturnType<typeof rosterRows>, waits: RuntimeWait[]
       ownerAction: order.ownerAction,
       hold: order.hold,
       allowanceHold: order.allowanceHold ?? null,
+      ...(harnesses && order.harnessWait && { harnessWait: order.harnessWait }),
       branch: order.branch,
       mergeable: order.mergeable,
       queued: order.queued,
@@ -207,6 +249,7 @@ export function roster(rows: ReturnType<typeof rosterRows>, waits: RuntimeWait[]
         role: task.role,
         title: task.brief.trim().split(/\r?\n/, 1)[0].replace(/^#{1,6}\s+/, "").slice(0, 160) || null,
         state: task.state,
+        ...(harnessOf(task) !== undefined && { harness: harnessOf(task) }),
         attempts: task.attempts.map((a: any) => ({
           attempt: a.attempt_id,
           terminal: a.terminal,

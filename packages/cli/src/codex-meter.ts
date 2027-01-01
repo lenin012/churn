@@ -16,19 +16,30 @@ export type CodexVerdict =
   | { level: "open" | "slow" }
   | { level: "hold"; windowMinutes: number; until: string };
 
+const ahead = (row: CodexWindow, now: Date) => Date.parse(row.resetsAt) > now.getTime();
+
+const fresh = (row: CodexWindow, now: Date) => {
+  const age = now.getTime() - Date.parse(row.observedAt);
+  return age >= 0 && age <= FRESH_MS;
+};
+
+/** The reading that holds new Codex workers at `now`, if one does: of those that would, the one that resets last. */
+export function codexHold(windows: CodexWindow[] | undefined, now: Date): CodexWindow | undefined {
+  return (windows ?? [])
+    .filter((row) => ahead(row, now) && row.usedPercent >= HOLD_PERCENT)
+    .sort((a, b) => Date.parse(b.resetsAt) - Date.parse(a.resetsAt))[0];
+}
+
+/** The share used, or `null` once the reading is stale or its window has reset. */
+export const freshPercent = (row: CodexWindow, now: Date): number | null =>
+  ahead(row, now) && fresh(row, now) ? row.usedPercent : null;
+
 /** What the recorded readings let a new Codex worker do at `now` (ADR 0121). A hold is named by its latest reset. */
 export function evaluateCodexMeter(windows: CodexWindow[] | undefined, now: Date): CodexVerdict {
-  const at = now.getTime();
-  const ahead = (row: CodexWindow) => Date.parse(row.resetsAt) > at;
-  const [last] = (windows ?? [])
-    .filter((row) => ahead(row) && row.usedPercent >= HOLD_PERCENT)
-    .sort((a, b) => Date.parse(b.resetsAt) - Date.parse(a.resetsAt));
-  if (last) return { level: "hold", windowMinutes: last.windowMinutes, until: last.resetsAt };
-  const fresh = (row: CodexWindow) => {
-    const age = at - Date.parse(row.observedAt);
-    return age >= 0 && age <= FRESH_MS;
-  };
-  const complete = windows?.some((row) => row.window === "primary") && windows.every((row) => ahead(row) && fresh(row));
+  const held = codexHold(windows, now);
+  if (held) return { level: "hold", windowMinutes: held.windowMinutes, until: held.resetsAt };
+  const complete = windows?.some((row) => row.window === "primary") &&
+    windows.every((row) => ahead(row, now) && fresh(row, now));
   return { level: complete ? "open" : "slow" };
 }
 
