@@ -111,6 +111,8 @@ export function buildRoles(
   const defaults = factory.workerDefaults ?? {};
   if (defaults["x-churn"]?.alternateHarness !== undefined)
     report("factory.yaml", "/workerDefaults/x-churn/alternateHarness", "each role declares its own alternateHarness");
+  if (defaults["x-churn"]?.subagentModel != null)
+    report("factory.yaml", "/workerDefaults/x-churn/subagentModel", "each role declares its own subagentModel");
   const runners = new Map(documents.filter((d) => d.kind === "runner").map((d) => [d.name, d.data]));
   const sharedSkills = skillsUnder(files, "skills/", report);
   const roles = documents
@@ -179,12 +181,23 @@ export function buildRoles(
           report(file, at, "a role with an alternateHarness has no hooks or MCP servers and denies unlisted actions");
       }
 
+      const subagentModel: string | null | undefined = data["x-churn"]?.subagentModel;
+      if (subagentModel != null) {
+        const at = "/x-churn/subagentModel";
+        if (subagentModel.startsWith("router:")) report(file, at, "shared model routers are not supported");
+        if (harness.type === "codex")
+          warn(file, at, "Codex ignores subagentModel because sub-agents are disabled");
+        else if (harness.type === "claude-code" && alternate?.type === "codex")
+          warn(file, at, "Codex launches ignore subagentModel because sub-agents are disabled");
+      }
+
       const own = skillsUnder(files, `workers/${name}/skills/`, report);
       const role: Role = {
         name,
         kind,
         instructions: body,
         harness,
+        ...(subagentModel != null && { subagentModel }),
         // Only when set, so that the hash of a definition without it does not change.
         ...(promptCacheTtl && { promptCacheTtl }),
         ...(alternate && { alternateHarness: alternate }),

@@ -79,6 +79,7 @@
       "additionalProperties": false,
       "properties": {
         "guidance": { "$ref": "#/$defs/texts", "uniqueItems": true },
+        "subagentModel": { "$ref": "common.schema.json#/$defs/modelOverride" },
         "promptCacheTtl": { "enum": ["5m", "1h"] },
         "alternateHarness": {
           "type": "object",
