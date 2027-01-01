@@ -215,6 +215,7 @@ async function main() {
   // What follows the `--` of `churn driver` is claude's, and the parser would mix it with the positionals.
   const argv = process.argv.slice(2);
   if (only === "driver") {
+    if (process.env.CHURN_WORKER) throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
     await dispatchDriver(argv.slice(1), driver);
     if (!process.exitCode) await warnNoSide();
     return;
