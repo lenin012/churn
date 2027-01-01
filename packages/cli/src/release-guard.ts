@@ -17,8 +17,9 @@ const isBusy = (error: unknown) => (error as { errcode?: number }).errcode === 5
 let shared: DatabaseSync | undefined;
 
 /** Holds the shared lock until `leave`, or until the process ends or is replaced. */
-export function share(top: string, timeout = 60_000): void {
+export function share(top: string, timeout = 60_000, existingOnly = false): void {
   if (!existsSync(releasesDir(top))) return;
+  if (existingOnly && !existsSync(guardFile(top))) return;
   const db = new DatabaseSync(guardFile(top), { timeout });
   try {
     db.exec("BEGIN");
@@ -39,9 +40,10 @@ export function leave(): void {
 
 /** The selection is read under the shared lock, so that no process runs the old code after a switch. */
 export function enter(top: string): void {
-  share(top);
+  const preview = process.argv[2] === "update" && process.argv.includes("--preview");
+  share(top, 60_000, preview);
   dispatch(top);
-  rmSync(markerFile(top, process.pid), { force: true });
+  if (!preview) rmSync(markerFile(top, process.pid), { force: true });
 }
 
 /** Stands for a started process until it holds the shared lock itself. */

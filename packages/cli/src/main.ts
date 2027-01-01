@@ -77,7 +77,7 @@ const usage = `usage:
   churn validate-definition
   churn rm <path>
   churn reconcile
-  churn update [--commit <rev>]
+  churn update [--commit <rev>] [--preview]
   churn update --rollback [--restore-backup]
   churn move-state [--repo <path>]
   churn roster --json
@@ -246,6 +246,7 @@ async function main() {
       continue: { type: "boolean" },
       details: { type: "boolean" },
       rollback: { type: "boolean" },
+      preview: { type: "boolean" },
       "restore-backup": { type: "boolean" },
       short: { type: "boolean" },
       request: { type: "string" },
@@ -268,7 +269,7 @@ async function main() {
   if (values.lane !== undefined && (!laned || values.lane === "")) throw new Error(usage);
   const ofOnboard = ["id", "account", "side", "home", "yes"];
   const ofHome = first === "migrate" ? ["home", "yes"] : first === "relink" ? ["from", "home", "yes"] : ["commit", "yes"];
-  const ofUpdate = ["commit", "rollback", "restore-backup"];
+  const ofUpdate = ["commit", "rollback", "restore-backup", "preview"];
   const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : command === "update" ? ofUpdate
     : command === "cancel" ? ["yes"] : [];
   const limited = [...ofOnboard, ...ofUpdate, "home", "from"];
@@ -421,10 +422,10 @@ async function main() {
   } else if (
     command === "update" && !first && Object.keys(values).every((name) => ofUpdate.includes(name)) &&
     values.commit !== "" && !(values.rollback && values.commit !== undefined) &&
-    (values.rollback || !values["restore-backup"])
+    (values.rollback || !values["restore-backup"]) && !(values.preview && (values.rollback || values["restore-backup"]))
   ) {
     const { commit, rollback } = values;
-    await update({ commit, rollback, restoreBackup: values["restore-backup"] });
+    await update({ commit, rollback, restoreBackup: values["restore-backup"], preview: values.preview });
   } else if (command === "rm" && first && !second) {
     await rm(first);
   } else if (command === "reconcile") {

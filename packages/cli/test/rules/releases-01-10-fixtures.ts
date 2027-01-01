@@ -307,7 +307,7 @@ class Checkout {
 
   /** `churn update`, which must pass. Gives the selection. */
   async update(top: string, args: string[] = [], cwd = root) {
-    const { code, replacement, output } = await this.churn(["update", ...args], cwd);
+    const { code, replacement, output } = await this.churn(["update", ...(args.length ? args : ["--commit", "refs/heads/main"])], cwd);
     assert.equal(replacement, undefined);
     assert.equal(code, 0, output);
     return readSelection(top)!;

@@ -18,7 +18,7 @@ const others = (top: string) => (existsSync(top) ? readdirSync(top).filter((name
 /** An update is refused, and selects nothing. */
 async function refused(top: string, diagnostic: RegExp, { args = [], cwd }: { args?: string[]; cwd?: string } = {}) {
   const before = selectionText(top);
-  const { code, output } = await one.churn(["update", ...args], cwd);
+  const { code, output } = await one.churn(["update", ...(args.length ? args : ["--commit", "refs/heads/main"])], cwd);
   assert.equal(code, 1, output);
   assert.match(output, diagnostic);
   assert.equal(selectionText(top), before);
@@ -188,7 +188,7 @@ test("releases-06: the first update binds the main checkout that runs it, and la
   assert.equal(source, one.dir);
 
   // The other checkout's code is now the release, and is called from its own folder.
-  for (const args of [[], ["--commit", "main"]]) {
+  for (const args of [["--commit", "refs/heads/main"], ["--commit", "main"]]) {
     two.becomesRelease(top);
     const tip = one.repository.commit("main");
     two.repository.commit("main");
@@ -224,7 +224,7 @@ test("releases-06: the first update refuses outside the main checkout that runs 
 
 test("releases-07: an update holds the one commit that it resolved, though the branch moves", async () => {
   const named = (name: string) => (name === "sha" ? one.repository.at("side")!.slice(0, 10) : name);
-  for (const [name, branch] of [[undefined, "main"], ["side", "side"], ["sha", "side"], ["HEAD", "topic"]] as const) {
+  for (const [name, branch] of [["refs/heads/main", "main"], ["side", "side"], ["sha", "side"], ["HEAD", "topic"]] as const) {
     const top = installation();
     const { repository } = one;
     // The checkout is on neither the default branch nor the named one.
@@ -239,7 +239,7 @@ test("releases-07: an update holds the one commit that it resolved, though the b
       return 0;
     });
 
-    const args = name === undefined ? [] : ["--commit", named(name)];
+    const args = ["--commit", named(name)];
     const { current } = await one.update(top, args, one.dir);
     assert.equal(current.commit, chosen, name);
     assert.equal(moved.length, 3, "after it was resolved, in the install and in the check");

@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import { statePaths } from "@churn/journal";
 import { resumeAfterUpdate } from "./pending-runtime-update.ts";
 import { assertQuiet } from "./release-guard.ts";
-import { prepareRelease, resolveCommit, sourceOf } from "./release-prepare.ts";
+import { prepareRelease, sourceOf } from "./release-prepare.ts";
+import { updateCandidate } from "./release-tags.ts";
 import { readSelection, releasesDir, runtimeDir, selectionFile } from "./release-state.ts";
 import { restoreDatabase, rollBack, take } from "./release-switch.ts";
 
@@ -15,6 +16,7 @@ export interface UpdateOptions {
   commit?: string;
   rollback?: boolean;
   restoreBackup?: boolean;
+  preview?: boolean;
 }
 
 /** As it is on disk, to tell whether a failed command changed it. */
@@ -35,21 +37,25 @@ async function back(top: string, restore: boolean) {
   for (const path of restored) console.log(`restored ${path}`);
 }
 
-async function forward(top: string, rev?: string) {
+export async function forward(top: string, rev?: string, preview = false, ops = { prepareRelease, take, assertQuiet }) {
   const selection = readSelection(top);
   if (selection?.restoring) {
     throw new Error("a rollback has not finished; run `churn update --rollback --restore-backup` first");
   }
   const source = sourceOf(selection);
-  const commit = await resolveCommit(source, rev);
+  const candidateInfo = await updateCandidate(source, rev);
+  const { commit, name, annotation } = candidateInfo;
+  console.log(`candidate ${name} ${commit}`);
+  if (annotation) console.log(annotation);
+  if (preview) return;
   if (commit === selection?.current.commit) return console.log(`already on ${commit}`);
   // Before the checks, which take a while.
-  assertQuiet();
+  ops.assertQuiet();
   // From here on, new commands share the guard.
   mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
-  const candidate = await prepareRelease(top, source, commit);
+  const candidate = await ops.prepareRelease(top, source, commit);
   try {
-    await take(top, candidate, source, selection);
+    await ops.take(top, candidate, source, selection);
   } catch (error) {
     // It may be selected already, if only the shim could not be written.
     if (!selectionText(top)?.includes(candidate.id)) {
@@ -60,16 +66,17 @@ async function forward(top: string, rev?: string) {
   console.log(`left ${selection?.current.commit ?? "the source checkout"}, took ${commit}`);
 }
 
-export async function update({ commit, rollback = false, restoreBackup = false }: UpdateOptions) {
+export async function update({ commit, rollback = false, restoreBackup = false, preview = false }: UpdateOptions) {
   const top = resolve(statePaths(process.env).top);
   const before = selectionText(top);
   try {
     const mark = MARKS.find((name) => process.env[name] !== undefined);
     if (mark) throw new Error(`\`churn update\` is the owner's: run it in a terminal of your own (${mark} is set)`);
-    await (rollback ? back(top, restoreBackup) : forward(top, commit));
+    if (preview && (rollback || restoreBackup)) throw new Error("--preview cannot be used with --rollback or --restore-backup");
+    await (rollback ? back(top, restoreBackup) : forward(top, commit, preview));
   } catch (error) {
     if (selectionText(top) !== before) throw error;
     throw new Error(`${(error as Error).message}\nThe runtime release is unchanged`);
   }
-  resumeAfterUpdate(top);
+  if (!preview) resumeAfterUpdate(top);
 }

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { resolveCommit } from "./release-prepare.ts";
 
 export interface ReleaseTag {
   name: string;
@@ -38,4 +39,16 @@ export function releaseTags(source: string, target: string): ReleaseTag[] {
     const annotation = raw === null ? null : raw.slice(raw.indexOf("\n\n") + 2).trimEnd();
     return [{ name, commit, annotation }];
   });
+}
+
+export async function updateCandidate(source: string, rev?: string): Promise<ReleaseTag> {
+  const commit = await resolveCommit(source, rev);
+  const tags = releaseTags(source, commit).sort((a, b) => compareVersions(b.name, a.name));
+  if (rev === undefined) {
+    if (!tags.length) throw new Error("no stable release tag is reachable from the default branch; give --commit <rev>");
+    return tags[0]!;
+  }
+  const matches = tags.filter((tag) => tag.commit === commit);
+  return matches.find((tag) => rev === tag.name || rev === `refs/tags/${tag.name}`) ?? matches[0] ??
+    { name: "unversioned", commit, annotation: null };
 }
