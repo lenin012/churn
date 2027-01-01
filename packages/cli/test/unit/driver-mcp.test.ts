@@ -156,7 +156,7 @@ test("floor reads only bound snapshots and checks pending patches without a writ
     const asked = createRequest(db, { repo: root, text: "question" });
     const drafted = createRequest(db, { repo: root, text: "draft" });
     const outside = createOrder(db, { factory: "t", repo: tmpdir(), slug: "outside", title: "outside", goal: "g", direct: true, definitionHash: "h" }).orderId;
-    db.prepare("UPDATE orders SET state = 'blocked', owner_action = ? WHERE order_id = ?")
+    db.prepare("UPDATE orders SET state = 'blocked', reason = 'outside', owner_action = ? WHERE order_id = ?")
       .run(JSON.stringify({ action: { kind: "reply" }, next: "reply" }), outside);
     createRequest(db, { repo: tmpdir(), text: "outside" });
     for (const request of [asked, drafted]) db.prepare("UPDATE requests SET state = 'running' WHERE request_id = ?").run(request);
@@ -165,7 +165,7 @@ test("floor reads only bound snapshots and checks pending patches without a writ
     db.close();
     const foreign = openDb(foreignPath);
     const hidden = createOrder(foreign, { factory: "t", repo: root, slug: "hidden", title: "hidden", goal: "g", direct: true, definitionHash: "h" }).orderId;
-    foreign.prepare("UPDATE orders SET state = 'blocked', owner_action = ? WHERE order_id = ?")
+    foreign.prepare("UPDATE orders SET state = 'blocked', reason = 'hidden', owner_action = ? WHERE order_id = ?")
       .run(JSON.stringify({ action: { kind: "reply" }, next: "reply" }), hidden);
     createRequest(foreign, { repo: root, text: "hidden" });
     foreign.close();
@@ -198,7 +198,7 @@ test("floor reads only bound snapshots and checks pending patches without a writ
     assert.deepEqual(cli.waiting, floor.waiting);
     assert.deepEqual(cli.running, JSON.parse(JSON.stringify(floor.running)));
     assert.deepEqual(cli.requests, floor.requests);
-    assert.deepEqual(floor.waiting, [{ order: waiting, title: "waiting", state: "blocked", reason: "needs reply",
+    assert.deepEqual(floor.waiting, [{ order: waiting, title: "waiting", state: "blocked", reason: "needs reply. reply",
       ownerAction: { kind: "reply" }, updatedAt: "then" }]);
     assert.deepEqual(floor.running[0], { order: running, title: "running", tasks: [{ n: 1, role: "worker", attempt: 0, startedAt: undefined }], foreman: null, merge: null });
     assert.equal(floor.requests.length, 2);
