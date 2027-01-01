@@ -321,7 +321,7 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
     if (method === "tools/list") return answer({ id, result: { tools } });
     if (method !== "tools/call") return error(id, -32601, "Method not found");
     if (!object(params) || typeof params.name !== "string" || !names.includes(params.name as Name) ||
-      Object.keys(params).some((key) => key !== "name" && key !== "arguments")) return error(id, -32602, "Invalid params");
+      Object.keys(params).some((key) => key !== "name" && key !== "arguments" && key !== "_meta")) return error(id, -32602, "Invalid params");
     const name = params.name as Name;
     const args = params.arguments === undefined ? {} : params.arguments;
     if (!object(args)) return error(id, -32602, "Invalid params");

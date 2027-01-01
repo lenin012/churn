@@ -70,7 +70,8 @@ test("churn driver-mcp serves reads and grant-guarded relays over stdio", { time
   assert.equal(listed.id, 2);
   assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name), ["floor", "order", "request", "diff", "relay"]);
 
-  const { order } = JSON.parse((await call("order", { id })).content[0].text);
+  const annotated = (await request(calls++, "tools/call", { name: "order", arguments: { id }, _meta: { progressToken: 1 } })).result;
+  const { order } = JSON.parse(annotated.content[0].text);
   assert.deepEqual([order.order, order.title], [id, "Held order"]);
   const revision: string = order.orderRevision;
   assert.equal(revision, read((db) => orderRevision(db, id)));

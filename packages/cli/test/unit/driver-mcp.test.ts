@@ -576,3 +576,49 @@ test("driver MCP speaks JSON-RPC and validates before dispatch", async () => {
   assert.equal(calls, 1);
   assert.equal((await send(request(5, "tools/call", { name: "floor" }))).result.isError, true);
 });
+
+test("driver MCP ignores request metadata without loosening validation", async () => {
+  const calls: unknown[][] = [];
+  const project = { repo: "/project" } as Parameters<typeof createDriverMcpHandler>[0];
+  const record = (bound: unknown, args: object) => {
+    calls.push([bound, args]);
+    return args;
+  };
+  const handle = createDriverMcpHandler(project, { order: record, relay: record });
+  const send = async (method: string, params?: object) =>
+    JSON.parse((await handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })))!);
+  const _meta = { progressToken: 1 };
+  for (const params of [
+    { name: "order", arguments: { id: "one" } },
+    { name: "relay", arguments: { operation: "release", key: "k", id: "i", revision: "r" } },
+  ]) {
+    calls.length = 0;
+    const plain = await send("tools/call", params);
+    const annotated = await send("tools/call", { ...params, _meta });
+    assert.deepEqual(annotated, plain);
+    assert.equal(annotated.result.isError, undefined);
+    assert.equal(calls.length, 2);
+    for (const [bound, args] of calls) {
+      assert.equal(bound, project);
+      assert.deepEqual(args, params.arguments);
+    }
+  }
+  calls.length = 0;
+  for (const params of [
+    { name: "order", arguments: { id: "one" }, extra: true },
+    { name: "order", arguments: { id: "one", _meta: {} } },
+    { name: "order", arguments: { id: "one", repo: "/other" } },
+    { name: "order", arguments: { id: 2 } },
+    { name: "order", arguments: { id: " " } },
+  ]) {
+    assert.equal((await send("tools/call", { ...params, _meta })).error.code, -32602);
+  }
+  assert.equal(calls.length, 0);
+  for (const [method, params] of [
+    ["initialize", { protocolVersion: "2025-03-26" }], ["ping", {}], ["tools/list", {}],
+  ] as const) {
+    const annotated = await send(method, { ...params, _meta });
+    assert.ok(annotated.result);
+    assert.deepEqual(annotated, await send(method, params));
+  }
+});
