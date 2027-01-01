@@ -64,7 +64,8 @@ export function parseBacklog(snapshot: BacklogSnapshot): BacklogEntry[] {
     if (heading) { finish(i); section = heading[1] ?? ""; continue; }
     if (/^###(?:\s|$)/.test(line)) { finish(i); continue; }
     if (!/^\d+[.)](?:\s|$)/.test(line)) {
-      if (current && line.trim() && !/^\s/.test(line) && i > current.start + 1 && !content(lines[i - 1]!).trim()) finish(i);
+      if (current && (/^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line) ||
+        (line.trim() && !/^\s/.test(line) && i > current.start + 1 && !content(lines[i - 1]!).trim()))) finish(i);
       continue;
     }
     finish(i);

@@ -69,6 +69,12 @@ test("standalone blocks end entries while indented continuations retain interior
   const entries = parseBacklog({ ...snapshot, text: "## Product\n1. **First.**\n   detail\n\n   continuation\n\nThis paragraph introduces the next group.\n\n### Next\n2. **Second.**\n" });
   assert.equal(entries[0]!.markdown, "1. **First.**\n   detail\n\n   continuation");
   assert.equal(entries[1]!.ref, "product:second");
+  const paragraph = parseBacklog({ ...snapshot, text: "## Product\n1. **First.**\n\nThis paragraph introduces the next group.\n\n### Next\n2. **Second.**\n" });
+  assert.equal(paragraph[0]!.markdown, "1. **First.**");
+  for (const rule of ["* * *", "---", "___", "*  *  *  "]) {
+    const separated = parseBacklog({ ...snapshot, text: `## Product\n1. **First.**\n${rule}\n2. **Second.**\n` });
+    assert.deepEqual(separated.map((entry) => entry.markdown), ["1. **First.**", "2. **Second.**"]);
+  }
 });
 
 test("paths are literal repository-relative paths", () => {
