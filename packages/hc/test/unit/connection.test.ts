@@ -177,3 +177,26 @@ test("a dropped RPC is not replayed on a later connection", async (t) => {
   replacement.stdout.write(JSON.stringify({ id: request.id, result: { terminals: [] } }) + "\n");
   assert.deepEqual(await second, []);
 });
+
+test("an RPC resumed after close uses a replacement while startup settles", async (t) => {
+  const { driver, children } = fixture(t);
+  const first = driver.list({ first: "yes" });
+  await Promise.resolve();
+  const child = children[0]!;
+  child.stdin.read();
+  const second = driver.list({ second: "yes" });
+  child.stdout.emit("end");
+  await Promise.resolve();
+  assert.equal(children.length, 2);
+  const replacement = children[1]!;
+  const request = JSON.parse(replacement.stdin.read().toString());
+  assert.deepEqual(request.params.labels, { second: "yes" });
+  assert.equal(child.stdin.read(), null);
+
+  child.emit("error", new Error("startup failed"));
+  await assert.rejects(first, (error: unknown) => error instanceof HcError
+    && error.kind === "disconnected" && error.message.includes("startup failed"));
+  replacement.emit("spawn");
+  replacement.stdout.write(JSON.stringify({ id: request.id, result: { terminals: [] } }) + "\n");
+  assert.deepEqual(await second, []);
+});

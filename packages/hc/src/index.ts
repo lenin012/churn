@@ -107,13 +107,13 @@ function connect([file, ...args]: string[], env: NodeJS.ProcessEnv | undefined) 
 
 /** A call is never retried: hc may have acted on it before the connection ended. */
 function openCalls(command: string[], env: NodeJS.ProcessEnv | undefined, closed: AbortSignal) {
-  const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
-  let connection: ReturnType<typeof connect> | undefined;
+  let connection: ReturnType<typeof start> | undefined;
   let restartDelay: Promise<void> | undefined;
   let lastId = 0;
 
   function start() {
     const opened = connect(command, env);
+    const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
     opened.lines.on("line", (line) => {
       const reply: Message = JSON.parse(line);
       const call = pending.get(reply.id!);
@@ -123,13 +123,13 @@ function openCalls(command: string[], env: NodeJS.ProcessEnv | undefined, closed
       else call.resolve(reply.result);
     });
     opened.lines.on("close", async () => {
-      const failure = await opened.startup;
       connection = undefined;
       if (!closed.aborted) restartDelay = sleep(RESTART_MS);
+      const failure = await opened.startup;
       for (const call of pending.values()) call.reject(failure ?? new HcError("disconnected", "hc connect ended"));
       pending.clear();
     });
-    return opened;
+    return { ...opened, pending };
   }
 
   closed.addEventListener("abort", () => connection?.child.stdin?.end());
@@ -139,7 +139,7 @@ function openCalls(command: string[], env: NodeJS.ProcessEnv | undefined, closed
     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
     connection ??= start();
     return new Promise<T>((resolve, reject) => {
-      pending.set(++lastId, { resolve, reject });
+      connection!.pending.set(++lastId, { resolve, reject });
       connection!.write(lastId, method, params);
     });
   };
