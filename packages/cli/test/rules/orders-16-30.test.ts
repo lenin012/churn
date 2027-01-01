@@ -196,6 +196,27 @@ test("orders-18 tracked edits fail the check before the next invocation", async 
   }
 });
 
+test("orders-18 detects raw edits and preserves unusual tracked paths in the diagnostic", async (t) => {
+  for (const kind of ["conversion", "bytes", "long", "nested"] as const) {
+    const l = working(t, { checks: { lint: {}, next: {} } });
+    const id = await l.launch("spiker", ["lint", "next"]);
+    const git = l.git.useRealGit();
+    const name = kind === "long" ? `${"x".repeat(220)}.txt` : "a.txt";
+    const path = kind === "bytes" ? Buffer.concat([Buffer.from(`${l.git.worktree}/bad-`), Buffer.from([255])]) : join(l.git.worktree, name);
+    if (kind === "conversion") writeFileSync(join(l.git.worktree, ".gitattributes"), "*.txt text eol=lf\n");
+    writeFileSync(path, "before\n");
+    git("add", "-A");
+    l.git.on.checking = () => {
+      writeFileSync(path, kind === "conversion" ? "before\r\n" : "after\n");
+      if (kind === "nested") git("init", "-q", "nested");
+    };
+    const result = await l.check(id);
+    assert.deepEqual([result.code, result.ran, l.passes()], [1, ["lint"], []]);
+    const shown = kind === "bytes" ? '"bad-\\xff"' : JSON.stringify(name);
+    assert.ok(result.output.includes(`Check "lint" changed tracked files (${shown}). Checks must not edit tracked files.`));
+  }
+});
+
 test("orders-18 loose and ignored files do not trigger tracked-edit failures", async (t) => {
   for (const ignored of [false, true]) {
     const l = working(t, { checks: { lint: {} } });

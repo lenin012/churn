@@ -104,11 +104,11 @@ class Repository {
   }
 
   /** What Git prints for the calls that the merge makes itself. */
-  git(args: string[], options?: { env?: NodeJS.ProcessEnv; input?: string }): string {
+  git(args: string[], options?: { encoding?: string; env?: NodeJS.ProcessEnv; input?: string }): string {
     const [dir, command, ...rest] = args.slice(args.indexOf("-C") + 1) as [string, string, ...string[]];
     if (this.real && (["update-index", "add", "read-tree", "write-tree"].includes(command) ||
       (command === "ls-files" && rest.includes("--stage")))) {
-      return realGit("git", args, { ...options, encoding: "utf8" });
+      return realGit("git", args, { ...options, encoding: options?.encoding === "latin1" ? "latin1" : "utf8" });
     }
     const text = (path: string, files: Files, mark: string) =>
       path in files ? files[path]!.split("\n").map((line) => `${mark}${line}\n`).join("") : "";
@@ -576,7 +576,7 @@ test("landing-04: a mutating check stops the gate before recording its result", 
 
 test("landing-10: the owner's changed-check gate refuses a mutating named-file invocation", async (t) => {
   const before = { checks: { suite: {} } };
-  const after = { checks: { suite: someFiles("suite", "cases/*.txt"), last: {} } };
+  const after = { checks: { suite: someFiles("suite", "cases/*.txt"), last: someFiles("last", "cases/*.txt") } };
   const { git, all, work, merge, stopped } = landing(t, before, {
     change: { [factoryFile]: factoryYaml(after), "cases/a.txt": "a" },
   });
@@ -593,6 +593,7 @@ test("landing-10: the owner's changed-check gate refuses a mutating named-file i
   assert.ok(!proofs.includes(fileProof("suite", "cases/a.txt")));
   assert.ok(!all("SELECT name FROM gate_runs WHERE commit_sha = ?", head)
     .some(({ name }) => name === fileProof("suite", "cases/a.txt")));
+  assert.ok(!git.ran.some(({ check }) => check.startsWith("last-files")));
 });
 
 test("landing-04: a target that ends at another commit than the proved one is no landing", async (t) => {

@@ -116,9 +116,9 @@ class Repository {
   }
 
   /** What Git prints for the calls that the runtime makes itself. */
-  git(args: string[], options?: { env?: NodeJS.ProcessEnv; input?: string }): string {
+  git(args: string[], options?: { encoding?: string; env?: NodeJS.ProcessEnv; input?: string }): string {
     if (this.real && ["ls-files", "update-index", "add", "read-tree", "write-tree"].some((command) => args.includes(command))) {
-      return realGit("git", args, { ...options, encoding: "utf8" });
+      return realGit("git", args, { ...options, encoding: options?.encoding === "latin1" ? "latin1" : "utf8" });
     }
     const [dir, ...given] = args.slice(args.indexOf("-C") + 1) as [string, ...string[]];
     const [command, ...rest] = given[0] === "-c" ? given.slice(2) : given;
