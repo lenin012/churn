@@ -6,6 +6,7 @@ import { priceChangeOf, priceChangeText } from "./report-price-change.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
 import { feedbackIn, feedbackText } from "./report-feedback.ts";
+import { wasteFlagsOf, wasteText } from "./report-waste.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
@@ -41,7 +42,7 @@ function recordsIn(path: string, repo: string) {
     try {
       const table = asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'driver_sessions'").get();
       if (!hasRecords(asIs, repo) && !(table && driverSessionsOf(asIs, repo).length)) {
-        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [] };
+        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [] };
       }
     } finally {
       asIs.close();
@@ -65,7 +66,8 @@ function recordsIn(path: string, repo: string) {
           runs: lifetimeRuns(orders, records),
         };
       });
-      return { groups, fullRuns: records.fullRuns, runs: runsOf(records), sessions, feedback: records.feedback };
+      return { groups, fullRuns: records.fullRuns, runs: runsOf(records), sessions, feedback: records.feedback,
+        orders: records.orders, attempts: records.attempts };
     } finally {
       db.close();
     }
@@ -297,6 +299,9 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
 }
 
 export function assembleReport(repo: string, from: number, to: number, found: ReturnType<typeof recordsIn>[], card = bundledCard(), previous = false) {
+  const orders = firstOfEach(found.flatMap((records) => records.orders), (order) => order.orderId);
+  const attempts = firstOfEach(found.flatMap((records) => records.attempts), (attempt) => attempt.attemptId);
+  const wasteFlags = wasteFlagsOf(orders, attempts, from, to, card);
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
@@ -344,6 +349,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
     fullRuns,
     ...(feedback.length && { feedback }),
     usage,
+    ...(wasteFlags.length && { wasteFlags }),
     ...(driver && { driver }),
     ...(prior && { previous: prior, priceChange: priceChangeOf(runs, card,
       { from: from - (to - from), to: from, ...prior.usage.window },
@@ -365,13 +371,14 @@ function textOf(key: string, value: unknown, indent: string): string[] {
 }
 
 export function reportText(
-  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback }: ReturnType<typeof reportOf>,
+  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback, wasteFlags }: ReturnType<typeof reportOf>,
 ): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
   return [
     `repo: ${repo}`, `from: ${from}`, `to: ${to}`,
     ...usageText(usage),
+    ...(wasteFlags ? wasteText(wasteFlags) : []),
     ...(driver ? driverText(driver) : []),
     ...(previous ? previousText(previous) : []),
     ...(priceChange ? priceChangeText(priceChange) : []),
