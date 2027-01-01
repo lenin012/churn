@@ -9,8 +9,10 @@ import { evaluateAllowance, readAllowance, refreshAllowance } from "./allowance.
 import { codexMeter, type CodexVerdict, evaluateCodexMeter } from "./codex-meter.ts";
 import {
   type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, runtimeWait, type StartAllowance,
+  workerHarness,
 } from "./db.ts";
 import { type Factory, loadFactory } from "./start.ts";
+import { onChosenHarness } from "./worker-harness.ts";
 
 export const workerRoles = ({ roles, foreman }: FactoryDefinition) =>
   Object.values(roles).filter((role) => role.name !== foreman && !["curator", "lead", "driver"].includes(role.kind));
@@ -33,7 +35,7 @@ function reasonOf(provider: "Claude" | "Codex", verdict: AllowanceVerdict | Code
  * 'none', and nothing is asked for it. It may ask the provider, so it is called outside any transaction. A verdict holds nothing secret.
  */
 export async function startAllowances(
-  { definition, config }: Factory,
+  { definition, config, unswitched = {} }: Factory,
   repo: string,
   top: string,
   roles: string[],
@@ -45,7 +47,7 @@ export async function startAllowances(
     return Object.fromEntries(workers.map((role) => [role.name, { key: "none", level: "open", reason: "" }]));
   }
   let entry: AccountAllowance | undefined;
-  if (workers.some((role) => role.harness.type === "claude-code")) {
+  if (workers.some((role) => role.harness.type === "claude-code" && !Object.hasOwn(unswitched, role.name))) {
     try {
       entry = await refreshAllowance(top, config, account, repo);
     } catch {
@@ -60,6 +62,11 @@ export async function startAllowances(
   const at = new Date();
   return Object.fromEntries(
     workers.map((role): [string, StartAllowance] => {
+      if (Object.hasOwn(unswitched, role.name)) {
+        const reason = `the project runs its workers on Codex, and this order's factory cannot run the role ` +
+          `"${role.name}" there: ${unswitched[role.name]}`;
+        return [role.name, { key: "none", level: "hold", reason }];
+      }
       if (role.harness.type === "codex") {
         const verdict = evaluateCodexMeter(codexMeter(top, account), at);
         const key = JSON.stringify(["codex", account]);
@@ -99,7 +106,7 @@ export async function eligibleStarts(
     // So do those of one that waits for a release.
     if (runtimeWait(db, repo) || (await admission(repo, undefined, homeCommit))) continue;
     try {
-      const factory = await loadFactory(repo, homeCommit);
+      const factory = onChosenHarness(await loadFactory(repo, homeCommit), workerHarness(db, repo)?.harness);
       // With every worker taken, no start needs a verdict, so the provider is not asked.
       const free = runningFactories(db).length < factory.definition.limits.workers;
       const roles = free ? queued.map((candidate) => candidate.role) : [];

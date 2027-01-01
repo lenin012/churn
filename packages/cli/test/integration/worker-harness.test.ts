@@ -1,14 +1,23 @@
-// `churn worker-harness`: what it prints, what it keeps, and every reason it refuses a switch.
+// `churn worker-harness`: what it prints, what it keeps, and every reason it refuses a switch. Then what the choice does
+// to each start, with the stand-in foreman, a stand-in `claude` as probe and worker, and the fake Codex.
 import {
-  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, git, makeRepo, PROJECT_STATE_DIR, repo, root, worker,
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, finished, git, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root,
+  start, started, TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { installFakeCodex } from "../fake-codex.ts";
+import { statePaths } from "@churn/journal";
+import { claimTask, openDb } from "../../src/db.ts";
+import { fakeModel } from "../fake.ts";
+import { codexHome, fake, installFakeCodex } from "../fake-codex.ts";
+import { pending, waking } from "../wait-state.ts";
+
+// Before the first test: the tests made before an `await` can all end during it, and then the root is removed.
+const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 
 const alternate = (model: string) => `  alternateHarness: { type: codex, model: ${model}, effort: high }\n`;
 const role = (kind: string, keys: string) => worker(kind, keys && `x-churn:\n${keys}`);
@@ -164,4 +173,260 @@ test("a switch to codex is refused without a Codex home or a switchable role", (
   writeFileSync(join(repo, ".factory/workers/planner/worker.md"), role("custom", ""));
   writeFileSync(join(repo, ".factory/workers/implementer/worker.md"), role("custom", ""));
   refused(["codex"], /no role that can be switched to Codex/);
+});
+
+// What follows starts workers. `-p` of the stand-in `claude` is the usage probe, which reads `usage.json`. Else it is a
+// worker, which waits while `gate-<slug>` exists, and with `leave-<slug>` leaves a file behind and reports nothing.
+const bin = join(root, "bin");
+mkdirSync(bin);
+writeFileSync(
+  join(bin, "claude"),
+  `#!${process.execPath}
+const fs = require("fs"), path = require("path");
+const root = ${JSON.stringify(root)};
+const argv = process.argv.slice(2);
+const print = (...events) => events.forEach((event) => console.log(JSON.stringify(event)));
+if (argv[0] === "-p") {
+  const { session } = JSON.parse(fs.readFileSync(root + "/usage.json"));
+  const resets_at = new Date(Date.now() + 3600000).toISOString();
+  const limits = [{ kind: "session", percent: session, resets_at }, { kind: "weekly_all", percent: 10, resets_at }];
+  print({ type: "assistant", usage_report: { rate_limits: { limits } } }, { type: "result", is_error: false });
+} else {
+  const slug = path.basename(process.cwd()).split(".churn-")[1];
+  (function work() {
+    if (fs.existsSync(root + "/gate-" + slug)) return setTimeout(work, 50);
+    const leave = fs.existsSync(root + "/leave-" + slug);
+    if (leave) fs.writeFileSync("dirty", "half done\\n");
+    const text = leave ? "Stuck." : "The plan of " + slug + ".\\nOUTCOME: done";
+    const dir = path.join(process.env.HOME, ".claude/projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
+    fs.mkdirSync(dir, { recursive: true });
+    const message = { id: "m", content: [{ type: "text", text }] };
+    const session = argv[argv.indexOf("--session-id") + 1];
+    fs.writeFileSync(path.join(dir, session + ".jsonl"), JSON.stringify({ type: "assistant", message }) + "\\n");
+  })();
+}
+`,
+);
+chmodSync(join(bin, "claude"), 0o755);
+const accounts = `accounts:\n  personal: { env: { PATH: ${
+  JSON.stringify(`${bin}:${dirname(fake("codex"))}:${process.env.PATH}`)}, CODEX_HOME: ${codexHome} } }\n`;
+
+const options = { timeout: TEST_LIMIT_MS };
+
+/** What the next probe says, which is due at once: every time in the cache moves two hours back. */
+function usage(session: number) {
+  writeFileSync(join(root, "usage.json"), JSON.stringify({ session }));
+  const path = join(CHURN_STATE_DIR!, "allowance.json");
+  if (!existsSync(path)) return;
+  const earlier = (_: string, at: string) => JSON.stringify(new Date(Date.parse(at) - 7_200_000).toISOString());
+  writeFileSync(path, readFileSync(path, "utf8").replace(/"(\d{4}-\d\d-\d\dT[\d:.]+Z)"/g, earlier));
+}
+
+/** A fresh reading of the recorded Codex meter. */
+function meter(usedPercent: number) {
+  const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
+  const row = { window: "primary", usedPercent, windowMinutes: 300, resetsAt, observedAt: new Date().toISOString() };
+  writeFileSync(join(CHURN_STATE_DIR!, "codex-meter.json"), JSON.stringify({ version: 1, codex: { personal: [row] } }));
+}
+
+function project(sql: string, ...values: string[]): any[] {
+  const open = new DatabaseSync(db, { timeout: 5_000 });
+  try {
+    return open.prepare(sql).all(...values).map((row) => ({ ...row }));
+  } finally {
+    open.close();
+  }
+}
+const queuedRow = (slug: string) => project("SELECT * FROM queued_starts WHERE order_id = ?", `t/${slug}`)[0];
+const attemptsOf = (slug: string) => project("SELECT * FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
+const launched = (slug: string) =>
+  attemptsOf(slug).map((a) => [a.result, a.harness, a.launch_model, a.launch_effort, a.launch_account]);
+const onCodex = ["reported", "codex", "gpt-6.1-terra", "high", "personal"];
+
+function run(args = ["reconcile"]): string {
+  const result = churn(args);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+/** Hands in an order whose foreman starts one implementer task, and waits until the foreman is done with that. */
+async function handIn(slug: string) {
+  model.scripts[slug] = (prompt) =>
+    prompt.includes("a new work order")
+      ? [["add_task", { role: "implementer", brief: "Do it." }], ["start_attempt", { task: 1 }]]
+      : [];
+  const goal = join(root, `${slug}.goal`);
+  writeFileSync(goal, `The goal of ${slug}.\n`);
+  run(["order", "--title", slug, "--goal-file", goal, "--direct"]);
+  await until(() => !pending(`t/${slug}`) && !waking(`t/${slug}`), `the foreman on ${slug}`);
+}
+
+const settled = (slug: string) =>
+  until(
+    () => !queuedRow(slug) && attemptsOf(slug).some((a) => a.result === "reported") && !project(
+      "SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", `t/${slug}`,
+    ).length && !pending(`t/${slug}`) && !waking(`t/${slug}`),
+    `${slug} to settle`,
+  );
+
+/** One attempt of a direct start, run to its end. */
+async function attempt(role: string, slug: string) {
+  const { terminal, runDir } = started(role, slug, "unused");
+  await finished(terminal);
+  return { record: json(runDir, "attempt.json"), brief: readFileSync(join(runDir, "brief.md"), "utf8") };
+}
+
+test("a Claude hold alone keeps the choice, and the switch starts on Codex what it held", options, async () => {
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, name), text);
+  writeFileSync(config, accounts);
+  writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
+  // The Codex stand-in goes on by itself once its session is bound.
+  writeFileSync(fake("go"), "");
+  usage(96);
+  await handIn("waits");
+  assert.equal(queuedRow("waits").allowance_key, JSON.stringify(["claude", "personal", "sonnet"]));
+  assert.equal(status().harness, "claude-code");
+
+  status(["codex"]);
+  await settled("waits");
+  assert.deepEqual(launched("waits"), [onCodex]);
+});
+
+test("after a switch a queued start and a direct start run the alternate under Codex's key", options, async () => {
+  meter(96);
+  await handIn("codex-held");
+  assert.equal(queuedRow("codex-held").allowance_key, JSON.stringify(["codex", "personal"]));
+  meter(10);
+  run();
+  await settled("codex-held");
+  assert.deepEqual(launched("codex-held"), [onCodex]);
+
+  meter(10);
+  const { record } = await attempt("implementer", "straight");
+  assert.deepEqual([record.harness, record.model, record.effort], ["codex", "gpt-6.1-terra", "high"]);
+});
+
+test("a claim made before a switch is rechecked and launched on the new choice", options, async () => {
+  status(["claude-code"]);
+  usage(96);
+  await handIn("claimed");
+  const { event_id, allowance_key } = queuedRow("claimed");
+
+  const open = openDb(db);
+  const claim = claimTask(open, {
+    orderId: "t/claimed", n: 1, eventId: event_id, starterPid: process.pid, attempts: 3, workers: 3,
+    minutes: { implementer: 5 }, lastRunDir: () => 0, runDir: statePaths(process.env, "t").attempt,
+    fromQueue: true,
+    allowance: { implementer: { key: allowance_key, level: "open", reason: "" } },
+  });
+  open.close();
+  assert.ok("attemptId" in claim, JSON.stringify(claim));
+  project("UPDATE events SET settled_at = NULL WHERE event_id = ?", event_id);
+
+  meter(10);
+  status(["codex"]);
+  run(["wake-run", "t/claimed"]);
+  await settled("claimed");
+  assert.deepEqual(launched("claimed"), [onCodex]);
+});
+
+test("a switch leaves a running Claude attempt as it is", options, async () => {
+  status(["claude-code"]);
+  usage(10);
+  const gate = join(root, "gate-running");
+  writeFileSync(gate, "");
+  let terminal: string;
+  const facts = () => attemptsOf("running").map((a) => [a.result, a.harness, a.terminal]);
+  try {
+    terminal = started("implementer", "running", "unused").terminal;
+    status(["codex"]);
+    assert.deepEqual(facts(), [["running", "claude-code", terminal]]);
+  } finally {
+    rmSync(gate);
+  }
+  await finished(terminal);
+  assert.deepEqual(facts(), [["reported", "claude-code", terminal]]);
+});
+
+test("unfinished work is handed over between the harnesses, in the same worktree", options, async () => {
+  status(["claude-code"]);
+  usage(10);
+  await attempt("planner", "hand");
+  const leave = join(root, "leave-hand");
+  writeFileSync(leave, "");
+  const first = await attempt("implementer", "hand");
+  const dirty = join(first.record.worktree, "dirty");
+  assert.equal(readFileSync(dirty, "utf8"), "half done\n");
+
+  status(["codex"]);
+  meter(10);
+  writeFileSync(fake("ending"), JSON.stringify({ last_agent_message: "Stuck." }));
+  const second = await attempt("implementer", "hand");
+  rmSync(fake("ending"));
+  assert.ok(second.brief.includes(
+    `The attempt \`${first.record.id}\` ran on claude-code, and this one runs on codex. The work is unfinished because ` +
+      "it ended without a report.",
+  ), second.brief);
+
+  status(["claude-code"]);
+  usage(10);
+  rmSync(leave);
+  const third = await attempt("implementer", "hand");
+  assert.ok(third.brief.includes(`The attempt \`${second.record.id}\` ran on codex, and this one runs on claude-code.`));
+
+  for (const { record, brief } of [second, third]) {
+    assert.equal(record.resumes, undefined);
+    assert.equal(record.worktree, first.record.worktree);
+    assert.match(brief, /The plan of hand\./);
+    assert.match(brief, /Do not stash, reset, rebase or commit unfinished changes\./);
+  }
+  assert.equal(readFileSync(dirty, "utf8"), "half done\n");
+});
+
+test("work that the Claude allowance ended still says so", options, async () => {
+  usage(10);
+  const leave = join(root, "leave-spent");
+  writeFileSync(leave, "");
+  const first = await attempt("implementer", "spent");
+  // Only that the attempt has an ending by the allowance matters here.
+  project("UPDATE attempts SET allowance = '{}' WHERE attempt_id = ?", first.record.id);
+  rmSync(leave);
+  const { brief } = await attempt("implementer", "spent");
+  assert.ok(brief.includes(`The Claude allowance ended the attempt \`${first.record.id}\``), brief);
+  project("UPDATE attempts SET allowance = NULL WHERE attempt_id = ?", first.record.id);
+});
+
+// Last, because a registered home refuses the work from before it.
+test("an order pinned to a factory without an alternate waits, and goes on after the switch back", options, async () => {
+  const home = join(root, "home-factory");
+  cpSync(join(repo, ".factory"), join(home, ".factory"), { recursive: true });
+  git(home, "init", "-q", "-b", "main");
+  const approve = (implementer: string) => {
+    writeFileSync(join(home, ".factory/workers/implementer/worker.md"), implementer);
+    git(home, "add", ".");
+    git(home, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+      "commit", "-q", "-m", "factory");
+    writeFileSync(
+      config,
+      `factories: [{ path: ${repo}, home: { path: ${home}, commit: "${git(home, "rev-parse", "HEAD")}" } }]\n${accounts}`,
+    );
+  };
+  approve(role("implement", ""));
+  usage(96);
+  await handIn("pinned");
+  approve(files[".factory/workers/implementer/worker.md"]!);
+
+  status(["codex"]);
+  usage(10);
+  meter(10);
+  assert.match(
+    run(["wake-run", "t/pinned"]),
+    /still waits for the project runs its workers on Codex.*"implementer" there: it declares no alternateHarness/,
+  );
+  assert.ok(queuedRow("pinned"));
+  assert.deepEqual(attemptsOf("pinned"), []);
+
+  status(["claude-code"]);
+  await settled("pinned");
+  assert.deepEqual(attemptsOf("pinned").map((a) => a.harness), ["claude-code"]);
 });

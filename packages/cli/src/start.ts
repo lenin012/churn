@@ -20,8 +20,9 @@ import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, earlierFindings, featureOf, homePatchOf, isStopped,
   landingOf, latestReview,
-  newestPassedReport, newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, putBack,
-  reviewReport, runtimeWait, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal, workOf,
+  newestPassedReport, newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, previousAttempt,
+  putBack, reviewReport, runtimeWait, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal, workerHarness,
+  workOf,
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
 import { assertProposal, exportHome, homeSection, patchFixDiff } from "./home-patch.ts";
@@ -39,6 +40,7 @@ import { chooseSession, workSoFar } from "./session.ts";
 import { pathsForNew, readDbs } from "./state.ts";
 import { workerAdapter } from "./worker-adapter.ts";
 import { startAllowances } from "./worker-allowance.ts";
+import { onChosenHarness } from "./worker-harness.ts";
 
 /** `attempt.json`: what `churn attempt` needs to run the agent and judge it. */
 export interface AttemptRecord {
@@ -324,6 +326,21 @@ ${subjects.length ? `\nThis work order's commits so far:\n\n${subjects.map((subj
 const unfinishedSection = (attemptId: string) => `The Claude allowance ended the attempt \`${attemptId}\` before it finished. Its uncommitted changes are in this worktree.
 Continue from them. Do not stash, reset, rebase or commit unfinished changes.`;
 
+/** Why the work of an earlier attempt is unfinished. */
+const unfinishedWhy = ({ result, outcome }: NonNullable<ReturnType<typeof previousAttempt>>) =>
+  ({
+    stopped: "the owner stopped it",
+    lost: "its terminal was lost",
+    over_minutes: "it ran over its minutes",
+    over_diff: "it changed more lines than its limit",
+    no_report: "it ended without a report",
+    reported: `it reported the outcome \`${outcome}\``,
+  })[result] ?? `it ended with the result \`${result}\``;
+
+const handoverSection = (before: NonNullable<ReturnType<typeof previousAttempt>>, harness: string) =>
+  `The attempt \`${before.attemptId}\` ran on ${before.harness}, and this one runs on ${harness}. The work is unfinished because ${unfinishedWhy(before)}. Its uncommitted changes are in this worktree.
+Continue from them. Do not stash, reset, rebase or commit unfinished changes.`;
+
 /**
  * The branch that a slice of the feature starts from and is reviewed against, made if it is missing. One that is
  * missing after a slice landed held that work, so it is not made again.
@@ -461,7 +478,11 @@ export async function launchAttempt(
       sections.reference = definitionReference();
     }
     const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
-    if (ended) sections.unfinished = unfinishedSection(ended);
+    const before = worktree.dirty ? previousAttempt(db, id) : undefined;
+    // Another harness than the last one cannot resume its session, so the brief says what it takes over.
+    const handover = before?.harness && before.harness !== role.harness.type && before.attemptId !== ended ? before : undefined;
+    if (handover) sections.unfinished = handoverSection(handover, role.harness.type);
+    else if (ended) sections.unfinished = unfinishedSection(ended);
     let review: AttemptRecord["review"];
     const implementers = Object.values(definition.roles).filter((r) => r.kind === "implement").map((r) => r.name);
     // Added by the code, so that no part of a long draft is lost on its way through the foreman.
@@ -538,10 +559,12 @@ export async function launchAttempt(
     const session = "announcedSession" in adapter
       ? undefined
       : await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
-    if (role.kind === "implement" && !session?.resumes && !feature) {
+    if (role.kind === "implement" && !session?.resumes) {
       const plan = newestPlan(db, orderId, definition);
-      const shown = plan && attempt.shown?.includes(plan.runDir);
-      Object.assign(sections, workSoFar({ worktree: worktree.path, target, plan: shown ? undefined : plan?.summary }));
+      const unshown = plan && attempt.shown?.includes(plan.runDir) ? undefined : plan?.summary;
+      if (!feature) Object.assign(sections, workSoFar({ worktree: worktree.path, target, plan: unshown }));
+      // A handover has the plan also while the branch holds no commit.
+      if (handover && unshown?.trim()) sections.plan = unshown.trim();
     }
     if (session?.why) console.error(`attempt ${id} ${session.why}`);
     // Every retry and step gets it again, from what Hand in stored.
@@ -718,16 +741,18 @@ export async function start(options: StartOptions): Promise<void> {
   }
   const lane = existing ? existing.lane : resolveLane(whole.definition, options.lane);
   assertNotLineAssembly(whole.definition, lane);
-  const factory = { ...whole, definition: laneDefinition(whole.definition, lane) };
-  const { definition, hash, homeCommit } = factory;
-  const { role } = await trustedAdapter(factory, options.role, repo);
-  const brief = readFileSync(options.brief, "utf8");
-
-  const paths = pathsForNew(repo, definition.id);
+  const paths = pathsForNew(repo, whole.definition.id);
   const db = openDb(paths.db);
   const hc = createHcDriver();
   const print = (terminal: string | null, runDir: string) => console.log(JSON.stringify({ terminal, runDir }));
   try {
+    // Read once: the adapter, the allowance, the claim and the launch of this start all follow the same choice.
+    const factory = onChosenHarness(
+      { ...whole, definition: laneDefinition(whole.definition, lane) }, workerHarness(db, repo)?.harness,
+    );
+    const { definition, hash, homeCommit } = factory;
+    const { role } = await trustedAdapter(factory, options.role, repo);
+    const brief = readFileSync(options.brief, "utf8");
     await reconcile(db, hc, paths);
     const earlier = options.event === undefined ? undefined : attemptByEvent(db, options.event);
     if (earlier) return print(earlier.terminal, earlier.runDir);

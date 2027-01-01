@@ -536,7 +536,7 @@ export function previousAttempt(db: Db, attemptId: string) {
     .prepare(
       `SELECT before.attempt_id AS attemptId, role, tasks.state AS taskState, before.result, before.outcome,
          before.session_id AS sessionId, before.run_dir AS runDir, before.minutes, before.started_at AS startedAt,
-         before.ended_at AS endedAt
+         before.ended_at AS endedAt, before.harness
        FROM attempts this JOIN attempts before ON before.order_id = this.order_id AND before.rowid < this.rowid
        JOIN tasks ON tasks.task_id = before.task_id
        WHERE this.attempt_id = ? AND before.result != 'not_started'
@@ -546,6 +546,7 @@ export function previousAttempt(db: Db, attemptId: string) {
   return row && ({ ...row } as unknown as {
     attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
     sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;
+    harness: string | null;
   });
 }
 

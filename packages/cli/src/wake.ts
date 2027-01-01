@@ -18,7 +18,7 @@ import {
   openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, putBack, queuedStart, recheckClaim,
   removeForemanRun,
   repairStep, reviewReport, runtimeWait, setNotStarted, setStarter, setTerminal, settleUnlessHeld, stageReports,
-  unstartedAttempt, waitsFor, wasDecided,
+  unstartedAttempt, waitsFor, wasDecided, workerHarness,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
@@ -37,6 +37,7 @@ import {
 } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { startAllowances, workerRoles } from "./worker-allowance.ts";
+import { onChosenHarness } from "./worker-harness.ts";
 
 const CLOSING_MS = 30_000;
 const LOG_LINES = 40;
@@ -48,7 +49,9 @@ function log(text: string) {
 
 /** Asks the model about one event. Returns the last line it said. */
 async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promise<string> {
-  const factory = await loadFactory(order.repo, order.homeCommit, { lane: order.lane });
+  const factory = onChosenHarness(
+    await loadFactory(order.repo, order.homeCommit, { lane: order.lane }), workerHarness(db, order.repo)?.harness,
+  );
   const { definition } = factory;
   const access = piAccess(factory.config, definition.account, definition.roles[definition.foreman]!);
   const roles = Object.fromEntries(
@@ -226,7 +229,9 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
   };
   if (heldBack()) return;
   try {
-    const factory = await loadFactory(order.repo, order.homeCommit, { lane: order.lane });
+    const factory = onChosenHarness(
+      await loadFactory(order.repo, order.homeCommit, { lane: order.lane }), workerHarness(db, order.repo)?.harness,
+    );
     // A verifier's retry has another event, and must still be told what the merge found.
     // So must a retry after an attempt that the allowance ended.
     const origin = originEvent(db, event);
@@ -337,7 +342,9 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
 
   let factory: Factory;
   try {
-    factory = await loadFactory(order.repo, order.homeCommit, { lane: order.lane });
+    factory = onChosenHarness(
+      await loadFactory(order.repo, order.homeCommit, { lane: order.lane }), workerHarness(db, order.repo)?.harness,
+    );
   } catch (error) {
     // The wait may have begun after the wake looked, and then the factory is not expected to load.
     const wait = runtimeWait(db, order.repo);
