@@ -91,6 +91,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     workers,
     merge: !patch && definition.merge.policy === "auto",
     review: unreviewed ? undefined : reviewRole(definition),
+    reviewRoles: workerRoles(definition).filter((role) => role.kind === "review").map((role) => role.name),
     verify: patch ? undefined : verifyRole(definition),
     gate: !patch && hasOwnerGate(order, definition),
     allowance: await startAllowances(factory, order.repo, paths.top, Object.keys(roles)),

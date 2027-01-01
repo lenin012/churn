@@ -4,11 +4,42 @@ import { TOO_LARGE } from "../review.ts";
 import { refuseCancelled } from "./attempt-claims.ts";
 import { latestReview, reviewState, shownSummary } from "./attempts.ts";
 import { type Db, now, transaction } from "./connection.ts";
-import { settleEvent } from "./events.ts";
+import { isQualifyingReply, settleEvent } from "./events.ts";
 import { isLanding, oneOrderFeature } from "./features.ts";
 import { block, isOwnerInput, replyStep } from "./orders.ts";
 import { isRevision, openRevision } from "./owner-gates.ts";
-import { isSettled } from "./owner-stops.ts";
+import { isSettled, queueResume, retirementTarget, writeRetirement } from "./owner-stops.ts";
+
+type Replacement = { replaces?: number[]; eventId: string; reviewRoles: string[] };
+
+function replacementTargets(db: Db, orderId: string, options: Replacement) {
+  const { replaces, eventId, reviewRoles } = options;
+  if (replaces === undefined) return [];
+  if (!isQualifyingReply(db, orderId, eventId)) throw new Error("replacement needs a qualifying reply on this order");
+  if (!Array.isArray(replaces) || !replaces.length || replaces.some((n) => !Number.isSafeInteger(n) || n <= 0) ||
+      new Set(replaces).size !== replaces.length) throw new Error("replaces needs distinct positive task numbers");
+  return replaces.map((n) => ({ n, task: retirementTarget(db, orderId, n, reviewRoles) }));
+}
+
+function replaceTasks(db: Db, orderId: string, n: number, targets: ReturnType<typeof replacementTargets>) {
+  let dropped = false;
+  for (const target of targets) {
+    const { changes } = writeRetirement(db, orderId, target.n, target.task.task_id as string, "foreman", `Replaced by task ${n}.`);
+    dropped ||= Boolean(changes);
+  }
+  if (dropped) queueResume(db, orderId);
+}
+
+export function addUnreviewedTask(db: Db, orderId: string,
+  task: { role: string; brief: string; checks: string[]; stage?: string }, options: Replacement): number {
+  return transaction(db, () => {
+    refuseCancelled(db, orderId);
+    const targets = replacementTargets(db, orderId, options);
+    const n = addTask(db, orderId, task);
+    replaceTasks(db, orderId, n, targets);
+    return n;
+  });
+}
 
 export function taskRows(db: Db, orderId: string): { role: string; state: string }[] {
   return db.prepare("SELECT role, state FROM tasks WHERE order_id = ? ORDER BY n").all(orderId)
@@ -42,20 +73,36 @@ export function addReviewedTask(
   db: Db,
   orderId: string,
   task: { role: string; brief: string; checks: string[]; stage?: string },
-  { reviewRole, verifyRole, eventId }: { reviewRole: string; verifyRole?: string; eventId: string },
+  { reviewRole, verifyRole, eventId, replaces, reviewRoles = [reviewRole] }: {
+    reviewRole: string; verifyRole?: string; eventId: string; replaces?: number[]; reviewRoles?: string[];
+  },
 ): { n: number; role: string; added: boolean } | { refused: string } {
   return transaction(db, () => {
-    const found = (row: Record<string, SQLOutputValue>) => ({ n: row.n as number, role: row.role as string, added: false });
-    const add = () => ({ n: addTask(db, orderId, task), role: task.role, added: true });
+    refuseCancelled(db, orderId);
+    const targets = replacementTargets(db, orderId, { replaces, eventId, reviewRoles });
+    const found = (row: Record<string, SQLOutputValue>) => replaces === undefined
+      ? { n: row.n as number, role: row.role as string, added: false }
+      : { refused: "an existing task already meets this request" };
+    const add = () => {
+      const n = addTask(db, orderId, task);
+      replaceTasks(db, orderId, n, targets);
+      return { n, role: task.role, added: true };
+    };
     const landing = isLanding(db, orderId);
     const whole = oneOrderFeature(db, orderId);
     if (whole) {
       const refused = endingRefusal(db, orderId, task.role, whole, eventId);
       if (refused) return { refused };
       const unfinished = db
-        .prepare(`SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND state != 'passed' AND NOT ${isSettled}`)
-        .get(orderId, task.role);
-      return unfinished && [whole.reviewer, whole.verifier].includes(task.role) ? found(unfinished) : add();
+        .prepare(`SELECT n, role, state FROM tasks WHERE order_id = ? AND role = ? AND state != 'passed' AND NOT ${isSettled}`)
+        .all(orderId, task.role);
+      if (unfinished.length && [whole.reviewer, whole.verifier].includes(task.role)) {
+        if (task.role !== whole.verifier || replaces === undefined) return found(unfinished[0]!);
+        if (unfinished.some((row) => row.state !== "failed" || !replaces.includes(row.n as number))) {
+          return { refused: `every unfinished ${whole.verifier} must be failed and named in replaces` };
+        }
+      }
+      return add();
     }
 
     if (task.role === verifyRole) {

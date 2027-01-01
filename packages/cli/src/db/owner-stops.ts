@@ -32,43 +32,52 @@ export function retireTask(
   return transaction(db, () => {
     const why = reason.trim();
     if (!why) throw new Error("a retirement needs a reason");
-    const { slug, state } = orderById(db, orderId);
-    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
-    // A dead merge too, because a reconcile starts it again.
-    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(orderId)) {
-      throw new Error(`work order ${orderId} has a merge that has not ended`);
-    }
-    const task = db
-      .prepare("SELECT task_id, role, state, retired_at FROM tasks WHERE order_id = ? AND n = ?")
-      .get(orderId, n);
-    if (!task) throw new Error(`work order ${orderId} has no task ${n}`);
-    if (task.retired_at !== null) throw new Error(`task ${n} is already retired`);
-    if (task.state !== "failed" && task.state !== "waiting") {
-      throw new Error(`task ${n} is ${task.state}, and only a waiting or failed task is retired`);
-    }
-    if (reviewRoles.includes(task.role as string)) throw new Error(`task ${n} is a review, which is not retired`);
-    // The first task of a landing order is its tester-fixer's.
-    const first = db.prepare("SELECT role FROM tasks WHERE order_id = ? ORDER BY n LIMIT 1").get(orderId)!;
-    if (isLanding(db, orderId) && task.role === first.role) {
-      throw new Error(`task ${n} is a ${task.role} task of an order that lands a feature, which is not retired`);
-    }
-    const at = now();
-    // updated_at of the task stays the time of its last state change.
-    db.prepare("UPDATE tasks SET retired_by = ?, retired_at = ?, retired_reason = ? WHERE task_id = ?")
-      .run(by, at, why, task.task_id!);
-    db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, orderId);
-    const { changes } = db.prepare("DELETE FROM queued_starts WHERE order_id = ? AND n = ?").run(orderId, n);
-    dropResume(db, task.task_id as string);
+    const { slug } = orderById(db, orderId);
+    const task = retirementTarget(db, orderId, n, reviewRoles);
+    const { at, changes } = writeRetirement(db, orderId, n, task.task_id as string, by, why);
 
     const foreman = db.prepare("SELECT 1 FROM events WHERE order_id = ? AND kind = 'input'").get(orderId);
     const event = foreman
       ? reopenWithInput(db, orderId,
           `Task ${n} is retired: ${why}\nIt remains ${task.state}, counts as settled, and must not run again.`)
       : null;
-    // The place of the dropped start may go to a task that a hold stopped.
     if (changes) queueResume(db, orderId);
     return { slug, retired: { by, at, reason: why }, event };
   });
+}
+
+export function retirementTarget(db: Db, orderId: string, n: number, reviewRoles: string[]) {
+  const { state } = orderById(db, orderId);
+  if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+  // A dead merge too, because a reconcile starts it again.
+  if (db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(orderId)) {
+    throw new Error(`work order ${orderId} has a merge that has not ended`);
+  }
+  const task = db.prepare("SELECT task_id, role, state, retired_at FROM tasks WHERE order_id = ? AND n = ?")
+    .get(orderId, n);
+  if (!task) throw new Error(`work order ${orderId} has no task ${n}`);
+  if (task.retired_at !== null) throw new Error(`task ${n} is already retired`);
+  if (task.state !== "failed" && task.state !== "waiting") {
+    throw new Error(`task ${n} is ${task.state}, and only a waiting or failed task is retired`);
+  }
+  if (reviewRoles.includes(task.role as string)) throw new Error(`task ${n} is a review, which is not retired`);
+  // The first task of a landing order is its tester-fixer's.
+  const first = db.prepare("SELECT role FROM tasks WHERE order_id = ? ORDER BY n LIMIT 1").get(orderId)!;
+  if (isLanding(db, orderId) && task.role === first.role) {
+    throw new Error(`task ${n} is a ${task.role} task of an order that lands a feature, which is not retired`);
+  }
+  return task;
+}
+
+export function writeRetirement(db: Db, orderId: string, n: number, taskId: string, by: string, why: string) {
+  const at = now();
+  // updated_at of the task stays the time of its last state change.
+  db.prepare("UPDATE tasks SET retired_by = ?, retired_at = ?, retired_reason = ? WHERE task_id = ?")
+    .run(by, at, why, taskId);
+  db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, orderId);
+  const { changes } = db.prepare("DELETE FROM queued_starts WHERE order_id = ? AND n = ?").run(orderId, n);
+  dropResume(db, taskId);
+  return { at, changes };
 }
 
 /** The owner's hold that is in effect on the order. */

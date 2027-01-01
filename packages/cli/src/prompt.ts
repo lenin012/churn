@@ -71,6 +71,10 @@ export function eventPrompt(
       : []),
     `Proofs of the newest commit${commit ? ` ${commit.slice(0, 7)}` : ""}: ${checks(proofs)}`,
     ...(review ? [`Review: ${reviewLine(history)}`] : []),
+    ...(event.kind === "input" && event.payload.answer === undefined &&
+      (event.payload.say || event.payload.revisesAfter !== undefined || event.payload.delegated)
+      ? ["On this reply, add_task may name waiting or failed earlier tasks in replaces. They are retired atomically with the new task; reviews and landing-order tester-fixers cannot be retired. The new task must pass to satisfy review, send-back and landing requirements."]
+      : []),
     `Event: ${describe(history, event, checks, Boolean(review))}`,
   ].join("\n\n");
 }
@@ -113,7 +117,7 @@ const counted = (rejections: number) =>
   `rejections since the owner's last input: ${rejections}; the order blocks at ${REJECTIONS}`;
 
 const oneReview = (verifier: string) =>
-  `this feature is one work order: it gets one review of the whole change, then one ${verifier} task, and no second review`;
+  `this feature is one work order: it gets one review of the whole change, then a ${verifier} task, and no second review. A failed ${verifier} may be replaced on a qualifying reply; its replacement must pass`;
 
 function reviewLine(
   { reviews, rejections, tasks, approvalCounts, ungated, landing, verifier, revision }: ReturnType<typeof orderHistory>,

@@ -11,6 +11,7 @@ import {
 } from "../../src/db.ts";
 import { changeId } from "../../src/review.ts";
 import { eventPrompt } from "../../src/prompt.ts";
+import foremanTools from "../../src/foreman.ts";
 
 type Records = ReturnType<typeof records>;
 
@@ -26,6 +27,115 @@ const isTask = (asked: ReturnType<Records["ask"]>, n: number) => {
   assert.ok("n" in asked, JSON.stringify(asked));
   assert.deepEqual([asked.n, asked.added], [n, false]);
 };
+
+test("retries: a qualifying reply replaces waiting and failed tasks atomically", async (t) => {
+  const { db, orderId, eventId, all, paths } = station(t);
+  const task = { role: "implementer", brief: "replacement", checks: [] };
+  addTask(db, orderId, task);
+  addTask(db, orderId, task);
+  db.prepare("UPDATE tasks SET state = 'failed' WHERE order_id = ? AND n = 2").run(orderId);
+  db.prepare("INSERT INTO queued_starts (order_id, n, event_id, queued_at) VALUES (?, 1, ?, ?)")
+    .run(orderId, eventId, at());
+  const reply = addInput(db, orderId, "continue", "say");
+  const options = { reviewRole: reviewer, verifyRole: fixer, eventId: reply, replaces: [1, 2] };
+  const snapshot = () => ["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`));
+  const before = snapshot();
+  assert.throws(() => addReviewedTask(db, orderId, task, { ...options, replaces: [1, 99] }), /no task 99/);
+  assert.deepEqual(snapshot(), before);
+  assert.throws(() => addReviewedTask(db, orderId, task, { ...options, eventId }), /qualifying reply/);
+  assert.deepEqual(snapshot(), before);
+  const tools = new Map<string, (id: string, params: object) => Promise<{ content: { text: string }[] }>>();
+  process.env.CHURN_FOREMAN = JSON.stringify({ state: paths.root, order: orderId, slug: "a", event: reply,
+    wakePid: process.pid, roles: { implementer: { minutes: 1, checks: [] } }, review: reviewer,
+    reviewRoles: [reviewer], verify: fixer, attempts: 2, workers: 1, merge: false });
+  t.after(() => delete process.env.CHURN_FOREMAN);
+  foremanTools({ registerTool: ({ name, execute }: any) => void tools.set(name, execute), on: () => {} });
+  const result = await tools.get("add_task")!("call", { role: "implementer", brief: "replacement", replaces: [1, 2] });
+  assert.match(result.content[0]!.text, /added task 3/);
+  assert.deepEqual(all("SELECT n, retired_by, retired_reason FROM tasks WHERE retired_at IS NOT NULL ORDER BY n")
+    .map((row) => [row.n, row.retired_by, row.retired_reason]),
+    [[1, "foreman", "Replaced by task 3."], [2, "foreman", "Replaced by task 3."]]);
+  assert.equal(all("SELECT * FROM queued_starts").length, 0);
+  db.prepare("UPDATE tasks SET state = 'passed' WHERE order_id = ? AND n = 3").run(orderId);
+  assert.ok("n" in addReviewedTask(db, orderId, { role: reviewer, brief: "review", checks: [] },
+    { reviewRole: reviewer, verifyRole: fixer, eventId: reply }));
+});
+
+test("retries: replacement refusals leave tasks, queues, resumes and inputs untouched", async (t) => {
+  const { db, orderId, eventId, all, paths, order } = station(t);
+  const task = (role: string) => addTask(db, orderId, { role, brief: "b", checks: [] });
+  task("implementer");
+  task("other-reviewer");
+  task("implementer");
+  task("implementer");
+  db.prepare("UPDATE tasks SET state = 'running' WHERE order_id = ? AND n = 3").run(orderId);
+  db.prepare("UPDATE tasks SET state = 'passed' WHERE order_id = ? AND n = 4").run(orderId);
+  db.prepare("INSERT INTO queued_starts (order_id, n, event_id, queued_at) VALUES (?, 1, ?, ?)")
+    .run(orderId, eventId, at());
+  db.prepare("INSERT INTO holds (order_id, held_by, at, released_at, resume) VALUES (?, 'owner', ?, ?, ?)")
+    .run(orderId, at(), at(), JSON.stringify([{ n: 1, attemptId: "old", eventId, note: null }]));
+  const reply = addInput(db, orderId, "continue", "say");
+  const other = order("other");
+  const otherReply = addInput(db, other.orderId, "continue", "say");
+  const snapshot = () => ["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`));
+  const call = async (event: string, replaces: number[]) => {
+    const tools = new Map<string, (id: string, params: object) => Promise<{ content: { text: string }[] }>>();
+    process.env.CHURN_FOREMAN = JSON.stringify({ state: paths.root, order: orderId, slug: "a", event,
+      wakePid: process.pid, roles: { implementer: { minutes: 1, checks: [] } }, review: reviewer,
+      reviewRoles: [reviewer, "other-reviewer"], verify: fixer, attempts: 2, workers: 1, merge: false });
+    foremanTools({ registerTool: ({ name, execute }: any) => void tools.set(name, execute), on: () => {} });
+    return tools.get("add_task")!("call", { role: "implementer", brief: "replacement", replaces });
+  };
+  t.after(() => delete process.env.CHURN_FOREMAN);
+  for (const [event, targets, message] of [
+    [eventId, [1], /qualifying reply/], [otherReply, [1], /qualifying reply/],
+    [reply, [1, 99], /no task 99/], [reply, [1, 2], /is a review/],
+    [reply, [1, 3], /is running/], [reply, [1, 4], /is passed/],
+    [reply, [1, 1], /distinct positive/], [reply, [], /distinct positive/],
+  ] as const) {
+    const before = snapshot();
+    await assert.rejects(call(event, [...targets]), message);
+    assert.deepEqual(snapshot(), before);
+  }
+  await call(reply, [1]);
+  assert.equal(all("SELECT * FROM queued_starts").length, 0);
+  assert.equal(all("SELECT resume FROM holds WHERE order_id = ?", orderId)[0]!.resume, "[]");
+});
+
+test("retries: a one-order feature replaces its failed tester-fixer only after review", (t) => {
+  const { db, orderId, eventId, run, review, ask, all } = records(t, "whole");
+  run("implementer");
+  addTask(db, orderId, { role: fixer, brief: "early", checks: [] });
+  db.prepare("UPDATE tasks SET state = 'failed' WHERE order_id = ? AND n = 2").run(orderId);
+  let reply = addInput(db, orderId, "continue", "say");
+  const options = () => ({ reviewRole: reviewer, verifyRole: fixer, eventId: reply, replaces: [2] });
+  const task = { role: fixer, brief: "replacement", checks: [] };
+  assert.match(refusal(addReviewedTask(db, orderId, task, options())), /works after the review/);
+  review("approve");
+  const failed = all("SELECT n FROM tasks WHERE order_id = ? AND role = ?", orderId, fixer)[0]!.n as number;
+  isTask(ask(fixer, eventId), failed);
+  reply = addInput(db, orderId, "continue", "say");
+  const replacement = addReviewedTask(db, orderId, task, { ...options(), replaces: [failed] });
+  assert.ok("n" in replacement && replacement.added);
+  assert.match(mergeRefusal(db, orderId, "owner", true)!, /tester-fixer has not passed/);
+  run(fixer);
+  assert.equal(mergeRefusal(db, orderId, "owner", true), undefined);
+});
+
+test("retries: a landing order cannot replace its protected tester-fixer", async (t) => {
+  const { db, orderId, all, paths } = station(t, "landing");
+  addTask(db, orderId, { role: fixer, brief: "land", checks: [] });
+  const reply = addInput(db, orderId, "continue", "say");
+  const before = ["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`));
+  const tools = new Map<string, (id: string, params: object) => Promise<unknown>>();
+  process.env.CHURN_FOREMAN = JSON.stringify({ state: paths.root, order: orderId, slug: "a", event: reply,
+    wakePid: process.pid, roles: { [fixer]: { minutes: 1, checks: [] } }, review: reviewer,
+    reviewRoles: [reviewer], verify: fixer, attempts: 2, workers: 1, merge: false });
+  t.after(() => delete process.env.CHURN_FOREMAN);
+  foremanTools({ registerTool: ({ name, execute }: any) => void tools.set(name, execute), on: () => {} });
+  await assert.rejects(tools.get("add_task")!("call", { role: fixer, brief: "replacement", replaces: [1] }), /lands a feature/);
+  assert.deepEqual(["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`)), before);
+});
 
 test("retries-01: a task gets its charged attempts, however many uncharged ones lie between them", (t) => {
   const { db, order, start, started } = project(t);

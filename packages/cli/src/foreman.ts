@@ -2,9 +2,10 @@
 import { mkdirSync } from "node:fs";
 import { lastRunDir, statePaths } from "@churn/journal";
 import {
-  addReviewedTask, addTask, blockOrder, claimTask, mergeRefusal, openDb, orderHistory, recordDecision, replyStep,
+  addReviewedTask, blockOrder, claimTask, mergeRefusal, openDb, orderHistory, recordDecision, replyStep,
   type StartAllowance,
 } from "./db.ts";
+import { addUnreviewedTask } from "./db/tasks.ts";
 
 /** What the tools of one run act on. */
 export interface ForemanContext {
@@ -26,6 +27,7 @@ export interface ForemanContext {
   merge: boolean;
   /** The role of the factory's review stage, if it has one, so that a merge needs an approval. */
   review?: string;
+  reviewRoles?: string[];
   /** Whether the order's lane has an owner gate, so that a merge needs the owner's approval too. */
   gate?: boolean;
   /** The role of the factory's verify stage, the tester-fixer's, if it has one. */
@@ -81,11 +83,12 @@ export default function foreman(pi: Pi) {
 
   tool(
     "add_task",
-    "Add a waiting task to the work order. Answers with the task's number.",
+    "Add a waiting task to the work order. On a qualifying owner or delegated reply, replaces can retire named waiting or failed tasks atomically. Reviews and landing-order tester-fixers cannot be retired. The new task must still pass.",
     schema(
       {
         role: { ...text, description: `one of: ${Object.keys(context.roles).join(", ")}` },
         brief: { ...text, description: "All that the worker is told. Start with a short Markdown heading naming the task, then give the instructions." },
+        replaces: { type: "array", minItems: 1, uniqueItems: true, items: { type: "integer", minimum: 1 }, description: "Earlier task numbers to retire when this replacement is added." },
         ...(context.stages && {
           stage: {
             ...text,
@@ -95,7 +98,7 @@ export default function foreman(pi: Pi) {
       },
       ["role", "brief"],
     ),
-    ({ role, brief, stage: named }) => {
+    ({ role, brief, stage: named, replaces }) => {
       if (!Object.hasOwn(context.roles, role)) {
         const where = context.lane ? ` in lane "${context.lane}"` : "";
         return `refused: "${role}" is not a role that may have a task${where}; the roles are: ${Object.keys(context.roles).join(", ")}`;
@@ -116,11 +119,12 @@ export default function foreman(pi: Pi) {
         }
         task = { ...task, stage, checks: context.stages[stage]!.checks };
       }
-      if (!context.review) return `added task ${addTask(db, context.order, task)} for the ${role}`;
+      const options = { eventId: context.event, replaces, reviewRoles: context.reviewRoles ?? (context.review ? [context.review] : []) };
+      if (!context.review) return `added task ${addUnreviewedTask(db, context.order, task, options)} for the ${role}`;
       const result = addReviewedTask(db, context.order, task, {
         reviewRole: context.review,
         verifyRole: context.verify,
-        eventId: context.event,
+        ...options,
       });
       if ("refused" in result) return `refused: ${result.refused}`;
       return result.added

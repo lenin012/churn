@@ -189,12 +189,12 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0055](0055-blocked-orders-name-the-owner-action.md) | A blocked order names the owner's action | superseded by 0091 |
 | [0056](0056-owner-holds-and-uncounted-stops.md) | An owner's stop ends an attempt without spending a retry | proposed |
 | [0057](0057-cancellation-releases-lead-waits.md) | Cancelling a standalone order releases the lead's waits and keeps the others | superseded by 0093 |
-| [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed |
+| [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed; superseded in part by [0137](0137-resume-orders-after-an-owner-reply.md) (proposed) |
 | [0059](0059-admit-workers-by-subscription-allowance.md) | Claude workers start according to the subscription's allowance (0121 supersedes in part, for Codex workers) | proposed |
 | [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |
 | [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `churn onboard` bootstraps a factory in a project home from a static starter | proposed |
 | [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |
-| [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer (0113 supersedes in part that the tester-fixer resumes the implementer's session) | proposed |
+| [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer (0113 supersedes in part that the tester-fixer resumes the implementer's session; 0137 qualifies the single tester-fixer task rule) | proposed; superseded in part by [0137](0137-resume-orders-after-an-owner-reply.md) (proposed) |
 | [0064](0064-record-attempt-usage-for-timing.md) | An attempt's usage is recorded for timing | proposed |
 | [0065](0065-a-read-only-local-dashboard.md) | A read-only local dashboard shows the floor | proposed |
 | [0066](0066-run-workspace-tasks-with-turborepo.md) | Turborepo runs the root workspace tasks, uncached | proposed |
@@ -267,3 +267,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0133](0133-version-runtime-releases.md) | Version runtime releases and carry their notes in tags | proposed |
 | [0135](0135-start-each-foreman-wake-with-a-fresh-session.md) | Start each foreman wake with a fresh session | proposed |
 | [0138](0138-limit-repeat-review-findings.md) | Limit what a repeat review can require | proposed |
+| [0137](0137-resume-orders-after-an-owner-reply.md) | Resume orders after a qualifying reply | proposed |
