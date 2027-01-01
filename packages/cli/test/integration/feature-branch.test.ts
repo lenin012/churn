@@ -179,7 +179,7 @@ test("an enrolled hand-in stores the feature once, with its slices and brief", o
 
 /** A foreman that starts an implementer on a new work order, and then does nothing more. */
 const implement = (slug: string) => (prompt: string): Call[] => {
-  const brief = `Do it.\n\nstub:\nwrite ${slug} yes\nsay Did it.\\nOUTCOME: done`;
+  const brief = `Do it.\n\nstub:\nwrite ${slug} yes\nsay Did it.\\nCOMMIT: feat: write ${slug}\\nOUTCOME: done`;
   return prompt.includes("a new work order")
     ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]
     : [];
@@ -349,7 +349,7 @@ test("a conflicting slice is resolved against the feature branch, and lands only
   const slugs = ["clash-one", "clash-two"];
   const conflicted = new Set<string>();
   const work = (n: number, text: string): Call[] => [
-    ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite clash ${text}\nsay Did it.\\nOUTCOME: done` }],
+    ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite clash ${text}\nsay Did it.\\nCOMMIT: feat: write clash ${text}\\nOUTCOME: done` }],
     ["start_attempt", { task: n }],
   ];
   for (const slug of slugs) {

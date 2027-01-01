@@ -174,7 +174,7 @@ export async function enroll(title: string, slices: FeatureDraft["slices"], ...s
     decided: [{ field: "need", text: "The first." }],
     slices,
   };
-  const stubs = scripts.map((script, i) => `stub tester-fixer/${i + 1}:\n${script}\nsay Verified.\\nOUTCOME: done`);
+  const stubs = scripts.map((script, i) => `stub tester-fixer/${i + 1}:\n${script}\nsay Verified.\\nCOMMIT: fix: repair feature landing\\nOUTCOME: done`);
   const db = openDb(database);
   try {
     const requestId = createRequest(db, { repo, text: "Add a feature." });
@@ -213,13 +213,13 @@ export function deliver(slug: string, verdicts: string[], repair = "") {
   ];
   // The implementer and the reviewer ask for checks and tests, and get at most the typecheck.
   const implement = (text: string) =>
-    run("implementer", `write ${slug} ${text}\nchurn check test\nchurn check\nsay Did it.\\nOUTCOME: done`);
+    run("implementer", `write ${slug} ${text}\nchurn check test\nchurn check\nsay Did it.\\nCOMMIT: feat: write ${slug} ${text}\\nOUTCOME: done`);
   const review = () => run("reviewer", `churn check test\nsay OUTCOME: ${verdicts.shift()}`);
   return (prompt: string): Call[] => {
     if (prompt.includes("a new work order")) return implement("yes");
     if (prompt.includes("The review approved the change.")) return [["merge", {}]];
     if (prompt.includes("(implementer) ended.")) return review();
-    if (prompt.includes("Event: the merge failed")) return run("tester-fixer", `${repair}\nsay Repaired.\\nOUTCOME: done`);
+    if (prompt.includes("Event: the merge failed")) return run("tester-fixer", `${repair}\nsay Repaired.\\nCOMMIT: fix: repair ${slug} landing\\nOUTCOME: done`);
     if (prompt.includes("(tester-fixer) ended.")) {
       return prompt.includes("and it still counts") ? [["merge", {}]] : review();
     }

@@ -43,7 +43,7 @@ function foreman(files: string[], verdict: string, { repair = "" } = {}) {
   return (prompt: string): Call[] => {
     if (prompt.includes("a new work order")) return [add("planner", done("The plan has its steps.")), start(1)];
     if (prompt.includes("(planner) ended.")) {
-      return [...files.map((file) => add("implementer", `write ${file} yes\nusage 1000\n${done("Did it.")}`)), start(2)];
+      return [...files.map((file) => add("implementer", `write ${file} yes\nusage 1000\n${done(`Did it.\\nCOMMIT: feat: write ${file}`)}`)), start(2)];
     }
     const step = Number(/\/implementer\/(\d+) of task/.exec(prompt)?.[1]);
     if (step < files.length) return [start(step + 2)];
@@ -51,7 +51,7 @@ function foreman(files: string[], verdict: string, { repair = "" } = {}) {
     if (prompt.includes("(reviewer) ended.")) {
       return [
         ["add_task", { role: "implementer", brief: "Fix it." }],
-        add("tester-fixer", `${repair}\n${done("Fixed.")}`),
+        add("tester-fixer", `${repair}\n${done("Fixed.\\nCOMMIT: fix: repair feature findings")}`),
         start(tasks),
       ];
     }
@@ -148,7 +148,7 @@ test("a one-order feature sent back gets one more tester-fixer task and no secon
     prompt.includes("Event: the owner sent the change back")
       ? [
           ["add_task", { role: "reviewer", brief: "Review it again." }],
-          ["add_task", { role: "tester-fixer", brief: `Revise it.\n\nstub:\nwrite e-revised yes\n${done("Revised.")}` }],
+          ["add_task", { role: "tester-fixer", brief: `Revise it.\n\nstub:\nwrite e-revised yes\n${done("Revised.\\nCOMMIT: fix: revise feature e")}` }],
           ["start_attempt", { task: 5 }],
         ]
       : route(prompt),

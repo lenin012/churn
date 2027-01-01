@@ -108,8 +108,8 @@ const taskOf = (runDir: string) => {
 
 test("a review reads the goal, the plan, and the whole diff, and records its verdict", { timeout: TEST_LIMIT_MS }, async () => {
   await run("planner", "say 1. Add two files.\\nOUTCOME: done");
-  await run("implementer", "write fixed yes\nwrite one.txt ``` first hunk\nsay OUTCOME: done");
-  const last = await run("implementer", "write two.txt second hunk\nsay OUTCOME: done");
+  await run("implementer", "write fixed yes\nwrite one.txt ``` first hunk\nsay COMMIT: feat: add first hunk\\nOUTCOME: done");
+  const last = await run("implementer", "write two.txt second hunk\nsay COMMIT: feat: add second hunk\\nOUTCOME: done");
   const worktree: string = json(last, "attempt.json").worktree;
   const head = git(worktree, "rev-parse", "HEAD");
   assert.equal(git(worktree, "rev-list", "--count", "dev..HEAD"), "2");
@@ -171,7 +171,7 @@ test("a review reads the goal, the plan, and the whole diff, and records its ver
 });
 
 const implement = (slug: string, file: string) =>
-  run("implementer", `write fixed yes\nwrite ${file} mine\nsay OUTCOME: done`, slug);
+  run("implementer", `write fixed yes\nwrite ${file} mine\nsay COMMIT: feat: write ${file}\\nOUTCOME: done`, slug);
 const approve = (slug: string) => run("reviewer", "say OUTCOME: approve", slug);
 const stateOf = (slug: string) => rows(`SELECT state, reason FROM orders WHERE slug = '${slug}'`)[0]!;
 const worktreeOf = (slug: string) => `${repo}.churn-${slug}`;
@@ -274,10 +274,10 @@ test("the findings reach the fix and its retry word for word", { timeout: TEST_L
   const twice = (role: string, brief: string): Call[] => [add(role, brief), add(role, brief)];
   const reviewBrief = `Review.\n\nstub reviewer/1:\nsay ${findings.replaceAll("\n", "\\n")}\\nOUTCOME: changes_requested\n`
     + "stub reviewer/2:\nsay OUTCOME: approve";
-  const fixBrief = "Fix.\n\nstub implementer/2:\nsay OUTCOME: failed\nstub implementer/3:\nwrite more yes\nsay OUTCOME: done";
+  const fixBrief = "Fix.\n\nstub implementer/2:\nsay OUTCOME: failed\nstub implementer/3:\nwrite more yes\nsay COMMIT: fix: address findings\\nOUTCOME: done";
   model.scripts.fixes = (prompt) => {
     const ended = /\nEvent: attempt fixes\/(\S+)/.exec(prompt)?.[1];
-    if (!ended) return [add("implementer", "Do.\n\nstub:\nwrite fixed yes\nsay OUTCOME: done"), startTask(1)];
+    if (!ended) return [add("implementer", "Do.\n\nstub:\nwrite fixed yes\nsay COMMIT: feat: add fixed file\\nOUTCOME: done"), startTask(1)];
     if (ended === "implementer/1") return [...twice("reviewer", reviewBrief), startTask(2)];
     if (ended === "reviewer/1") return [...twice("implementer", fixBrief), startTask(3)];
     if (ended === "implementer/2") return [startTask(3)];
@@ -324,7 +324,7 @@ const delegate = (prompt: string, role: string, brief: string): Call[] =>
 /** Each implementer attempt writes its own file. */
 const writer = (slug: string) =>
   joined(["Do.", "",...[1, 2, 3, 4, 5].flatMap((n) =>
-    [`stub implementer/${n}:`, "write fixed yes", `write ${slug}-${n} yes`, "say OUTCOME: done"])]);
+    [`stub implementer/${n}:`, "write fixed yes", `write ${slug}-${n} yes`, `say COMMIT: feat: write ${slug}-${n}\\nOUTCOME: done`])]);
 /** The reviewer gives these verdicts in turn. */
 const reader = (...verdicts: string[]) =>
   joined(["Review.", "",...verdicts.flatMap((verdict, i) =>

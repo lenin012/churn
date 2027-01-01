@@ -80,7 +80,7 @@ async function run(role: string, order: string, script: string) {
 }
 
 const step = (file: string, tokens: number | string = 1000) =>
-  `write ${file} yes\nusage ${tokens}\nsay PLAN-OR-REPORT of ${file}.\\nOUTCOME: done`;
+  `write ${file} yes\nusage ${tokens}\nsay PLAN-OR-REPORT of ${file}.\\nCOMMIT: feat: write ${file}\\nOUTCOME: done`;
 const plan = "usage 1000\nsay Step 1, then step 2.\\nOUTCOME: done";
 const sessionOf = (id: string) => rows(`SELECT session_id FROM attempts WHERE attempt_id = '${id}'`)[0]!.session_id;
 

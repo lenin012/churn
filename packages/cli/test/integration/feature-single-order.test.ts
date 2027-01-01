@@ -31,7 +31,7 @@ const start = (n: number): Call => ["start_attempt", { task: n }];
 model.scripts["both-parts"] = (prompt) => {
   if (prompt.includes("a new work order")) return [task("planner", `usage 1000\n${done("1. one. 2. two.")}`), start(1)];
   if (prompt.includes("(planner) ended.")) {
-    return [...["one", "two"].map((file) => task("implementer", `write ${file} yes\nusage 1000\n${done("Did it.")}`)), start(2)];
+    return [...["one", "two"].map((file) => task("implementer", `write ${file} yes\nusage 1000\n${done(`Did it.\\nCOMMIT: feat: write ${file}`)}`)), start(2)];
   }
   if (prompt.includes("/implementer/1 of task")) return [start(3)];
   if (prompt.includes("/implementer/2 of task")) return [task("reviewer", "say OUTCOME: approve"), start(4)];
@@ -72,6 +72,9 @@ test("a new feature is one work order with one plan, one implementer session, on
   assert.equal(verifier.resumes, undefined);
   assert.deepEqual(records.map((record) => record.limits.diffLines), [undefined, 1200, 1200, undefined, undefined]);
   assert.notEqual(second.base, first.base);
+  const secondHead = rows("SELECT head_commit FROM attempts WHERE attempt_id = 'both-parts/implementer/2'")[0]!.head_commit;
+  assert.deepEqual(git(repo, "log", "--reverse", "--format=%s", `${first.base}..${secondHead}`).split("\n"),
+    ["feat: write one", "feat: write two"]);
 
   const timing = churn(["timing", "t/both-parts", "--json"]);
   assert.equal(timing.status, 0, timing.stderr);

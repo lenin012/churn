@@ -140,12 +140,12 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   const verdicts = ["stub reviewer/1:", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested",
     "stub reviewer/2:", "say OUTCOME: approve"].join("\n");
   seed("alone", foreman((prompt) => {
-    if (prompt.includes("Event: the merge failed")) return ["tester-fixer", `write repaired yes\n${report("REPAIRED")}`];
+    if (prompt.includes("Event: the merge failed")) return ["tester-fixer", `write repaired yes\n${report("REPAIRED", "COMMIT: fix: repair the check")}`];
     if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add two files.")];
     if (prompt.includes("(planner) ended.")) {
-      return ["implementer", `write fixed yes\nwrite need-repair yes\nusage 160000\n${report("WORK-ONE")}`];
+      return ["implementer", `write fixed yes\nwrite need-repair yes\nusage 160000\n${report("WORK-ONE", "COMMIT: feat: add initial files")}`];
     }
-    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO")}`];
+    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO", "COMMIT: fix: address review")}`];
     if (prompt.includes("(implementer) ended.")) return ["reviewer", verdicts];
     return prompt.includes("The review approved the change.") ? "merge" : undefined;
   }));
@@ -156,6 +156,7 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   assert.match(first, /\n## Plan\n\nReport\.\nPLAN-BODY/);
   withLink(first, "plan");
   assert.equal(count(first, "WORK-ONE"), 1, first);
+  assert.doesNotMatch(sectionOf(first, "Reports of earlier stages"), /COMMIT: feat: add initial files/);
 
   const cold = briefOf("alone/implementer/2");
   assert.match(cold, /## The work so far/);
@@ -203,12 +204,12 @@ for (const [slug, change, baseline] of [
     seed(slug, foreman((prompt) => {
       if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
       if (prompt.includes("(planner) ended.")) {
-        return ["implementer", `write fixed yes\nwrite package-lock.json locked-${slug}\n${report("WORK-ONE")}`];
+        return ["implementer", `write fixed yes\nwrite package-lock.json locked-${slug}\n${report("WORK-ONE", "COMMIT: feat: update lockfile")}`];
       }
       if (prompt.includes("The review asked for changes")) {
         // Before the repeat review is added, so before its brief is written.
         withDb((db) => db.exec(`UPDATE attempts SET ${change} WHERE attempt_id = '${slug}/reviewer/1'`));
-        return ["implementer", `write more yes\n${report("WORK-TWO")}`];
+        return ["implementer", `write more yes\n${report("WORK-TWO", "COMMIT: fix: address review")}`];
       }
       return prompt.includes("(implementer) ended.")
         ? ["reviewer", ["stub reviewer/1:", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested",
@@ -233,8 +234,8 @@ for (const [slug, change, baseline] of [
 test("a repeat review at another stage of the reviewer holds the previous review once", options, async () => {
   seed("again", foreman((prompt) => {
     if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
-    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE")}`];
-    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO")}`];
+    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE", "COMMIT: feat: add fixed file")}`];
+    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO", "COMMIT: fix: address review")}`];
     if (prompt.includes("Event: attempt again/implementer/1")) {
       return ["reviewer", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested", "review"];
     }
@@ -252,7 +253,7 @@ test("a repeat review at another stage of the reviewer holds the previous review
 test("the reviewer and the tester-fixer of a one-order feature get the plan and the review once", options, async () => {
   seed("whole", foreman((prompt) => {
     if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
-    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE")}`];
+    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE", "COMMIT: feat: add fixed file")}`];
     if (prompt.includes("(implementer) ended.")) return ["reviewer", "say FINDINGS: a is wrong.\\nOUTCOME: approve"];
     return prompt.includes("(reviewer) ended.") ? ["tester-fixer", report("FIXED")] : undefined;
   }), { oneOrder: true });
@@ -277,7 +278,7 @@ test("a first review lists generated, lock and deleted files in place of their p
     if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: rebuild.")];
     if (prompt.includes("(planner) ended.")) {
       const script = ["write fixed yes", "write kept.txt kept-two", "write dist/out.js built-two",
-        "write package-lock.json locked-two", "churn rm dead.txt", report("WORK-ONE")];
+        "write package-lock.json locked-two", "churn rm dead.txt", report("WORK-ONE", "COMMIT: feat: rebuild generated files")];
       return ["implementer", script.join("\n")];
     }
     return prompt.includes("(implementer) ended.") ? ["reviewer", "say OUTCOME: approve"] : undefined;
@@ -302,7 +303,7 @@ test("a first review lists generated, lock and deleted files in place of their p
 test("a report that equals the plan's text is still shown under its own stage", options, async () => {
   seed("equal", foreman((prompt) => {
     if (prompt.includes("a new work order")) return ["planner", report("SAME-TEXT")];
-    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("SAME-TEXT")}`];
+    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("SAME-TEXT", "COMMIT: feat: add fixed file")}`];
     return prompt.includes("(implementer) ended.") ? ["reviewer", "say OUTCOME: approve"] : undefined;
   }));
   await ended("equal/reviewer/1");

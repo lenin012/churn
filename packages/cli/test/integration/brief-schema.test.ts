@@ -156,12 +156,12 @@ test("each brief of a lane order, through a repeat review and a failed merge", o
   const verdicts = ["stub reviewer/1:", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested",
     "stub reviewer/2:", "say OUTCOME: approve"].join("\n");
   seed("alone", foreman((prompt) => {
-    if (prompt.includes("Event: the merge failed")) return ["tester-fixer", `write repaired yes\n${report("REPAIRED")}`];
+    if (prompt.includes("Event: the merge failed")) return ["tester-fixer", `write repaired yes\n${report("REPAIRED", "COMMIT: fix: repair the check")}`];
     if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add two files.")];
     if (prompt.includes("(planner) ended.")) {
-      return ["implementer", `write fixed yes\nwrite need-repair yes\nusage 160000\n${report("WORK-ONE")}`];
+      return ["implementer", `write fixed yes\nwrite need-repair yes\nusage 160000\n${report("WORK-ONE", "COMMIT: feat: add initial files")}`];
     }
-    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO")}`];
+    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO", "COMMIT: fix: address review")}`];
     if (prompt.includes("(implementer) ended.")) return ["reviewer", verdicts];
     return prompt.includes("The review approved the change.") ? "merge" : undefined;
   }));
@@ -206,7 +206,7 @@ test("each brief of a lane order, through a repeat review and a failed merge", o
 test("the planner, the reviewer and the tester-fixer of a one-order feature", options, async () => {
   seed("whole", foreman((prompt) => {
     if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
-    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\nwrite whole yes\n${report("WORK-ONE")}`];
+    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\nwrite whole yes\n${report("WORK-ONE", "COMMIT: feat: add feature files")}`];
     if (prompt.includes("(implementer) ended.")) return ["reviewer", "say FINDINGS: a is wrong.\\nOUTCOME: approve"];
     return prompt.includes("(reviewer) ended.") ? ["tester-fixer", report("FIXED")] : undefined;
   }), { oneOrder: true });
