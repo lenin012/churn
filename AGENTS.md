@@ -67,7 +67,7 @@ A test file is in `packages/*/test/unit/`, `rules/` or `integration/`, and each 
 
 For new orders, test new behavior in `unit/` or `rules/`: call the rule with records, or with process-free stand-ins. Edit existing integration files only when required for typecheck; do not add, repair or run integration tests, including `churn check integration` and direct test commands. The owner pauses Hand in for new integration work; existing orders and runs may finish as planned. Where repository behavior is needed, use real Git in a throwaway repository, never a Git fake. Before removing a case, identify the surviving direct assertion or document the duplicate external-tool coverage.
 
-For new behavior in `createWtStandIn` or `createHcStandIn`, add a contract case that runs on both the stand-in and real backend within the parking policy.
+For new behavior in `createWtStandIn` or `createHcStandIn`, cover the stand-in in `unit/` or `rules/` without adding cases to lists shared with integration suites. Defer the corresponding real-backend contract case until integration resumes.
 
 An implementer's bare `churn check` is the typecheck plus the unit files that the branch or worktree adds or changes. It may also run `churn check unit <file>...`. It runs no other form and no other test.
 
