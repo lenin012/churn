@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync,
+  appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
@@ -60,6 +60,57 @@ export function filesTree(worktree: string, runDir: string): string {
   } finally {
     rmSync(index, { force: true });
   }
+}
+
+/** Index entries and the content of those tracked paths, without changing the real index. */
+function trackedSnapshot(worktree: string, runDir: string) {
+  const dir = mkdtempSync(join(runDir, "tracked-index-"));
+  const index = join(dir, "index");
+  const options = { encoding: "utf8" as const, maxBuffer: Infinity };
+  const temporary = { ...options, env: { ...process.env, GIT_INDEX_FILE: index } };
+  const parse = (entries: string) => {
+    const paths = new Map<string, string[]>();
+    for (const entry of entries.split("\0")) {
+      if (!entry) continue;
+      const tab = entry.indexOf("\t");
+      const path = entry.slice(tab + 1);
+      paths.set(path, [...(paths.get(path) ?? []), entry.slice(0, tab)]);
+    }
+    return paths;
+  };
+  try {
+    const entries = orderGit(["-C", worktree, "ls-files", "--stage", "-z"], options);
+    orderGit(["-C", worktree, "update-index", "-z", "--index-info"], { ...temporary, input: entries });
+    orderGit(["-C", worktree, "add", "-u", "--"], temporary);
+    const content = orderGit(["-C", worktree, "ls-files", "--stage", "-z"], temporary);
+    return [parse(entries), parse(content)];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Runs a check and refuses a pass if it changed the index or tracked working-tree content. */
+export async function guardedRunCheck(
+  check: Check, worktree: string, runDir: string, logPath: string, env: NodeJS.ProcessEnv,
+  options: Parameters<typeof runCheck>[4] = {},
+) {
+  const before = trackedSnapshot(worktree, runDir);
+  const result = await runCheck(check, worktree, logPath, env, options);
+  const after = trackedSnapshot(worktree, runDir);
+  const changed = new Set<string>();
+  for (let i = 0; i < before.length; i++) {
+    for (const path of new Set([...before[i]!.keys(), ...after[i]!.keys()])) {
+      if (!isDeepStrictEqual(before[i]!.get(path), after[i]!.get(path))) changed.add(path);
+    }
+  }
+  if (!changed.size) return result;
+  const paths = [...changed].sort();
+  const shown = paths.slice(0, 5).map((path) => JSON.stringify(path)).join(", ");
+  const more = paths.length > 5 ? `, and ${paths.length - 5} more` : "";
+  const mutationReason = `Check ${JSON.stringify(check.name)} changed tracked files (${shown}${more}). Checks must not edit tracked files.`;
+  const output = readFileSync(logPath);
+  appendFileSync(logPath, `${output.length && output.at(-1) !== 10 ? "\n" : ""}${mutationReason}\n`);
+  return { ...result, passed: false, mutationReason, outputSha256: createHash("sha256").update(readFileSync(logPath)).digest("hex") };
 }
 
 const git = (worktree: string, ...args: string[]) =>
@@ -250,7 +301,7 @@ export async function passOrRun(
     return { file, name, earlier: check.evidence ? undefined : findPass(db, attemptId, name, tree, command) };
   });
   const missing = found.filter(({ earlier }) => !earlier);
-  let run: (Awaited<ReturnType<typeof runCheck>> & { logPath: string; ranAt: string }) | undefined;
+  let run: (Awaited<ReturnType<typeof guardedRunCheck>> & { logPath: string; ranAt: string }) | undefined;
   let held = false;
   if (missing.length) {
     const named = files && missing.map(({ file }) => file!);
@@ -258,7 +309,7 @@ export async function passOrRun(
     // An earlier check may have changed the files.
     const heldBefore = filesTree(worktree, runDir) === tree;
     const header = named && `tree ${tree}\nfiles ${JSON.stringify(named)}\n`;
-    const ran = await runCheck(check, worktree, logPath, env, { files: named, header, quiet, onStart, checkIn });
+    const ran = await guardedRunCheck(check, worktree, runDir, logPath, env, { files: named, header, quiet, onStart, checkIn });
     run = { ...ran, logPath, ranAt: new Date().toISOString() };
     held = heldBefore && filesTree(worktree, runDir) === tree;
   }

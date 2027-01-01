@@ -1,11 +1,10 @@
 // For the rules landing-16 to landing-30: one work order whose real merges, wakes, launches and full checks run on a
 // repository that is kept in memory. Git, `wt`, hc, pi and the checks are stand-ins.
-import { doubles, live, newPid } from "./no-process.ts";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join, matchesGlob } from "node:path";
 import { createInterface } from "node:readline";
@@ -14,6 +13,9 @@ import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 import type { CheckSpec } from "@churn/contracts";
 import { createHcStandIn } from "@churn/hc/test-support";
+
+const realGit = childProcess.execFileSync.bind(childProcess);
+const { doubles, live, newPid } = await import("./no-process.ts");
 
 type Files = Record<string, string>;
 /** What a commit changes. `null` deletes a file. */
@@ -43,6 +45,18 @@ class Repository {
   failing = new Set<string>();
   /** What happens at a moment of a merge or a check. */
   on: Partial<Record<Moment, () => void>> = {};
+  staged: Files | undefined;
+  temporary = new Map<string, Files>();
+  real = false;
+
+  useRealGit() {
+    const git = (...args: string[]) => realGit("git", ["-C", this.worktree, ...args], { encoding: "utf8" });
+    git("init", "-q");
+    git("add", "-A");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+    this.real = true;
+    return git;
+  }
 
   find(ref: string): string | undefined {
     const name = ref === "HEAD" ? this.branch : ref.replace("refs/heads/", "");
@@ -102,7 +116,10 @@ class Repository {
   }
 
   /** What Git prints for the calls that the runtime makes itself. */
-  git(args: string[]): string {
+  git(args: string[], options?: { env?: NodeJS.ProcessEnv; input?: string }): string {
+    if (this.real && ["ls-files", "update-index", "add", "read-tree", "write-tree"].some((command) => args.includes(command))) {
+      return realGit("git", args, { ...options, encoding: "utf8" });
+    }
     const [dir, ...given] = args.slice(args.indexOf("-C") + 1) as [string, ...string[]];
     const [command, ...rest] = given[0] === "-c" ? given.slice(2) : given;
     const last = rest.at(-1)!;
@@ -134,10 +151,27 @@ class Repository {
       case "hash-object":
         return "empty";
       case "ls-files": {
+        if (rest.includes("--stage")) {
+          const index = options?.env?.GIT_INDEX_FILE;
+          const files = (index && this.temporary.get(index)) || this.staged || this.files("HEAD");
+          return Object.entries(files).map(([path, content]) => `100644 ${sha(content)} 0\t${path}\0`).join("");
+        }
         const target = rest.find((arg) => arg.startsWith("--with-tree="))!.slice("--with-tree=".length);
         const patterns = rest.filter((_, i) => rest[i - 1] === "-x");
         return Object.keys({ ...this.files("HEAD"), ...this.files(target) })
           .filter((path) => patterns.some((pattern) => matchesGlob(path, pattern))).join("\0");
+      }
+      case "update-index": {
+        const index = options!.env!.GIT_INDEX_FILE!;
+        const files: Files = {};
+        for (const entry of (options?.input ?? "").split("\0")) {
+          if (!entry) continue;
+          const tab = entry.indexOf("\t");
+          const path = entry.slice(tab + 1);
+          files[path] = (this.staged || this.files("HEAD"))[path]!;
+        }
+        this.temporary.set(index, files);
+        return "";
       }
       case "diff": {
         const target = rest.find((arg) => arg.endsWith("...HEAD"))?.slice(0, -"...HEAD".length);
@@ -164,7 +198,19 @@ class Repository {
         return "";
       case "config":
         return "main\n";
-      case "read-tree": case "add": case "fetch": case "status": case "remote": case "log":
+      case "add": {
+        const index = options?.env?.GIT_INDEX_FILE;
+        if (rest.includes("-u") && index && this.temporary.has(index)) {
+          const files = this.temporary.get(index)!;
+          for (const path of Object.keys(files)) {
+            const file = join(dir, path);
+            if (existsSync(file)) files[path] = readFileSync(file, "utf8");
+            else delete files[path];
+          }
+        }
+        return "";
+      }
+      case "read-tree": case "fetch": case "status": case "remote": case "log":
         return "";
     }
     throw new Error(`a rules test would have run git ${args.join(" ")}`);
@@ -235,9 +281,9 @@ Object.assign(childProcess, {
     if (file === "pi") askForeman(args, options);
     return refusing.spawn(file, args, options);
   },
-  execFileSync(file: string, args: string[], options?: { encoding?: string }) {
+  execFileSync(file: string, args: string[], options?: { encoding?: string; env?: NodeJS.ProcessEnv; input?: string }) {
     if (file !== "git" || args.includes("worktree")) return refusing.execFileSync(file, args, options);
-    const text = repository.git(args);
+    const text = repository.git(args, options);
     return options?.encoding ? text : Buffer.from(text);
   },
 });

@@ -132,14 +132,49 @@ test("orders-18 a failure is run again on the same tree until it passes", async 
   assert.deepEqual((await l.check(id)).ran, []);
 });
 
-test("orders-18 a check that changes files, or that ran on other files than it was asked for, leaves no pass", async (t) => {
+test("orders-18 tracked edits fail the check before the next invocation", async (t) => {
+  for (const failing of [false, true]) {
+    const l = working(t, { checks: { lint: {}, next: {} } }, { change: { "b.txt": "original" } });
+    const id = await l.launch("spiker", ["lint", "next"]);
+    const git = l.git.useRealGit();
+    const file = (path: string, text: string) => writeFileSync(join(l.git.worktree, path), text);
+    file("a.txt", "already dirty");
+    if (failing) l.git.failing.add("lint");
+    l.git.on.checking = () => {
+      file("a.txt", "changed again");
+      file("b.txt", "staged only");
+      git("add", "a.txt", "b.txt");
+      file("a.txt", "unstaged too");
+    };
+    const result = await l.check(id);
+    assert.deepEqual([result.code, result.ran, l.passes()], [1, ["lint"], []]);
+    assert.match(result.output, /Check "lint" changed tracked files \("a\.txt", "b\.txt"\)\. Checks must not edit tracked files\./);
+    assert.match(result.output, /not run: next/);
+  }
+});
+
+test("orders-18 loose and ignored files do not trigger tracked-edit failures", async (t) => {
+  for (const ignored of [false, true]) {
+    const l = working(t, { checks: { lint: {} } });
+    const id = await l.launch("spiker", ["lint"]);
+    const git = l.git.useRealGit();
+    if (ignored) {
+      writeFileSync(join(l.git.worktree, ".gitignore"), "loose.txt\n");
+      git("add", ".gitignore");
+    }
+    l.git.on.checking = () => writeFileSync(join(l.git.worktree, "loose.txt"), "new");
+    const result = await l.check(id);
+    assert.equal(result.code, 0);
+    assert.doesNotMatch(result.output, /changed tracked files/);
+    assert.deepEqual(l.passes(), ignored ? ["lint"] : []);
+  }
+});
+
+test("orders-18 a check run on other files than it was asked for leaves no pass", async (t) => {
   const l = working(t, { checks: { lint: {} } });
   const id = await l.launch("spiker", ["lint"]);
   const before = l.git.at("HEAD");
-  l.git.on.checking = () => void l.git.commit("churn/a", { "made.txt": "by the check" });
-  assert.equal((await l.check(id)).code, 0);
-  assert.deepEqual(l.passes(), []);
-  delete l.git.on.checking;
+  l.git.commit("churn/a", { "made.txt": "by the check" });
   // The worktree has moved on from the tree that is asked for.
   await asked(l, id, { run: "test" }, { tree: before });
   assert.deepEqual(l.passes(), []);

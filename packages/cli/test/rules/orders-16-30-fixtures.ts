@@ -80,14 +80,14 @@ export function working(t: TestContext, factory: Factory = {}, options: Options 
 
   let dirty = false;
   const inMemory = git.git.bind(git);
-  git.git = (args) => {
+  git.git = (args, options) => {
     if (dirty && args.includes("write-tree")) return git.at("uncommitted");
     // For the copy of a project home.
     if (args.includes("ls-files") && args.at(-1) === ".churn-home") return "";
     if (args.at(-2) === "--full-tree") {
       return Object.entries(git.files(args.at(-1)!)).map(([path, text]) => `100644 blob ${sha(text)}\t${path}\0`).join("");
     }
-    return inMemory(args);
+    return inMemory(args, options);
   };
 
   const runDir = (id: string) => paths.attempt(id);
