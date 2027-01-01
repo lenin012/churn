@@ -24,6 +24,8 @@ New request, answer, Hand in, and reply use the existing durable command-key rep
 
 The driver can read and relay within its project while the commands keep their existing checks. Restarting the server loses in-memory replay. The relay rule depends on the driver observing the owner's direction.
 
+A key already used by another project in a shared store is passed on and follows the command's own checks, without storing ownership of keys. A changed path that is also a folder prefix of another changed path, and a filename starting with a colon, are known limitations of diff selection.
+
 ## Alternatives considered
 
 - **Accept arbitrary commands or projects:** this would give tool arguments authority beyond the bound project and existing operations.

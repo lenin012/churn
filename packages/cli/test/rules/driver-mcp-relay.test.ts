@@ -6,6 +6,55 @@ import { join } from "node:path";
 import { createDriverMcpHandler, driverOrderRelay, driverRelayCommands, driverRelayReplay, driverRequestRelay } from "../../src/driver-mcp.ts";
 import type { RequestRow } from "../../src/db.ts";
 
+test("relay refuses foreign targets and related orders before dispatch", async () => {
+  const foreignRepo = mkdtempSync(join(tmpdir(), "driver-foreign-"));
+  const repo = process.cwd();
+  const project = { repo } as Parameters<ReturnType<typeof driverOrderRelay>>[0];
+  const calls: string[][] = [];
+  const commands = driverRelayCommands(async (args) => {
+    calls.push(args);
+    return { about: "data", stdout: "", stderr: "", failed: false };
+  });
+  const order = (id: string) => ({ order: id, title: id, state: "open", reason: null, ownerAction: null,
+    hold: null, allowanceHold: null, waitsFor: null, mergeFailure: null, tasks: [] });
+  let members = ["local"];
+  const orders = driverOrderRelay({
+    stateDir: foreignRepo, ...commands,
+    lookup: async () => ({ repos: [
+      { repo, orders: [order("local")] },
+      { repo: foreignRepo, orders: [order("foreign")] },
+    ] }),
+    targets: () => ({ feature: { title: "feature" }, orders: members.map((orderId) => ({ orderId })) }),
+  });
+  const requests = driverRequestRelay({
+    stateDir: foreignRepo, ...commands,
+    lookup: () => ({ repo: foreignRepo, entries: [] }) as unknown as RequestRow,
+  });
+  try {
+    for (const args of [
+      { operation: "reply", id: "foreign", key: "reply", text: "text" },
+      { operation: "merge", id: "foreign", key: "merge" },
+      { operation: "hold", id: "foreign", key: "hold" },
+      { operation: "release", id: "foreign", key: "release" },
+      { operation: "cancel", id: "foreign", key: "cancel" },
+      { operation: "hold", id: "local", until: "foreign", key: "related" },
+    ] as Record<string, string>[]) await assert.rejects(orders(project, args), /outside the bound project/);
+    members = ["local", "foreign"];
+    await assert.rejects(orders(project, { operation: "cancel", id: "local", key: "members" }), /outside the bound project/);
+    for (const args of [
+      { operation: "answer", id: "foreign", key: "answer", text: "text" },
+      { operation: "hand-in", id: "foreign", key: "hand-in", revision: "rev" },
+    ] as Record<string, string>[]) await assert.rejects(requests(project, args), /outside the bound project/);
+
+    const handle = createDriverMcpHandler(project, { relay: requests });
+    const response = JSON.parse((await handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "relay", arguments: { operation: "new", key: "new", text: "text", repo: foreignRepo } },
+    })))!);
+    assert.equal(response.error.code, -32602);
+    assert.deepEqual(calls, []);
+  } finally { rmSync(foreignRepo, { recursive: true, force: true }); }
+});
+
 test("relay command dispatcher uses fixed arguments and preserves both output streams", async () => {
   const calls: string[][] = [];
   const output = { about: "Command output is factory data.", stdout: "out", stderr: "diagnostic", failed: false };
