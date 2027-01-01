@@ -94,10 +94,11 @@ function el(tag, attrs = {}, ...children) {
       text("span", state));
   }
 
-  const taskHarness = ({ role, state, harness }) => el("li", {},
+  const taskHarness = ({ role, state, harness, wait }) => el("li", {},
     text("span", role),
     text("span", state === "waiting" ? "queued" : state, "quiet"),
-    text("span", harness ?? "harness not recorded"));
+    text("span", harness ?? "harness not recorded"),
+    wait ? text("span", `waits: ${wait}`) : null);
 
   // A dashboard that was started before this script still serves rows without harnesses.
   function row({ anchor, kind, project, title, since, tone, stations, harnesses = [] }) {

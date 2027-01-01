@@ -385,6 +385,8 @@ test("a mixed project shows each task's harness and the Codex meter, and calls n
   const running = claimed(db, repo, "planned", "planner", 100);
   db.prepare("UPDATE attempts SET harness = 'claude-code' WHERE order_id = ?").run(running);
   claimed(db, repo, "built", "implementer", 0);
+  // The planner declares no alternate.
+  claimed(db, repo, "unable", "planner", 0);
   setWorkerHarness(db, repo, "codex");
   db.close();
 
@@ -414,14 +416,17 @@ test("a mixed project shows each task's harness and the Codex meter, and calls n
     { account: "personal", provider: "codex", readAt: null, windows: [], verdicts: [{ level: "slow" }] });
   assert.match(missing.shown, /reading not recorded.*no fresh, complete reading/);
   assert.doesNotMatch(missing.shown, /%/);
-  assert.deepEqual(
-    missing.snapshot.line.flatMap((row) => row.harnesses ?? []).toSorted((a, b) => a.role.localeCompare(b.role)),
-    [
-      { role: "implementer", state: "waiting", harness: "codex" },
-      { role: "planner", state: "running", harness: "claude-code" },
-    ],
-  );
+  const harnesses = missing.snapshot.line.flatMap((row) => row.harnesses ?? [])
+    .toSorted((a, b) => a.role.localeCompare(b.role) || a.state.localeCompare(b.state));
+  const wait = harnesses[2]?.wait;
+  assert.match(wait ?? "", /"planner" there: it declares no alternateHarness/);
+  assert.deepEqual(harnesses, [
+    { role: "implementer", state: "waiting", harness: "codex" },
+    { role: "planner", state: "running", harness: "claude-code" },
+    { role: "planner", state: "waiting", harness: "claude-code", wait },
+  ]);
   const rows = cardTexts(missing.floor);
+  assert.ok(rows.some((text) => text.includes(`plannerqueuedclaude-codewaits: ${wait}`)), rows.join("\n"));
   assert.ok(rows.some((text) => text.includes("plannerrunningclaude-code")), rows.join("\n"));
   assert.ok(rows.some((text) => text.includes("implementerqueuedcodex")), rows.join("\n"));
 

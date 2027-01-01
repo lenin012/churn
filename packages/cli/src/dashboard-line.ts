@@ -26,6 +26,8 @@ export interface LineOrder {
   foreman: object | null;
   /** A patch of the project home that waits for the owner. */
   homePatch?: object;
+  /** Why the queued task cannot start on the chosen harness. */
+  harnessWait?: string;
   /** In the order they were made. */
   tasks: Task[];
 }
@@ -90,8 +92,8 @@ export interface LineRow {
   anchor: string;
   /** Of every order of the row, also the merged and cancelled ones. */
   slugs: string[];
-  /** Of the running and queued tasks of a project that shows harnesses. */
-  harnesses?: { role: string; state: Task["state"]; harness: string | null }[];
+  /** Of the running and queued tasks of a project that shows harnesses. `wait` is the order's `harnessWait`. */
+  harnesses?: { role: string; state: Task["state"]; harness: string | null; wait?: string }[];
 }
 
 /** Every role that is not here builds. */
@@ -243,7 +245,9 @@ export function lineOf(repos: LineRepo[], requests: LineRequest[], groups: Itera
       const running = open.some((order) => order.foreman) ||
         Object.values(stations).some((station) => station.state === "running");
       const harnesses = members.flatMap((order) => order.tasks.flatMap(({ role, state, harness }) =>
-        harness === undefined ? [] : [{ role, state, harness }]));
+        harness === undefined
+          ? []
+          : [{ role, state, harness, ...(state !== "running" && order.harnessWait && { wait: order.harnessWait }) }]));
       rows.push({
         id,
         kind: feature ? "feature" : "order",

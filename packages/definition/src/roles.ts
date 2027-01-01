@@ -171,7 +171,7 @@ export function buildRoles(
         if (!isSwitchable({ name, kind }) || harness.type !== "claude-code")
           report(file, at, `only ${switchableRoles.map((r) => r.name).join(", ")} on claude-code take an alternateHarness`);
         if (alternate.type !== "codex") report(file, `${at}/type`, 'the alternate harness type must be "codex"');
-        if (alternate.model !== codexModels[kind])
+        if (codexModels[kind] && alternate.model !== codexModels[kind])
           report(file, `${at}/model`, `a Codex role of this kind runs ${codexModels[kind]}`);
         if (alternate.effort !== undefined && !codexEfforts.includes(alternate.effort))
           report(file, `${at}/effort`, `Codex's efforts are: ${codexEfforts.join(", ")}`);

@@ -470,6 +470,15 @@ for (const [name, change, file, path] of alternateCases) {
   });
 }
 
+test("an alternate harness of a kind that never runs on Codex has one error, which names no model", async () => {
+  const result = await load(addWorker("helper", "custom", alternate("gpt-6.1-terra"))(example));
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.problems.filter((p) => p.level === "error").map(({ file, path }) => [file, path]),
+    [["workers/helper/worker.md", plannerAt]],
+  );
+});
+
 test("a worker's hooks replace workerDefaults.hooks, and the factory's are added after", async () => {
   const at = (name: string) => `[{ format: claude-code, path: h/${name}, strict: false, onAsk: deny }]`;
   let files = replace(example, factory, "workerDefaults:\n", `hooks: ${at("factory")}\nworkerDefaults:\n`);

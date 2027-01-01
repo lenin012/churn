@@ -1067,7 +1067,7 @@ x-churn:
 
 A switch to Codex is refused while a switchable role of the factory declares no alternate or has a permission rule that Codex cannot enforce, such as a bare `Read`, and while the Codex home cannot be used. A switch changes only later starts: running work is never moved.
 
-`churn roster --json` shows the choice, the harness of each running and queued task, and a queued task's hold: for Codex with its window, reset and share used, which is `null` once the reading is stale. `harnessWait` on an order says why its factory cannot run the queued role on Codex. The dashboard lists the same harnesses under each row of the line, and shows an account's Codex meter on a card of its own, for an account that has a Codex worker, an alternate or a reading.
+`churn roster --json` shows the choice, the harness of each running and queued task, and a queued task's hold: for Codex with its window, reset and share used, which is `null` once the reading is stale. `harnessWait` on an order says why its factory cannot run the queued role on Codex. The dashboard lists the same harnesses, and that reason, under each row of the line, and shows an account's Codex meter on a card of its own, for an account that has a Codex worker, an alternate or a reading.
 
 After a reset, held work starts at the next `churn` command, such as an open roster. No timer restarts it, and neither does the dashboard, which writes nothing. The foreman, curator and lead run on a `pi` sign-in, whose allowance the factory does not read. With a side, it is the sign-in in the account's `piSignInDir`. Without one, it is the sign-in in `~/.pi/agent`.
 

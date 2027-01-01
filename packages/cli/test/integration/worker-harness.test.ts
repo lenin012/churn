@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import { claimTask, openDb } from "../../src/db.ts";
+import { order } from "../../src/order.ts";
 import { fakeModel } from "../fake.ts";
 import { codexHome, fake, installFakeCodex } from "../fake-codex.ts";
 import { pending, waking } from "../wait-state.ts";
@@ -396,7 +397,26 @@ test("work that the Claude allowance ended still says so", options, async () => 
   project("UPDATE attempts SET allowance = NULL WHERE attempt_id = ?", first.record.id);
 });
 
-// Last, because a registered home refuses the work from before it.
+test("work that the Claude allowance ended goes on with the plan after a switch", options, async () => {
+  usage(10);
+  await attempt("planner", "moved");
+  const leave = join(root, "leave-moved");
+  writeFileSync(leave, "");
+  const first = await attempt("implementer", "moved");
+  rmSync(leave);
+  project("UPDATE attempts SET allowance = '{}' WHERE attempt_id = ?", first.record.id);
+
+  status(["codex"]);
+  meter(10);
+  const { record, brief } = await attempt("implementer", "moved");
+  assert.equal(record.harness, "codex");
+  assert.ok(brief.includes(`The Claude allowance ended the attempt \`${first.record.id}\``), brief);
+  assert.match(brief, /The plan of moved\./);
+  project("UPDATE attempts SET allowance = NULL WHERE attempt_id = ?", first.record.id);
+  status(["claude-code"]);
+});
+
+// The rest is last, because a registered home refuses the work from before it.
 test("an order pinned to a factory without an alternate waits, and goes on after the switch back", options, async () => {
   const home = join(root, "home-factory");
   cpSync(join(repo, ".factory"), join(home, ".factory"), { recursive: true });
@@ -429,4 +449,36 @@ test("an order pinned to a factory without an alternate waits, and goes on after
   status(["claude-code"]);
   await settled("pinned");
   assert.deepEqual(attemptsOf("pinned").map((a) => a.harness), ["claude-code"]);
+});
+
+test("the copy of the home that a finished step leaves is not handed over as unfinished work", options, async () => {
+  usage(10);
+  meter(10);
+  const gate = join(root, "gate-patch");
+  writeFileSync(gate, "");
+  model.scripts.patch = (prompt) =>
+    prompt.includes("a new work order")
+      ? [
+        ["add_task", { role: "planner", brief: "Plan it." }],
+        ["add_task", { role: "implementer", brief: "Do it." }],
+        ["start_attempt", { task: 1 }],
+      ]
+      : attemptsOf("patch").length === 1 ? [["start_attempt", { task: 2 }]] : [];
+  const goal = join(root, "patch.goal");
+  writeFileSync(goal, "Adapt the factory.\n");
+  try {
+    await order({ title: "patch", goalFile: goal, repo, direct: true, homePatch: true });
+    await until(() => attemptsOf("patch")[0]?.terminal, "the planner");
+    status(["codex"]);
+  } finally {
+    rmSync(gate);
+  }
+  await until(
+    () => attemptsOf("patch")[1]?.ended_at && !pending("t/patch") && !waking("t/patch"),
+    "the implementer",
+  );
+  const [planned, built] = attemptsOf("patch");
+  assert.deepEqual([planned.harness, planned.outcome, built.harness], ["claude-code", "done", "codex"]);
+  assert.ok(existsSync(join(json(built.run_dir, "attempt.json").worktree, ".churn-home")));
+  assert.doesNotMatch(readFileSync(join(built.run_dir, "brief.md"), "utf8"), /The work is unfinished|uncommitted changes are/);
 });

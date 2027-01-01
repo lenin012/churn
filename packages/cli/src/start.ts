@@ -479,9 +479,12 @@ export async function launchAttempt(
     }
     const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
     const before = worktree.dirty ? previousAttempt(db, id) : undefined;
-    // Another harness than the last one cannot resume its session, so the brief says what it takes over.
-    const handover = before?.harness && before.harness !== role.harness.type && before.attemptId !== ended ? before : undefined;
-    if (handover) sections.unfinished = handoverSection(handover, role.harness.type);
+    // Another harness than the last one cannot resume its session, so the brief says what it takes over. After a passed
+    // task nothing is unfinished: the copy of the home alone makes the worktree dirty.
+    const handover = before?.harness && before.harness !== role.harness.type && before.taskState !== "passed"
+      ? before
+      : undefined;
+    if (handover && handover.attemptId !== ended) sections.unfinished = handoverSection(handover, role.harness.type);
     else if (ended) sections.unfinished = unfinishedSection(ended);
     let review: AttemptRecord["review"];
     const implementers = Object.values(definition.roles).filter((r) => r.kind === "implement").map((r) => r.name);
