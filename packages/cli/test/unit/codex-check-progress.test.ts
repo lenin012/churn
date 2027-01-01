@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { serve } from "../../src/codex-worker-actions.ts";
 import { RESPONSE_MS, TAIL_BYTES } from "../../src/codex-check-progress.ts";
 import { boundedCheckOutput, reportCheckFailure } from "../../src/check.ts";
-import { runCheck } from "../../src/checks.ts";
+import { passOrRun } from "../../src/checks.ts";
+import type { Db } from "../../src/db.ts";
 import { spawn } from "node:child_process";
 
 function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => void) {
@@ -74,21 +75,26 @@ test("removal returns its child result and cancellation suppresses it", () => {
 
 test("runner streams reach the log and callback while the failure hint uses stdout", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "churn-runner-"));
-  const log = join(dir, "check.log");
+  const log = join(dir, "unit.log");
   const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), stdio: [],
     pid: undefined, exitCode: null, signalCode: null });
   const chunks: string[] = [];
   const diagnostic: string[] = [];
   t.mock.method(process.stdout, "write", ((chunk: string | Uint8Array) => { diagnostic.push(chunk.toString()); return true; }) as typeof process.stdout.write);
   try {
-    const result = runCheck({ name: "unit", run: "test", timeoutMinutes: 1, required: true }, dir, log, {}, {
-      launch: (() => child) as unknown as typeof spawn,
+    const db = { prepare: () => ({ get: () => undefined }) } as unknown as Db;
+    const result = passOrRun(db, "attempt", { name: "unit", run: "test", timeoutMinutes: 1, required: true }, {
+      worktree: dir, runDir: dir, tree: "tree", logDir: dir, env: {},
       onChunk: (chunk) => { chunks.push(chunk.toString()); assert.match(readFileSync(log, "utf8"), new RegExp(chunk.toString())); },
+    }, {
+      treeOf: () => "tree",
+      snapshot: () => [new Map(), new Map()],
+      launch: (() => child) as unknown as typeof spawn,
     });
     child.stdout.emit("data", Buffer.from("stdout chunk\n"));
     child.stderr.emit("data", Buffer.from("stderr chunk\n"));
     child.emit("close", 1);
-    assert.equal((await result).passed, false);
+    assert.equal((await result)[0]!.passed, false);
     assert.deepEqual(chunks, ["stdout chunk\n", "stderr chunk\n"]);
     assert.match(readFileSync(log, "utf8"), /stdout chunk\nstderr chunk\nchurn: a check gets only a short environment/);
     assert.match(diagnostic.join(""), /churn: a check gets only a short environment/);

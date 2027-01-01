@@ -105,10 +105,11 @@ function trackedSnapshot(worktree: string, runDir: string) {
 export async function guardedRunCheck(
   check: Check, worktree: string, runDir: string, logPath: string, env: NodeJS.ProcessEnv,
   options: Parameters<typeof runCheck>[4] = {},
+  snapshot = trackedSnapshot,
 ) {
-  const before = trackedSnapshot(worktree, runDir);
+  const before = snapshot(worktree, runDir);
   const result = await runCheck(check, worktree, logPath, env, options);
-  const after = trackedSnapshot(worktree, runDir);
+  const after = snapshot(worktree, runDir);
   const changed = new Set<string>();
   for (let i = 0; i < before.length; i++) {
     for (const path of new Set([...before[i]!.keys(), ...after[i]!.keys()])) {
@@ -303,6 +304,11 @@ export async function passOrRun(
     onStart?: (pid: number) => void | Promise<void>;
     checkIn?: { minutes: number; notify: (elapsedMs: number, signal: AbortSignal) => Promise<void> };
   },
+  { treeOf = filesTree, snapshot = trackedSnapshot, launch = spawn }: {
+    treeOf?: typeof filesTree;
+    snapshot?: typeof trackedSnapshot;
+    launch?: typeof spawn;
+  } = {},
 ) {
   // A worker never runs the whole command of a `runFiles` check.
   if (!files !== !check.runFiles) throw new Error(`${check.name} ${files ? "takes no" : "needs a selection of"} files`);
@@ -324,11 +330,11 @@ export async function passOrRun(
     const named = files && missing.map(({ file }) => file!);
     const logPath = join(logDir, logName(check.name, named));
     // An earlier check may have changed the files.
-    const heldBefore = filesTree(worktree, runDir) === tree;
+    const heldBefore = treeOf(worktree, runDir) === tree;
     const header = named && `tree ${tree}\nfiles ${JSON.stringify(named)}\n`;
-    const ran = await guardedRunCheck(check, worktree, runDir, logPath, env, { files: named, header, quiet, onStart, checkIn, onChunk });
+    const ran = await guardedRunCheck(check, worktree, runDir, logPath, env, { files: named, header, quiet, onStart, checkIn, onChunk, launch }, snapshot);
     run = { ...ran, logPath, ranAt: new Date().toISOString() };
-    held = ran.passed && heldBefore && filesTree(worktree, runDir) === tree;
+    held = ran.passed && heldBefore && treeOf(worktree, runDir) === tree;
     if (quiet && "mutationReason" in ran) console.log(ran.mutationReason);
   }
   const cached = found.length - missing.length;
