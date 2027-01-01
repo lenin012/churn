@@ -86,6 +86,7 @@
       "additionalProperties": false,
       "properties": {
         "model": { "type": "string", "pattern": "^[^\\s-]\\S*$" },
+        "codexModel": { "type": "string", "pattern": "^[^\\s-]\\S*$" },
         "settings": {
           "type": "object",
           "properties": {

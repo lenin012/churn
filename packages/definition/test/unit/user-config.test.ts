@@ -321,6 +321,7 @@ test("driver settings and dropped variables load as written", async (t) => {
   const dir = await temporary(t);
   const driver = {
     model: "opus",
+    codexModel: "gpt-example",
     settings: {
       statusLine: { type: "command", command: "status", padding: 0 },
       hooks: { Stop: [{ hooks: [{ type: "command", command: "done" }] }], PostModelSwitch: [] },
@@ -333,6 +334,8 @@ test("driver settings and dropped variables load as written", async (t) => {
   const config = await loadUserConfig(dir);
   assert.deepEqual(config.driver, driver);
   assert.deepEqual(config.accounts.personal, { env: {}, secretEnv: {}, dropEnv });
+  await writeFile(join(dir, "config.yaml"), JSON.stringify({ driver: { model: driver.model } }));
+  assert.deepEqual((await loadUserConfig(dir)).driver, { model: "opus" });
 });
 
 async function assertRefused(dir: string, text: string, diagnostic: RegExp): Promise<void> {
@@ -392,6 +395,10 @@ test("malformed driver settings and dropEnv entries are refused without their va
   const cases: [text: string, diagnostic: RegExp][] = [
     ['driver: { model: " " }', /\/driver\/model /],
     ['driver: { model: "-sesame" }', /\/driver\/model /],
+    ['driver: { codexModel: "" }', /\/driver\/codexModel /],
+    ['driver: { codexModel: "sesame value" }', /\/driver\/codexModel /],
+    ['driver: { codexModel: "-sesame" }', /\/driver\/codexModel /],
+    ["driver: { codexModel: [sesame] }", /\/driver\/codexModel /],
     ["driver: { extra: sesame }", /\/driver\/extra unknown key/],
     ["driver: { settings: sesame }", /\/driver\/settings must be object/],
     ["driver: { settings: { statusLine: sesame } }", /\/driver\/settings\/statusLine /],
