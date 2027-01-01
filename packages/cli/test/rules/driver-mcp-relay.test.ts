@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDriverMcpHandler, driverRelayReplay, driverRequestRelay } from "../../src/driver-mcp.ts";
+import type { RequestRow } from "../../src/db.ts";
+
+test("request relay passes command arguments, isolates text, and propagates refusals", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "driver-relay-test-"));
+  const repo = process.cwd();
+  const project = { repo } as Parameters<ReturnType<typeof driverRequestRelay>>[0];
+  const calls: unknown[] = [];
+  let refuse = false;
+  const record = (value: unknown) => { calls.push(value); if (refuse) throw new Error("command refused"); };
+  const relay = driverRequestRelay({
+    stateDir: dir,
+    lookup: () => ({ repo, entries: [] }) as unknown as RequestRow,
+    newRequest: async (options) => { record({ ...options, textFile: readFileSync(options.textFile, "utf8") }); },
+    answer: async (id, file, options) => { record({ id, text: readFileSync(file, "utf8"), options }); },
+    handIn: async (id, options) => { record({ id, options }); },
+  });
+  try {
+    await relay(project, { operation: "new", key: " key ", text: "request" });
+    await relay(project, { operation: "answer", key: " key ", id: "r", text: "answer", revision: "rev" });
+    await relay(project, { operation: "hand-in", key: " key ", id: "r", revision: "rev" });
+    assert.deepEqual(calls, [
+      { textFile: "request", repo, external: true, key: " key " },
+      { id: "r", text: "answer", options: { repo, ifCurrent: "rev", key: " key " } },
+      { id: "r", options: { repo, ifCurrent: "rev", key: " key " } },
+    ]);
+    refuse = true;
+    for (const args of [
+      { operation: "new", key: "k", text: "x" },
+      { operation: "answer", key: "k", id: "r", text: "x" },
+      { operation: "hand-in", key: "k", id: "r", revision: "rev" },
+    ] as Record<string, string>[]) await assert.rejects(relay(project, args), /command refused/);
+    const foreign = driverRequestRelay({ stateDir: dir, lookup: () => ({ repo: dir, entries: [] }) as unknown as RequestRow,
+      newRequest: async () => {}, answer: async () => { throw new Error("called"); }, handIn: async () => { throw new Error("called"); } });
+    await assert.rejects(foreign(project, { operation: "answer", key: "k", id: "r", text: "x" }), /outside the bound project/);
+    await assert.rejects(foreign(project, { operation: "hand-in", key: "k", id: "r", revision: "rev" }), /outside the bound project/);
+    assert.equal(existsSync(join(dir, "text")), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("relay replay shares overlapping and completed actions and retries refusals", async () => {
+  const replay = driverRelayReplay<string>();
+  for (const operation of ["merge", "hold", "release", "cancel"]) {
+    let calls = 0;
+    const run = async () => { calls++; return operation; };
+    const first = replay(operation, "key", run);
+    assert.strictEqual(replay(operation, "key", run), first);
+    assert.equal(await first, operation);
+    assert.equal(await replay(operation, "key", run), operation);
+    assert.equal(calls, 1);
+    await assert.rejects(replay(operation, "retry", async () => { throw new Error("refused"); }), /refused/);
+    assert.equal(await replay(operation, "retry", run), operation);
+    assert.equal(calls, 2);
+  }
+  const fresh = driverRelayReplay<string>();
+  assert.equal(await fresh("merge", "key", async () => "fresh"), "fresh");
+});
+
+test("relay accepts only the fields of a known operation before dispatch", async () => {
+  const project = { repo: "/project" } as Parameters<typeof createDriverMcpHandler>[0];
+  const calls: object[] = [];
+  const handle = createDriverMcpHandler(project, { relay: (_project, args) => { calls.push(args); return args; } });
+  const send = async (args: object) => JSON.parse((await handle(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "relay", arguments: args },
+  })))!);
+  const valid = [
+    { operation: "new", key: "k", text: "request" },
+    { operation: "answer", key: "k", id: "r", text: "answer", revision: "rev" },
+    { operation: "hand-in", key: "k", id: "r", revision: "rev" },
+    { operation: "reply", key: "k", id: "o", text: "reply" },
+    { operation: "merge", key: "k", id: "o" },
+    { operation: "hold", key: "k", id: "o", until: "other" },
+    { operation: "release", key: "k", id: "o" },
+    { operation: "cancel", key: "k", id: "o", confirm: true },
+  ];
+  for (const args of valid) assert.deepEqual(JSON.parse((await send(args)).result.content[0].text), args);
+  for (const args of [
+    { operation: "unknown", key: "k" }, { operation: "__proto__", key: "k" }, { operation: "new", key: " ", text: "x" },
+    { operation: "new", key: "k", text: "x", origin: "owner" },
+    { operation: "new", key: "k", text: "x", id: "r" },
+    { operation: "hand-in", key: "k", id: "r" },
+    { operation: "merge", key: "k", id: "o", text: "x" },
+    { operation: "cancel", key: "k", id: "o", confirm: "yes" },
+  ]) assert.equal((await send(args)).error.code, -32602);
+  assert.equal(calls.length, valid.length);
+});

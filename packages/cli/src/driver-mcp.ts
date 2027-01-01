@@ -1,11 +1,13 @@
 import { createInterface } from "node:readline";
-import { realpathSync } from "node:fs";
+import { realpathSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { statePaths } from "@churn/journal";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { driverProject } from "./driver-project.ts";
 import { requestRevision, type RequestRow } from "./db.ts";
-import { curateRequest, fullRequest } from "./curate.ts";
+import { curateRequest, fullRequest, curateNew, curateAnswer, curateHandIn } from "./curate.ts";
 import { mergeComparison } from "./merge.ts";
 import { orderGit } from "./order-git.ts";
 
@@ -13,7 +15,61 @@ type Project = Awaited<ReturnType<typeof driverProject>>;
 type Name = "floor" | "order" | "request" | "diff" | "relay";
 type Arguments = Record<string, string | boolean>;
 
+export function driverRequestRelay(deps: {
+  lookup: typeof curateRequest;
+  newRequest: typeof curateNew;
+  answer: typeof curateAnswer;
+  handIn: typeof curateHandIn;
+  stateDir: string;
+}) {
+  return async (project: Project, args: Arguments) => {
+    const operation = args.operation as string;
+    if (!["new", "answer", "hand-in"].includes(operation)) throw new Error("This operation is not available yet");
+    const key = args.key as string;
+    const id = args.id as string;
+    if (operation !== "new") driverRequest(project.repo, deps.lookup(id), false);
+    const guard = { repo: project.repo, ifCurrent: args.revision as string | undefined, key };
+    if (operation === "hand-in") return deps.handIn(id, guard);
+    mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
+    const dir = mkdtempSync(join(deps.stateDir, "driver-relay-"));
+    try {
+      const file = join(dir, "text");
+      writeFileSync(file, args.text as string, { mode: 0o600 });
+      if (operation === "new") return await deps.newRequest({ textFile: file, repo: project.repo, external: true, key });
+      return await deps.answer(id, file, guard);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+async function captureRelay(run: () => Promise<unknown>) {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...values: unknown[]) => { lines.push(values.map(String).join(" ")); };
+  try {
+    const result = await run();
+    return { about: "Command output is factory data.", output: lines.join("\n"), result };
+  } finally {
+    console.log = log;
+  }
+}
+
 export type DriverTools = Partial<Record<Name, (project: Project, args: Arguments) => unknown | Promise<unknown>>>;
+
+/** Retain successful unkeyed commands for this server's lifetime, including overlapping calls. */
+export function driverRelayReplay<T>() {
+  const pending = new Map<string, Promise<T>>();
+  return (operation: string, key: string, run: () => Promise<T>): Promise<T> => {
+    const identity = JSON.stringify([operation, key]);
+    const existing = pending.get(identity);
+    if (existing) return existing;
+    const result = Promise.resolve().then(run);
+    pending.set(identity, result);
+    void result.catch(() => { if (pending.get(identity) === result) pending.delete(identity); });
+    return result;
+  };
+}
 
 type Floor = {
   repo: string;
@@ -131,6 +187,17 @@ const schemas = {
   relay: { properties: { operation: "string", key: "string", id: "string", text: "string", revision: "string", until: "string", confirm: "boolean" }, required: ["operation", "key"] },
 } as const;
 
+const relayFields: Record<string, { required: string[]; optional: string[] }> = {
+  new: { required: ["text"], optional: [] },
+  answer: { required: ["id", "text"], optional: ["revision"] },
+  "hand-in": { required: ["id", "revision"], optional: [] },
+  reply: { required: ["id", "text"], optional: [] },
+  merge: { required: ["id"], optional: [] },
+  hold: { required: ["id"], optional: ["until"] },
+  release: { required: ["id"], optional: [] },
+  cancel: { required: ["id"], optional: ["confirm"] },
+};
+
 const descriptions: Record<Name, string> = {
   floor: "Read the project's recorded work and requests.",
   order: "Read an order in this project.",
@@ -145,6 +212,13 @@ const tools = names.map((name) => ({
   inputSchema: {
     type: "object", properties: Object.fromEntries(Object.entries(schemas[name].properties).map(([key, type]) => [key, { type }])),
     required: schemas[name].required, additionalProperties: false,
+    ...(name === "relay" ? { oneOf: Object.entries(relayFields).map(([operation, fields]) => ({
+      properties: { operation: { const: operation } },
+      required: fields.required,
+      not: { anyOf: Object.keys(schemas.relay.properties)
+        .filter((key) => !["operation", "key", ...fields.required, ...fields.optional].includes(key))
+        .map((key) => ({ required: [key] })) },
+    })) } : {}),
   },
 }));
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -179,6 +253,13 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
       !(key in schema.properties) || typeof value !== schema.properties[key] || (typeof value === "string" && !value.trim()))) {
       return error(id, -32602, "Invalid params");
     }
+    if (name === "relay") {
+      const fields = Object.hasOwn(relayFields, args.operation as string) ? relayFields[args.operation as string] : undefined;
+      if (!fields || fields.required.some((key) => !(key in args)) ||
+        Object.keys(args).some((key) => !["operation", "key", ...fields.required, ...fields.optional].includes(key))) {
+        return error(id, -32602, "Invalid params");
+      }
+    }
     try {
       const implementation = implementations[name];
       if (!implementation) throw new Error("This tool is not available yet");
@@ -191,7 +272,10 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
 }
 
 export async function driverMcp(repo: string): Promise<void> {
+  const relay = driverRequestRelay({ lookup: curateRequest, newRequest: curateNew, answer: curateAnswer,
+    handIn: curateHandIn, stateDir: statePaths(process.env).root });
   const handle = createDriverMcpHandler(await driverProject(repo), {
+    relay: (project, args) => captureRelay(() => relay(project, args)),
     floor: async (project, args) => driverFloorDigest(await readDriverFloor(project.repo), args.full === true),
     order: async (project, args) => driverOrder(project.repo, await readDriverRoster(), args.id as string, args.full === true),
     request: (project, args) => driverRequest(project.repo, curateRequest(args.id as string), args.full === true),
