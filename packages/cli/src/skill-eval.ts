@@ -1,4 +1,7 @@
 import { parseArgs } from "node:util";
+import { join } from "node:path";
+import { statePaths } from "@churn/journal";
+import { loadScenarios, previewSkillDelivery, resolveSkillEvalInput } from "./skill-eval-input.ts";
 
 export interface SkillEvalArgs {
   skill: string;
@@ -41,4 +44,43 @@ export function parseSkillEvalArgs(args: string[]): SkillEvalArgs {
     skill: positionals[0], repo: values.repo, role: values.role ?? "implementer", scenarios, repeats,
     yes: values.yes ?? false, json: values.json ?? false, writeScenarios: values["write-scenarios"] ?? false,
   };
+}
+
+/** Resolve the complete preview before a consented phase starts any work. */
+export async function previewSkillEval(args: SkillEvalArgs, boundaries: {
+  resolve?: typeof resolveSkillEvalInput;
+  scenarios?: typeof loadScenarios;
+  state?: string;
+} = {}) {
+  const input = await (boundaries.resolve ?? resolveSkillEvalInput)(args.repo, args.skill, args.role);
+  const state = boundaries.state ?? statePaths(process.env, input.factory.definition.id).root;
+  const delivery = previewSkillDelivery(input.factory, input, join(state, "skill-eval", "preview-run"));
+  const scenarios = await (boundaries.scenarios ?? loadScenarios)(state, args.skill, input.repo, input.factory.definition);
+  const trials = scenarios === undefined ? 0 : scenarios.length * 2 * args.repeats;
+  if (!Number.isSafeInteger(trials)) throw new Error("trial count exceeds the safe integer limit");
+  const reviews = input.role.permissions.access === "write" ? trials : 0;
+  return { input, delivery, scenarios, trials, reviews };
+}
+
+export function renderSkillEvalPreview(preview: Awaited<ReturnType<typeof previewSkillEval>>): string {
+  const lines = [`Skill: ${preview.input.candidate.name} (${preview.input.placement})`,
+    `Recipients: ${preview.input.recipients.join(", ") || "none"}`];
+  for (const item of preview.delivery) {
+    lines.push(`${item.recipient}: ${item.harness}, ${item.delivery}`,
+      ...item.paths.map((path) => `  ${path}`),
+      `  Estimated tokens: ${item.estimate.alwaysCarried} always carried; ${item.estimate.onRead} on read`,
+      `  ${item.estimate.approximation}`);
+  }
+  if (preview.scenarios === undefined) {
+    lines.push("No scenario set exists. Use --write-scenarios for one read-only generation run.");
+  } else {
+    lines.push("Scenarios:");
+    for (const scenario of preview.scenarios) {
+      lines.push(`  ${scenario.id}: ${scenario.title} (${scenario.kind})`,
+        `    Commit: ${scenario.commit}; checks: ${Object.keys(scenario.checks).join(", ") || "none"}`,
+        `    Brief: ${scenario.brief}`);
+    }
+    lines.push(`Planned: ${preview.trials} trials; ${preview.reviews} review opportunities.`);
+  }
+  return lines.join("\n");
 }
