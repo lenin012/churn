@@ -4,7 +4,7 @@ import { mainCheckoutOf } from "./driver-project.ts";
 export const defaultBacklogPath = "docs/plan/BACKLOG.md";
 export type BacklogSnapshot = { path: string; commit: string; text: string };
 export type BacklogEntry = { ref: string; title: string; markdown: string; line: number };
-type Git = (args: string[], options: { encoding: "utf8"; maxBuffer: number; env: NodeJS.ProcessEnv; stdio: ["ignore", "pipe", "pipe"] }) => string;
+type Git = (args: string[], options: { maxBuffer: number; env: NodeJS.ProcessEnv; stdio: ["ignore", "pipe", "pipe"] }) => Buffer;
 
 export function validateBacklogPath(path: string): void {
   if (!path || /^[A-Za-z]:/.test(path) || /[\\\x00-\x1f\x7f:~^?*\[\]]/.test(path) ||
@@ -17,15 +17,15 @@ export function readBacklogSnapshot(dir: string, path = defaultBacklogPath, git:
   checkout: (dir: string) => string = mainCheckoutOf): BacklogSnapshot {
   validateBacklogPath(path);
   const repo = checkout(dir);
-  const options = { encoding: "utf8" as const, maxBuffer: Infinity, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+  const options = { maxBuffer: Infinity, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
     stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
   const run = (...args: string[]) => git(["-C", repo, ...args], options);
   let commit: string;
-  try { commit = run("rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").trim(); }
+  try { commit = run("rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").toString("utf8").trim(); }
   catch { throw new Error(`cannot resolve committed HEAD for ${path}`); }
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) throw new Error(`invalid committed HEAD for ${path}`);
   let tree: string;
-  try { tree = run("--literal-pathspecs", "ls-tree", "-z", commit, "--", path); }
+  try { tree = run("--literal-pathspecs", "ls-tree", "-z", commit, "--", path).toString("utf8"); }
   catch { throw new Error(`cannot read committed tree for ${path}`); }
   const match = /^(\d{6}) (\w+) ([0-9a-f]+)\t([^\0]+)\0$/.exec(tree);
   if (!match || match[4] !== path) throw new Error(`committed backlog path ${path} is missing or unreadable`);
@@ -35,7 +35,7 @@ export function readBacklogSnapshot(dir: string, path = defaultBacklogPath, git:
   }
   if (match[2] !== "blob") throw new Error(`committed backlog path ${path} is not a regular blob`);
   let text: string;
-  try { text = run("cat-file", "blob", match[3]!); }
+  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(run("cat-file", "blob", match[3]!)); }
   catch { throw new Error(`cannot read committed blob for ${path} at ${commit}`); }
   return { path, commit, text };
 }
@@ -60,13 +60,16 @@ export function parseBacklog(snapshot: BacklogSnapshot): BacklogEntry[] {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = content(lines[i]!);
-    const heading = /^## (.+?)\s*#*\s*$/.exec(line);
-    if (heading) { finish(i); section = heading[1]!; continue; }
+    const heading = /^##(?:\s+(.*?)\s*#*\s*)?$/.exec(line);
+    if (heading) { finish(i); section = heading[1] ?? ""; continue; }
     if (/^###(?:\s|$)/.test(line)) { finish(i); continue; }
-    if (!/^\d+[.)](?:\s|$)/.test(line)) continue;
+    if (!/^\d+[.)](?:\s|$)/.test(line)) {
+      if (current && line.trim() && !/^\s/.test(line) && i > current.start + 1 && !content(lines[i - 1]!).trim()) finish(i);
+      continue;
+    }
     finish(i);
     const entry = /^\d+\.\s+\*\*(.+?)\*\*(?:\s|$)/.exec(line);
-    if (!section || !entry) throw new Error(`${snapshot.path}:${i + 1}: malformed backlog entry`);
+    if (section === undefined || !entry) throw new Error(`${snapshot.path}:${i + 1}: malformed backlog entry`);
     const sectionSlug = slug(section);
     const titleSlug = slug(entry[1]!);
     if (!sectionSlug || !titleSlug) throw new Error(`${snapshot.path}:${i + 1}: empty backlog reference component`);

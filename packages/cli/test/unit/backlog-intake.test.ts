@@ -62,6 +62,13 @@ test("malformed entries, empty slugs and collisions identify their locations", (
   assert.throws(() => parseBacklog({ ...snapshot, text: "## Product\n1. missing title\n" }), /docs\/backlog.md:2.*malformed/);
   assert.throws(() => parseBacklog({ ...snapshot, text: "## !!!\n1. **Title**\n" }), /:2.*empty/);
   assert.throws(() => parseBacklog({ ...snapshot, text: "## Product\n1. **Same!**\n2. **Same?**\n" }), /:2 and docs\/backlog.md:3.*duplicate/);
+  assert.throws(() => parseBacklog({ ...snapshot, text: "## Product\n1. **First.**\n##\n2. **Second.**\n" }), /:4.*empty/);
+});
+
+test("standalone blocks end entries while indented continuations retain interior blanks", () => {
+  const entries = parseBacklog({ ...snapshot, text: "## Product\n1. **First.**\n   detail\n\n   continuation\n\nThis paragraph introduces the next group.\n\n### Next\n2. **Second.**\n" });
+  assert.equal(entries[0]!.markdown, "1. **First.**\n   detail\n\n   continuation");
+  assert.equal(entries[1]!.ref, "product:second");
 });
 
 test("paths are literal repository-relative paths", () => {
@@ -76,9 +83,10 @@ test("snapshot reads one pinned commit with lazy fetch disabled", () => {
   const git = (args: string[], options: { env: NodeJS.ProcessEnv }) => {
     calls.push(args);
     assert.equal(options.env.GIT_NO_LAZY_FETCH, "1");
-    if (args.includes("rev-parse")) return `${commit}\n`;
-    if (args.includes("ls-tree")) return `100644 blob ${blob}\tdocs/backlog.md\0`;
-    return text;
+    assert.equal(options.env.GIT_NO_REPLACE_OBJECTS, "1");
+    if (args.includes("rev-parse")) return Buffer.from(`${commit}\n`);
+    if (args.includes("ls-tree")) return Buffer.from(`100644 blob ${blob}\tdocs/backlog.md\0`);
+    return Buffer.from(text);
   };
   assert.deepEqual(readBacklogSnapshot("/linked", "docs/backlog.md", git, () => "/main"), snapshot);
   assert.equal(calls.filter((args) => args.includes("rev-parse")).length, 1);
@@ -89,10 +97,19 @@ test("snapshot reads one pinned commit with lazy fetch disabled", () => {
 test("snapshot reports missing and non-regular paths and unreadable blobs", () => {
   for (const [tree, error] of [["", /missing/], [`040000 tree ${blob}\tdocs/backlog.md\0`, /directory/], [`120000 blob ${blob}\tdocs/backlog.md\0`, /symlink/], [`160000 commit ${blob}\tdocs/backlog.md\0`, /submodule/], [`100644 blob ${blob}\tdocs/backlog.md\0`, /cannot read committed blob/]] as const) {
     const git = (args: string[]) => {
-      if (args.includes("rev-parse")) return commit;
-      if (args.includes("ls-tree")) return tree;
+      if (args.includes("rev-parse")) return Buffer.from(commit);
+      if (args.includes("ls-tree")) return Buffer.from(tree);
       throw new Error("missing blob");
     };
     assert.throws(() => readBacklogSnapshot("/repo", "docs/backlog.md", git, () => "/repo"), (err: Error) => error.test(err.message) && err.message.includes("docs/backlog.md"));
   }
+});
+
+test("snapshot rejects invalid UTF-8 in committed blobs", () => {
+  const git = (args: string[]) => {
+    if (args.includes("rev-parse")) return Buffer.from(commit);
+    if (args.includes("ls-tree")) return Buffer.from(`100644 blob ${blob}\tdocs/backlog.md\0`);
+    return Buffer.concat([Buffer.from("## Product\n1. **First.** "), Buffer.from([0xff])]);
+  };
+  assert.throws(() => readBacklogSnapshot("/repo", "docs/backlog.md", git, () => "/repo"), /cannot read committed blob.*docs\/backlog.md/);
 });
