@@ -83,6 +83,7 @@ test("legacy driver-only databases migrate and Codex observations retain their i
     recordDriverSession(old, { repo, sessionId: "same", startedAt: at(1), transcriptPath: transcript });
     old.exec("DROP TABLE codex_driver_sessions");
     old.exec("DROP TABLE task_replacements");
+    old.exec("DROP TRIGGER hold_coverage_on_order; DROP TABLE hold_intervals; DROP TABLE hold_coverage");
     const codexMigration = migrations.findIndex((migration) => migration.includes("CREATE TABLE codex_driver_sessions"));
     assert.notEqual(codexMigration, -1);
     old.prepare("UPDATE schema_version SET version = ?").run(codexMigration);

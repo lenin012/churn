@@ -516,9 +516,12 @@ export function landing(
       git.refs = refs;
       db.exec(`PRAGMA foreign_keys = OFF; ATTACH '${file}' AS killed`);
       const tables = all("SELECT name FROM killed.sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
+      db.exec('DELETE FROM hold_coverage');
       for (const { name } of tables) {
+        if (name === "hold_coverage") continue;
         db.exec(`DELETE FROM main."${name}"; INSERT INTO main."${name}" SELECT * FROM killed."${name}"`);
       }
+      db.exec('DELETE FROM hold_coverage; INSERT INTO hold_coverage SELECT * FROM killed.hold_coverage');
       db.exec("DETACH killed; PRAGMA foreign_keys = ON");
       const pid = newPid();
       live.delete(pid);
