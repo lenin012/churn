@@ -136,6 +136,22 @@ test("launches a write role on Terra, with its one-file diffs", async () => {
   assert.match(rules.allow[0], /^Bash\(git --no-pager .* -- a\.ts\)$/);
 });
 
+test("describes git moves only for a write role with the exact grant", async () => {
+  for (const [access, allow, eligible] of [
+    ["write", ["Bash(git mv *)"], true],
+    ["write", ["Bash(git *)"], false],
+    ["write", [], false],
+    ["read", ["Bash(git mv *)"], false],
+  ] as const) {
+    const box = sandbox({ ...writer, permissions: { ...writer.permissions, access, allow: [...allow] } });
+    const text = instructionsOf((await box.adapter.prepare(box.request)).argv);
+    assert.equal(text.includes("`git mv <from> <to>`"), eligible);
+    assert.equal(text.includes("`git mv -- <from> <to>`"), eligible);
+    assert.equal(text.includes("exactly two plain, unprotected worktree paths"), eligible);
+    assert.equal(text.includes("Change files only with `apply_patch`."), access === "write" && !eligible);
+  }
+});
+
 test("says which setup commands have run, and that they cannot run again", async () => {
   const said = async (setupCommands: string[]) => {
     const box = sandbox({ ...writer, setupCommands });

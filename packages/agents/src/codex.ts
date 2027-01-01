@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 import type { AnnouncedSession, LateSessionAdapter, Role, Side } from "@churn/contracts";
 import { fileDiffRules } from "./claude-code.ts";
 import { readCodexDirection } from "./codex-direction.ts";
-import { actionTools, type HookRules, hookSettings, isShellRule, sandboxSettings, unknownRules } from "./codex-hook.ts";
+import { actionTools, canGitMove, type HookRules, hookSettings, isShellRule, sandboxSettings, unknownRules } from "./codex-hook.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -113,7 +113,9 @@ function instructions(role: Role, diffs: boolean, skills: string[], tools: strin
       "a wildcard that may lead out of the worktree, a recursive read (such as `find`, `rg`, `grep` or `ls -R`) " +
       "of a folder that holds a protected path, and any other command. " +
       "A pipe or chain is judged part by part, and if one part may not run, none of it runs.",
-    ...(access === "write" ? ["Change files only with `apply_patch`."] : []),
+    ...(access === "write" ? [canGitMove(role.permissions)
+      ? "Change files with `apply_patch`. You may also use `git mv <from> <to>` or `git mv -- <from> <to>` with exactly two plain, unprotected worktree paths."
+      : "Change files only with `apply_patch`."] : []),
     churn,
     ...(role.setupCommands.length
       ? [
