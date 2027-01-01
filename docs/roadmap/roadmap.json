@@ -68,22 +68,6 @@
   ],
   "items": [
     {
-      "id": "skill-eval",
-      "title": "A skill is evaluated before a factory takes it",
-      "stage": "running",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "2 to 4 h",
-      "summary": "Estimate: 2 to 4 h. `churn skill-eval <skill folder> --repo <path>` shows how each harness would deliver a skill, runs scenarios for the chosen role with and without it in throwaway worktrees, and gives an assessment from the measured runs: tokens, list price, minutes, outcome, checks and a blind reviewer's findings. Nothing runs without `--write-scenarios` or `--yes`.",
-      "detail": "Why it is here: The owner asked for it on 2027-01-01: a user who is not sure whether a skill improves their setup gets an assessment backed by numbers. A skill is added on judgement today, and each one costs tokens on every launch of the roles that take it. Why this estimate: Five slices: the scenario files and the offline preview, a role run outside a work order, the paired measures, the assessment, and the command. Its run machinery serves the role benchmark later. Sent on 2027-01-01; the first live evaluation is the owner's, after an update.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "foreman-session-limit",
       "title": "A foreman's session does not outgrow its model",
       "stage": "later",
