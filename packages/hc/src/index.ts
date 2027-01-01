@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HcError, type HcDriver, type HcEvent, type HcTerminal } from "@churn/contracts";
 
@@ -86,8 +87,7 @@ function connect([file, ...args]: string[], env: NodeJS.ProcessEnv | undefined) 
       throw new HcError("disconnected", `cannot start ${file}: ${error instanceof Error ? error.message : String(error)}`);
     }
   })();
-  child.stdin.on("error", () => {});
-  const lines = createInterface({ input: child.stdout });
+  const lines = createInterface({ input: child.stdout ?? new PassThrough() });
   let started = false;
   const startup = new Promise<HcError | undefined>((resolve) => {
     child.once("spawn", () => { started = true; resolve(undefined); });
@@ -98,8 +98,9 @@ function connect([file, ...args]: string[], env: NodeJS.ProcessEnv | undefined) 
       }
     });
   });
+  child.stdin?.on("error", () => {});
   const write = (id: number, method: string, params: object) =>
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    child.stdin?.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
   return { child, lines, write, startup };
 }
 
@@ -130,7 +131,7 @@ function openCalls(command: string[], env: NodeJS.ProcessEnv | undefined, closed
     return opened;
   }
 
-  closed.addEventListener("abort", () => connection?.child.stdin.end());
+  closed.addEventListener("abort", () => connection?.child.stdin?.end());
 
   return async <T>(method: string, params: object): Promise<T> => {
     await restartDelay;

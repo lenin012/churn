@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { HcError } from "@churn/contracts";
 import { createHcDriver } from "../../src/index.ts";
 
-function fixture(t: TestContext, spawnFailure?: Error) {
+function fixture(t: TestContext, spawnFailure?: Error, nullPipes = false) {
   const original = childProcess.spawn;
   const children: ReturnType<typeof makeChild>[] = [];
   const spawned = new EventEmitter();
@@ -19,6 +19,10 @@ function fixture(t: TestContext, spawnFailure?: Error) {
   Object.assign(childProcess, { spawn() {
     if (spawnFailure) throw spawnFailure;
     const child = makeChild();
+    if (nullPipes) {
+      Object.assign(child, { stdin: null, stdout: null });
+      process.nextTick(() => child.emit("error", new Error("too many open files EMFILE")));
+    }
     children.push(child);
     spawned.emit("child", child);
     return child;
@@ -32,6 +36,18 @@ function fixture(t: TestContext, spawnFailure?: Error) {
   });
   return { driver, children, spawned };
 }
+
+test("deferred startup failure with null pipes reports the executable and cause", async (t) => {
+  const { driver, children } = fixture(t, undefined, true);
+  const diagnostic = (error: unknown) => error instanceof HcError && error.kind === "disconnected"
+    && error.message.includes("custom-hc") && error.message.includes("too many open files EMFILE");
+  const iterator = driver.events({}, new AbortController().signal)[Symbol.asyncIterator]();
+  await assert.rejects(iterator.next(), diagnostic);
+  assert.equal((await iterator.next()).done, true);
+  assert.equal(children.length, 1);
+  await assert.rejects(driver.list({}), diagnostic);
+  assert.equal(children.length, 2);
+});
 
 for (const code of ["ENOENT", "EACCES"]) {
   for (const closeFirst of [true, false]) {
