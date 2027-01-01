@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createOrder, openDb } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
-import { coldStartsOf, recordedLaunch, wasteFlagsOf, wasteText, type ColdStartEvidence } from "../../src/report-waste.ts";
+import { coldStartsOf, recordedLaunch, transcriptFlagsOf, wasteFlagsOf, wasteText, type ColdStartEvidence, type MeasuredCarry, type MeasuredPrefix } from "../../src/report-waste.ts";
+import { transcriptObservations } from "../../src/report-waste-transcripts.ts";
 
 type Attempt = Parameters<typeof wasteFlagsOf>[1][number];
 type Order = Parameters<typeof wasteFlagsOf>[0][number];
@@ -134,4 +135,116 @@ test("launch time comes from the matching wrapper result", () => {
     writeFileSync(join(dir, "attempt-result.json"), "invalid");
     assert.equal(recordedLaunch(dir, "a"), null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("transcript measurements require explicit carry and a repeated measured prefix", () => {
+  const base = { orderId: "o", taskId: "t", role: "implementer", attemptId: "a", sessionId: "s",
+    requestId: "r", at: "2026-01-02T00:00:00Z", tokens: 9000, model: "known", category: "input" as const };
+  const carry: MeasuredCarry = { ...base, resultId: "tool", resultTokens: 4097,
+    resultAt: "2026-01-01T00:00:00Z", context: "c", resultContext: "c" };
+  const prefix: MeasuredPrefix = { ...base, identity: "digest" };
+  const earlier = { ...prefix, attemptId: "earlier", sessionId: "other", requestId: "old", at: "2026-01-01T00:00:00Z" };
+  const flags = transcriptFlagsOf([carry, carry], [earlier, prefix, prefix], from, to, card);
+  assert.equal(flags.length, 2);
+  assert.equal(flags[0]!.requests, 1);
+  assert.equal(flags[0]!.listPriceUsd, 9000);
+  assert.equal(transcriptFlagsOf([{ ...carry, resultTokens: 4096 }, { ...carry, context: "broken" }], [], from, to, card).length, 0);
+  assert.equal(transcriptFlagsOf([], [{ ...earlier, tokens: 8192 }, { ...prefix, tokens: 8192 }], from, to, card).length, 0);
+  assert.equal(transcriptFlagsOf([{ ...carry, model: "unknown" }], [], from, to, card)[0]!.listPriceUsd, null);
+  assert.equal(transcriptFlagsOf([{ ...carry, tokens: null }], [], from, to, card).length, 0);
+});
+
+test("transcript reader accepts only recorded identity and real harness records", () => {
+  const dir = mkdtempSync(join(tmpdir(), "churn-transcript-"));
+  try {
+    const path = join(dir, "session.jsonl");
+    const artifact = { attemptId: "a", runDir: dir, transcriptPath: path, sessionId: "s", harness: "claude-code",
+      startedAt: "2026-01-01T00:00:00Z", endedAt: "2026-01-03T00:00:00Z" };
+    writeFileSync(join(dir, "attempt.json"), JSON.stringify({ id: "a", sessionId: "s", transcriptPath: path, transcriptOffset: 0 }));
+    const time = "2026-01-02T00:00:00Z";
+    const lines = [{ type: "user", timestamp: time, sessionId: "s", message: { content: [{ type: "tool_result", tool_use_id: "x" }] } },
+      { type: "assistant", timestamp: time, sessionId: "s", message: { id: "r", usage: { input_tokens: 9000 } } }];
+    writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+    assert.deepEqual(transcriptObservations(artifact), { results: ["x"], requests: ["r"] });
+    assert.equal(transcriptObservations({ ...artifact, sessionId: "other" }), null);
+    const old = JSON.stringify(lines[0]) + "\n";
+    const resumed = [{ ...lines[0], timestamp: artifact.startedAt }, lines[0], lines[0],
+      { ...lines[0], sessionId: "other" }, { ...lines[0], timestamp: artifact.endedAt }, lines[1]];
+    writeFileSync(path, old + resumed.map((line) => JSON.stringify(line)).join("\n") + "\n");
+    writeFileSync(join(dir, "attempt.json"), JSON.stringify({ id: "a", sessionId: "s", transcriptPath: path, transcriptOffset: Buffer.byteLength(old) }));
+    assert.deepEqual(transcriptObservations(artifact), { results: ["x"], requests: ["r"] });
+    assert.deepEqual(transcriptObservations({ ...artifact, startedAt: "2026-01-02T01:00:00Z" }), { results: [], requests: [] });
+    writeFileSync(join(dir, "attempt.json"), JSON.stringify({ id: "a", sessionId: "s", transcriptPath: path, transcriptOffset: 1 }));
+    assert.equal(transcriptObservations(artifact), null);
+    writeFileSync(join(dir, "attempt.json"), JSON.stringify({ id: "a", sessionId: "s", transcriptPath: path, transcriptOffset: 0 }));
+    writeFileSync(path, "invalid\n");
+    assert.equal(transcriptObservations(artifact), null);
+    assert.equal(transcriptObservations({ ...artifact, runDir: join(dir, "missing") }), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("measured observations respect request, session, context and window boundaries", () => {
+  const row: MeasuredCarry = { orderId: "o", taskId: "t", role: "implementer", attemptId: "a", sessionId: "s",
+    requestId: "one", at: "2026-01-02T00:00:00Z", tokens: 100, model: "known", category: "input",
+    resultId: "tool", resultTokens: 4097, resultAt: "2026-01-01T00:00:00Z", context: "before", resultContext: "before" };
+  const second = { ...row, attemptId: "b", requestId: "two", at: "2026-01-03T00:00:00Z", tokens: 200 };
+  const flags = transcriptFlagsOf([row, row, second, { ...second, requestId: "break", context: "after" },
+    { ...row, requestId: "edge", at: "2026-01-09T00:00:00Z" },
+    { ...row, requestId: "early", at: row.resultAt },
+    { ...row, sessionId: "other", requestId: "separate", resultTokens: 4096 }], [], from, to, card);
+  assert.equal(flags.length, 1);
+  assert.equal(flags[0]!.requests, 2);
+  assert.equal(flags[0]!.tokens, 300);
+  assert.equal(flags[0]!.listPriceUsd, 300);
+  assert.deepEqual(transcriptFlagsOf([row, { ...row, tokens: 101 }], [], from, to, card), []);
+  assert.equal(transcriptFlagsOf([{ ...row, category: null }], [], from, to, card)[0]!.listPriceUsd, null);
+  const prefix: MeasuredPrefix = { ...row, identity: "same", tokens: 8193 };
+  const earlier = { ...prefix, attemptId: "old", sessionId: "old", requestId: "old", at: "2025-12-31T00:00:00Z" };
+  assert.equal(transcriptFlagsOf([], [earlier, prefix], from, to, card)[0]!.tokens, 8193);
+  assert.deepEqual(transcriptFlagsOf([], [{ ...earlier, attemptId: "a" }, prefix], from, to, card), []);
+  assert.deepEqual(transcriptFlagsOf([], [{ ...earlier, role: "reviewer" }, prefix], from, to, card), []);
+  assert.deepEqual(transcriptFlagsOf([], [{ ...earlier, identity: null }, prefix], from, to, card), []);
+});
+
+test("actual harness transcripts cannot establish report findings from aggregate usage", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-report-transcripts-"));
+  const env = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  Object.assign(process.env, { CHURN_STATE_DIR: join(root, "state"), CHURN_CONFIG_DIR: join(root, "config"), HC_SESSION: "report-transcripts-test" });
+  try {
+    const repo = join(root, "repo");
+    const db = openDb(join(root, "state/projects/a/churn.sqlite"));
+    createOrder(db, { factory: "t", repo, slug: "transcripts", title: "transcripts", goal: "g", direct: false, definitionHash: "" });
+    db.prepare(`INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+      VALUES ('t/transcripts#1', 't/transcripts', 1, 'implementer', '', 'waiting', '[]', '2026-01-01', '2026-01-01')`).run();
+    for (const harness of ["codex", "claude-code"]) {
+      const dir = join(root, harness);
+      mkdirSync(dir);
+      const path = join(dir, "session.jsonl");
+      const at = "2026-01-02T00:30:00Z";
+      const lines = harness === "codex" ? [
+        { timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "tool", output: "private" } },
+        { timestamp: at, type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: 50000 } } } },
+      ] : [
+        { timestamp: at, type: "user", sessionId: harness, message: { content: [{ type: "tool_result", tool_use_id: "tool", content: "private" }] } },
+        { timestamp: at, type: "assistant", sessionId: harness, message: { id: "request", model: "known", usage: { input_tokens: 50000, output_tokens: 1 } } },
+      ];
+      writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+      writeFileSync(join(dir, "attempt.json"), JSON.stringify({ id: harness, sessionId: harness, transcriptPath: path, transcriptOffset: 0 }));
+      const artifact = { attemptId: harness, runDir: dir, transcriptPath: path, sessionId: harness, harness,
+        startedAt: "2026-01-02T00:00:00Z", endedAt: "2026-01-02T01:00:00Z" };
+      assert.deepEqual(transcriptObservations(artifact), { results: ["tool"], requests: harness === "codex" ? [] : ["request"] });
+      db.prepare(`INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at,
+        ended_at, base_commit, head_commit, session_id, harness, transcript_path)
+        VALUES (?, 't/transcripts', 't/transcripts#1', 1, ?, 'no_report', 1, ?, ?, 'a', 'b', ?, ?, ?)`)
+        .run(harness, dir, artifact.startedAt, artifact.endedAt, harness, harness, path);
+    }
+    db.close();
+    const report = reportOf(repo, from, to, card, true);
+    assert.equal(report.wasteFlags, undefined);
+    assert.equal(JSON.parse(JSON.stringify(report)).wasteFlags, undefined);
+    assert.doesNotMatch(reportText(report), /Waste flags|private/);
+  } finally {
+    for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

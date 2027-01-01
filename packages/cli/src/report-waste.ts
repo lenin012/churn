@@ -1,11 +1,69 @@
 import type { reportRecords } from "./db.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PriceCard } from "./list-price.ts";
+import { priceOf, type PriceCard } from "./list-price.ts";
 import { summarize } from "./run-usage.ts";
 
 type Records = ReturnType<typeof reportRecords>;
 type Attempt = Records["attempts"][number];
+
+export interface MeasuredInput {
+  orderId: string; taskId: string; role: string; attemptId: string; sessionId: string;
+  requestId: string; at: string; tokens: number | null; model: string | null;
+  category: "input" | "cacheRead" | null;
+}
+export interface MeasuredCarry extends MeasuredInput {
+  resultId: string; resultTokens: number | null; resultAt: string; context: string; resultContext: string;
+}
+export interface MeasuredPrefix extends MeasuredInput { identity: string | null }
+
+function measuredPrice(rows: MeasuredInput[], card: PriceCard): number | null {
+  let total = 0;
+  for (const row of rows) {
+    if (row.tokens === null || !row.category) return null;
+    const price = priceOf({ model: row.model, inputTokens: row.category === "input" ? row.tokens : 0,
+      cacheReadTokens: row.category === "cacheRead" ? row.tokens : 0, cacheCreationTokens: 0, outputTokens: 0,
+      cacheCreation5mTokens: null, cacheCreation1hTokens: null }, card);
+    if ("unpriced" in price) return null;
+    total += price.usd.input + price.usd.cacheRead;
+  }
+  return total;
+}
+
+/** Rules consume explicit measurements, never transcript text or aggregate request usage. */
+export function transcriptFlagsOf(carries: MeasuredCarry[], prefixes: MeasuredPrefix[], from: number, to: number, card: PriceCard) {
+  const valid = (row: MeasuredInput) => row.tokens !== null && Number.isSafeInteger(row.tokens) && row.tokens >= 0 &&
+    Number.isFinite(Date.parse(row.at)) && !!row.sessionId && !!row.requestId && !!row.attemptId;
+  const unique = <T extends MeasuredInput>(rows: T[], key: (row: T) => string) => {
+    const groups = Map.groupBy(rows, key);
+    return [...groups.values()].flatMap((group) => group.every((row) => JSON.stringify(row) === JSON.stringify(group[0])) ? [group[0]!] : []);
+  };
+  const findings: { kind: "large_tool_result" | "fixed_prefix"; orderId: string; taskId: string; role: string;
+    requests: number; tokens: number; listPriceUsd: number | null; remedy: string }[] = [];
+  const distinctCarries = unique(carries, (row) => JSON.stringify([row.sessionId, row.resultId, row.requestId]));
+  for (const rows of Map.groupBy(distinctCarries, (row) => JSON.stringify([row.sessionId, row.resultId])).values()) {
+    const eligible = rows.filter((row) => valid(row) && row.resultId && row.resultTokens !== null &&
+      Number.isSafeInteger(row.resultTokens) && row.resultTokens > 4096 && row.context && row.context === row.resultContext &&
+      Date.parse(row.at) > Date.parse(row.resultAt) && Date.parse(row.at) >= from && Date.parse(row.at) < to);
+    if (!eligible.length) continue;
+    const first = eligible[0]!;
+    findings.push({ kind: "large_tool_result", orderId: first.orderId, taskId: first.taskId, role: first.role,
+      requests: eligible.length, tokens: eligible.reduce((sum, row) => sum + row.tokens!, 0),
+      listPriceUsd: measuredPrice(eligible, card), remedy: "Reduce the tool result carried into later requests." });
+  }
+  const distinctPrefixes = unique(prefixes, (row) => JSON.stringify([row.sessionId, row.requestId]));
+  for (const rows of Map.groupBy(distinctPrefixes.filter((row) => valid(row) && row.identity && row.tokens! > 8192),
+    (row) => JSON.stringify([row.role, row.identity, row.tokens])).values()) {
+    for (const row of rows) {
+      const at = Date.parse(row.at);
+      if (at < from || at >= to || !rows.some((other) => other.attemptId !== row.attemptId && Date.parse(other.at) < at)) continue;
+      findings.push({ kind: "fixed_prefix", orderId: row.orderId, taskId: row.taskId, role: row.role,
+        requests: 1, tokens: row.tokens!, listPriceUsd: measuredPrice([row], card),
+        remedy: "Reduce the repeated fixed input." });
+    }
+  }
+  return findings;
+}
 
 /** The wrapper records its own start in the result, after the database claim. */
 export function recordedLaunch(runDir: string, attemptId: string): string | null {
