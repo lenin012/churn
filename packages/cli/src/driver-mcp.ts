@@ -88,7 +88,7 @@ export function driverRelayCommands(dispatch: RelayDispatch) {
     merge: (id: string) => run(["merge", id]),
     hold: (id: string, until?: string) => run(["hold", id, ...(until ? ["--until", until] : [])]),
     release: (id: string) => run(["release", id]),
-    cancel: (id: string, options: { yes?: boolean }) => run(["cancel", id, ...(options.yes ? ["--yes"] : [])]),
+    cancel: (id: string) => run(["cancel", id]),
   };
 }
 
@@ -115,13 +115,11 @@ export function driverOrderRelay(deps: {
   merge: (id: string) => Promise<unknown>;
   hold?: (id: string, until?: string) => Promise<unknown>;
   release?: (id: string) => Promise<unknown>;
-  cancel?: (id: string, options: { yes?: boolean }) => Promise<unknown>;
+  cancel?: (id: string) => Promise<unknown>;
   targets?: (id: string) => { feature: { title: string } | null; orders: { orderId: string }[] };
   stateDir: string;
 }) {
   const replay = driverRelayReplay<unknown>();
-  const previews = new Map<string, { key: string; members: string[] }>();
-  const previewKeys = new Set<string>();
   return async (project: Project, args: Arguments) => {
     const id = args.id as string;
     const roster = await deps.lookup?.();
@@ -135,25 +133,11 @@ export function driverOrderRelay(deps: {
     if (args.operation === "release") return replay("release", args.key as string, () => deps.release!(id));
     if (args.operation === "cancel") {
       const key = args.key as string;
-      if (args.confirm === true && previewKeys.has(key)) throw new Error("confirmation requires a fresh key");
       return replay("cancel", key, async () => {
         const targets = deps.targets!(id);
-        const members = targets.orders.map(({ orderId }) => orderId).sort();
-        for (const member of members) own(member);
-        if (args.confirm === true) {
-          const preview = previews.get(id);
-          if (!targets.feature || !preview) throw new Error("feature cancellation requires a preview");
-          if (JSON.stringify(preview.members) !== JSON.stringify(members)) throw new Error("feature cancellation targets changed; preview again");
-          const result = await deps.cancel!(id, { yes: true });
-          previews.delete(id);
-          return result;
-        }
-        const result = await deps.cancel!(id, {});
-        if (targets.feature) {
-          previewKeys.add(key);
-          previews.set(id, { key, members });
-        }
-        return result;
+        for (const { orderId } of targets.orders) own(orderId);
+        const result = await deps.cancel!(id);
+        return targets.feature ? { result, nextStep: `Confirm in a terminal with churn cancel ${id} --yes` } : result;
       });
     }
     if (args.operation !== "reply") throw new Error("This operation is not available yet");
@@ -325,7 +309,7 @@ const schemas = {
   order: { properties: { id: "string", full: "boolean" }, required: ["id"] },
   request: { properties: { id: "string", full: "boolean" }, required: ["id"] },
   diff: { properties: { id: "string", file: "string" }, required: ["id"] },
-  relay: { properties: { operation: "string", key: "string", id: "string", text: "string", revision: "string", until: "string", confirm: "boolean" }, required: ["operation", "key"] },
+  relay: { properties: { operation: "string", key: "string", id: "string", text: "string", revision: "string", until: "string" }, required: ["operation", "key"] },
 } as const;
 
 const relayFields: Record<string, { required: string[]; optional: string[] }> = {
@@ -336,7 +320,7 @@ const relayFields: Record<string, { required: string[]; optional: string[] }> = 
   merge: { required: ["id"], optional: [] },
   hold: { required: ["id"], optional: ["until"] },
   release: { required: ["id"], optional: [] },
-  cancel: { required: ["id"], optional: ["confirm"] },
+  cancel: { required: ["id"], optional: [] },
 };
 
 const descriptions: Record<Name, string> = {

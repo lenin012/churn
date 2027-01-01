@@ -17,19 +17,19 @@ test("relay command dispatcher uses fixed arguments and preserves both output st
   await commands.merge("o");
   await commands.hold("o", "other");
   await commands.release("o");
-  await commands.cancel("o", { yes: true });
+  await commands.cancel("o");
   assert.deepEqual(calls, [
     ["curate", "new", "--text-file", "/private/text", "--repo", "/repo", "--external", "--key", " k "],
     ["curate", "answer", "r", "--text-file", "/private/text", "--repo", "/repo", "--key", "k", "--if-current", "rev"],
     ["curate", "hand-in", "r", "--repo", "/repo", "--key", "k", "--if-current", "rev"],
     ["say", "o", "--text-file", "/private/text", "--key", "k"], ["merge", "o"],
-    ["hold", "o", "--until", "other"], ["release", "o"], ["cancel", "o", "--yes"],
+    ["hold", "o", "--until", "other"], ["release", "o"], ["cancel", "o"],
   ]);
   const failing = driverRelayCommands(async () => ({ ...output, failed: true }));
   await assert.rejects(failing.merge("o"), /command failed/);
 });
 
-test("hold, release and cancellation relay commands and guard feature previews", async () => {
+test("hold, release and cancellation relay commands and list features without confirmation", async () => {
   const repo = process.cwd();
   const project = { repo } as Parameters<ReturnType<typeof driverOrderRelay>>[0];
   const order = (id: string) => ({ order: id, title: id, state: "open", reason: null, ownerAction: null,
@@ -44,7 +44,7 @@ test("hold, release and cancellation relay commands and guard feature previews",
     targets: () => ({ feature: feature ? { title: "feature" } : null, orders: members.map((orderId) => ({ orderId })) }),
     hold: async (id, until) => { calls.push(["hold", id, until]); if (refuse) throw new Error("refused"); return "held"; },
     release: async (id) => { calls.push(["release", id]); if (refuse) throw new Error("refused"); return "released"; },
-    cancel: async (id, options) => { calls.push(["cancel", id, options]); if (refuse) throw new Error("refused"); return "cancelled"; },
+    cancel: async (id) => { calls.push(["cancel", id]); if (refuse) throw new Error("refused"); return "cancelled"; },
   });
   for (const operation of ["hold", "release"] as const) {
     const args = { operation, id: "o", key: operation, ...(operation === "hold" ? { until: "other" } : {}) };
@@ -59,28 +59,41 @@ test("hold, release and cancellation relay commands and guard feature previews",
   assert.deepEqual(calls.slice(0, 1), [["hold", "o", "other"]]);
   assert.deepEqual(calls.slice(3, 4), [["release", "o"]]);
   await assert.rejects(relay(project, { operation: "hold", id: "o", until: "missing", key: "bad" }), /no work order/);
-  await assert.rejects(relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), /requires a preview/);
-  const preview = { operation: "cancel", id: "o", key: "preview" };
-  assert.deepEqual(await Promise.all([relay(project, preview), relay(project, preview)]), ["cancelled", "cancelled"]);
-  assert.equal(await relay(project, preview), "cancelled");
-  assert.deepEqual(calls.at(-1), ["cancel", "o", {}]);
-  await assert.rejects(relay(project, { ...preview, confirm: true }), /fresh key/);
-  await relay(project, { ...preview, key: "second-preview" });
-  await assert.rejects(relay(project, { ...preview, confirm: true }), /fresh key/);
-  await assert.rejects(relay(project, { operation: "cancel", id: "other", key: "wrong", confirm: true }), /requires a preview/);
-  members = ["o"];
-  await assert.rejects(relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), /targets changed/);
-  members = ["o", "other"];
+  const listing = { operation: "cancel", id: "o", key: "listing" };
+  const expected = { result: "cancelled", nextStep: "Confirm in a terminal with churn cancel o --yes" };
+  assert.deepEqual(await Promise.all([relay(project, listing), relay(project, listing)]), [expected, expected]);
+  assert.deepEqual(await relay(project, listing), expected);
+  assert.deepEqual(calls.at(-1), ["cancel", "o"]);
   refuse = true;
-  await assert.rejects(relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), /refused/);
+  await assert.rejects(relay(project, { ...listing, key: "retry" }), /refused/);
   refuse = false;
-  assert.equal(await relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), "cancelled");
-  assert.deepEqual(calls.at(-1), ["cancel", "o", { yes: true }]);
+  assert.deepEqual(await relay(project, { ...listing, key: "retry" }), expected);
   members = ["missing"];
-  await assert.rejects(relay(project, { ...preview, key: "foreign" }), /no work order/);
+  await assert.rejects(relay(project, { ...listing, key: "foreign" }), /no work order/);
   feature = false; members = ["o"];
-  assert.equal(await relay(project, { ...preview, key: "standalone" }), "cancelled");
-  assert.deepEqual(calls.at(-1), ["cancel", "o", {}]);
+  assert.equal(await relay(project, { ...listing, key: "standalone" }), "cancelled");
+  assert.deepEqual(calls.at(-1), ["cancel", "o"]);
+});
+
+test("feature cancellation dispatches only the no-effect command", async () => {
+  const repo = process.cwd();
+  const project = { repo } as Parameters<ReturnType<typeof driverOrderRelay>>[0];
+  const calls: string[][] = [];
+  const commands = driverRelayCommands(async (args) => {
+    calls.push(args);
+    return { about: "data", stdout: "feature listing", stderr: "", failed: false };
+  });
+  const relay = driverOrderRelay({
+    stateDir: repo, ownership: () => {}, reply: async () => {}, merge: async () => {},
+    targets: () => ({ feature: { title: "feature" }, orders: [{ orderId: "o" }] }),
+    cancel: commands.cancel,
+  });
+  const result = await relay(project, { operation: "cancel", id: "o", key: "k" });
+  assert.deepEqual(calls, [["cancel", "o"]]);
+  assert.deepEqual(result, {
+    result: { about: "data", stdout: "feature listing", stderr: "", failed: false },
+    nextStep: "Confirm in a terminal with churn cancel o --yes",
+  });
 });
 
 test("order relay checks ownership, passes reply text and key, and replays merge results", async () => {
@@ -189,7 +202,7 @@ test("relay accepts only the fields of a known operation before dispatch", async
     { operation: "merge", key: "k", id: "o" },
     { operation: "hold", key: "k", id: "o", until: "other" },
     { operation: "release", key: "k", id: "o" },
-    { operation: "cancel", key: "k", id: "o", confirm: true },
+    { operation: "cancel", key: "k", id: "o" },
   ];
   for (const args of valid) assert.deepEqual(JSON.parse((await send(args)).result.content[0].text), args);
   for (const args of [
@@ -198,7 +211,7 @@ test("relay accepts only the fields of a known operation before dispatch", async
     { operation: "new", key: "k", text: "x", id: "r" },
     { operation: "hand-in", key: "k", id: "r" },
     { operation: "merge", key: "k", id: "o", text: "x" },
-    { operation: "cancel", key: "k", id: "o", confirm: "yes" },
+    { operation: "cancel", key: "k", id: "o", confirm: true },
   ]) assert.equal((await send(args)).error.code, -32602);
   assert.equal(calls.length, valid.length);
 });

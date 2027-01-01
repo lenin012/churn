@@ -16,13 +16,13 @@ Churn registers its absolute shim with Claude using `--mcp-config` and `--strict
 
 Relay uses the existing commands and their authority and refusals. MCP intake is always external; the CLI remains available for exact owner text. The driver relays only explicit owner instructions, and Hand in requires explicit direction for the specific draft. This is a relay rule, not authentication: a model argument cannot establish the owner's identity.
 
-Feature cancellation first previews the target and members; a later separately confirmed call with a fresh key may cancel only if the target set still matches. Standalone cancellation needs no feature preview.
+Feature cancellation through MCP returns the command's no-effect listing. The owner confirms in a terminal with `churn cancel <id> --yes`. Standalone cancellation remains available through MCP.
 
-New request, answer, Hand in, and reply use the existing durable command-key replay. Merge, hold, release, and cancel use in-memory replay only for the lifetime of the same server; feature cancellation previews have that same lifetime. Refusals can be retried.
+New request, answer, Hand in, and reply use the existing durable command-key replay. Merge, hold, release, and cancel use in-memory replay only for the lifetime of the same server. Refusals can be retried.
 
 ## Consequences
 
-The driver can read and relay within its project while the commands keep their existing checks. Restarting the server loses in-memory replay and cancellation previews. The relay rule depends on the driver observing the owner's direction.
+The driver can read and relay within its project while the commands keep their existing checks. Restarting the server loses in-memory replay. The relay rule depends on the driver observing the owner's direction.
 
 ## Alternatives considered
 
