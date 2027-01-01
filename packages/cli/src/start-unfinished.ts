@@ -38,7 +38,7 @@ export function unfinishedRetrySection(db: Db, attemptId: string, dirty: boolean
     if (previous.summary) {
       const points = Array.from(previous.summary);
       const excerpt = points.length > 2000 ? `${points.slice(0, 1999).join("")}…` : previous.summary;
-      body += `\n\nThe stored summary of attempt \`${previous.attemptId}\`:\n\n${excerpt.split("\n").map((line) => `> ${line}`).join("\n")}`;
+      body += `\n\nThe stored summary of attempt \`${previous.attemptId}\`:\n\n${excerpt.split(/\r\n|\r|\n/).map((line) => `> ${line}`).join("\n")}`;
     }
   }
   return { body: body ? `${body}\n\nInspect the uncommitted changes first and continue from them rather than restart. Do not stash, reset, rebase or commit unfinished changes.` : undefined, handover };

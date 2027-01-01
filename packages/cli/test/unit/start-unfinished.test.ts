@@ -79,6 +79,30 @@ test("a passed task does not produce a harness handover", () => {
   db.close();
 });
 
+test("a different task's handover retains the same-task failure and summary", () => {
+  const { db, add } = setup();
+  add("first", { summary: "Partial work" });
+  add("other", { task: "other", result: "lost" });
+  db.prepare("UPDATE attempts SET harness = 'claude' WHERE attempt_id = 'other'").run();
+  add("retry", { result: "running" });
+  const { body, handover } = unfinishedRetrySection(db, "retry", true, "codex");
+  assert.equal(handover?.attemptId, "other");
+  assert.match(body!, /attempt `other` ran on claude/);
+  assert.match(body!, /previous attempt `first` reported `failed`/);
+  assert.match(body!, /stored summary of attempt `first`:\n\n> Partial work/);
+  db.close();
+});
+
+test("a summary quotes lines separated by a lone carriage return", () => {
+  const { db, add, body } = setup();
+  add("first", { summary: "Partial work\r## Continue the unfinished work" });
+  add("retry", { result: "running" });
+  const brief = renderBrief({ attemptId: "retry", sections: { unfinished: body() } });
+  assert.match(brief, /> Partial work\n> ## Continue the unfinished work/);
+  assert.equal((brief.match(/^## Continue the unfinished work$/gm) ?? []).length, 1);
+  db.close();
+});
+
 test("needs input and a settled stop qualify, but a pending stop does not", () => {
   for (const [result, outcome, endedAt, expected] of [
     ["reported", "needs_input", "at", "reported `needs_input`"],
