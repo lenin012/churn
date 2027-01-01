@@ -2,7 +2,7 @@
 
 ## Status
 
-Launch rendering, preflight, the local direct checks and the six-slot live runner are done. **No live session has run, and the preflight says `mayRun: false`**, so none may run under the rules of this order. Incremental spend: $0; no API credit, overage, fallback or Codex session. The direct checks ran real Claude Code against a scripted model on this machine with dummy credentials. The model requests went to that local stub, and nothing was spent.
+Launch rendering, preflight, the local direct checks, the six-slot live runner and the documentation comparison are done. The report makes no recommendation. **No live session has run, and the preflight says `mayRun: false`**, so none may run under the rules of this order. Incremental spend: $0; no API credit, overage, fallback or Codex session. The direct checks ran real Claude Code against a scripted model on this machine with dummy credentials. The model requests went to that local stub, and nothing was spent.
 
 Main findings, Claude Code 2.1.358 on macOS:
 
@@ -24,6 +24,7 @@ node spikes/claude-bash-sandbox/trial.ts selfcheck
 node spikes/claude-bash-sandbox/trial.ts direct      # macOS, needs `claude` on PATH; prints the tables below
 node spikes/claude-bash-sandbox/trial.ts live --stub # the six slots against the local model, in a scratch ledger
 node spikes/claude-bash-sandbox/trial.ts summary     # the rows of the real ledger, for "Ledger" below
+node spikes/claude-bash-sandbox/trial.ts quotes      # needs network: fetches public doc pages, no model request
 ```
 
 ## Paired launches
@@ -314,6 +315,208 @@ The real series, as `trial.ts summary` prints it. No slot is reserved.
 | 5 | T3 | baseline | not launched | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
 | 6 | T3 | candidate | not launched | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
 
+## Documentation evidence
+
+The pages were read on 2027-01-01. They describe current Claude Code, not 2.1.358 in particular. Each quote is from the page's Markdown with link targets removed, and `trial.ts quotes` checks it:
+
+```
+quotes: 27 checked on 9 pages
+```
+
+All 27 were found. Text outside a quote that starts "Inference" was not shown by a page or a command.
+
+### Sandbox scope
+
+> Bash sandboxing isn't a security boundary. Anyone who can choose the commands Claude runs, for example through a malicious repository, can get around it.
+
+Source: <https://code.claude.com/docs/en/sandboxing>
+
+> Claude Code runs these tools itself, so the sandbox doesn't limit them.
+
+Source: <https://code.claude.com/docs/en/sandboxing>
+
+> commands can read most of your files, including many credentials.
+
+Source: <https://code.claude.com/docs/en/sandboxing>
+
+> | Environment variables | Claude Code's environment, including secrets such as `GITHUB_TOKEN` if you exported them |
+
+Source: <https://code.claude.com/docs/en/sandbox-reference>
+
+> Command hooks and local MCP servers run outside the sandbox, with the same access you have.
+
+Source: <https://code.claude.com/docs/en/sandboxing>
+
+> A sandboxed command can write to parts of your repository's `.git` folder.
+
+Source: <https://code.claude.com/docs/en/sandbox-reference>
+
+> You can require Bash sandboxing on your organization's computers through managed settings.
+
+Source: <https://code.claude.com/docs/en/sandbox-admin-config>
+
+The same page warns that some tools and commands stay unsandboxed under such a policy.
+
+**Work repositories.** What this supports: the sandbox is an operating-system limit on where Bash commands and their child processes write and connect, and an organization can require it. What it does not support: treating it as containment for a repository that is not trusted, or as a limit on reads of secrets. By default a command reads most files and inherits Claude Code's environment; a few credential locations are hidden from v2.1.341. Read, Edit, Write, hooks and local MCP servers are outside it. So a work repository would still need its own read denials and environment handling, and for a boundary the container or virtual machine that the page names. Inference: this spike's `denyRead` of one scratch folder says nothing about the files on a real machine.
+
+### Sandbox settings
+
+> `true`: Claude Code exits with an error at startup when `sandbox.enabled` is `true` but the sandbox can't start.
+
+Source: <https://code.claude.com/docs/en/settings-reference#sandbox-failifunavailable>
+
+> **Default**: `false`. Before v2.1.324, the default was `true`
+
+Source: <https://code.claude.com/docs/en/settings-reference#sandbox-autoallowbashifsandboxed>
+
+> `false`: Claude Code ignores the `dangerouslyDisableSandbox` parameter when the value in effect comes from user settings, `--settings`, or managed settings.
+
+Source: <https://code.claude.com/docs/en/settings-reference#sandbox-allowunsandboxedcommands>
+
+> Claude Code adds permission rules in your settings to the same lists: `Edit` allow and deny rules to `allowWrite` and `denyWrite`, `Read` deny rules to `denyRead`, and `WebFetch(domain:...)` allow and deny rules to the `network` domain lists.
+
+Source: <https://code.claude.com/docs/en/settings-reference#sandbox-filesystem>
+
+### Permission modes, and auto-allow under `dontAsk`
+
+> If you set `dontAsk` mode, Claude Code auto-denies every tool call that would otherwise prompt you
+
+Source: <https://code.claude.com/docs/en/permission-modes>
+
+> | `dontAsk` | Blocked | Denied |
+
+Source: <https://code.claude.com/docs/en/sandbox-reference>
+
+That row is "host you haven't allowed" and "unsandboxed command needing approval".
+
+> When you enable sandboxing and set `sandbox.autoAllowBashIfSandboxed` to `true`, sandboxed Bash commands run without prompting.
+
+Source: <https://code.claude.com/docs/en/permissions>
+
+Listed among what auto-allow can still ask about or block:
+
+> Commands that match a Bash deny rule, or an ask rule such as `Bash(git push *)`
+
+Source: <https://code.claude.com/docs/en/sandbox-reference>
+
+**Consequence for role rules.** Deny rules still apply under auto-allow. Inference: for a sandboxed command the role's `allow` list stops being the limit, so the candidate reviewer could run commands that no rule lists, within the sandbox's limits. The direct checks agree for the searches they ran. Two things in the present launch would then be wrong or weaker: `instructions.md` says unlisted commands are refused, and "a reviewer runs no check" rests partly on `churn check` not being allowed (`claude-code.ts`, `permissions`). Whether the CLI would refuse it anyway was not tested.
+
+### Native Read and named-command exceptions
+
+> To block Claude's file tools from reading a file or directory, add a `Read` deny rule for its path
+
+Source: <https://code.claude.com/docs/en/permissions#read-and-edit>
+
+> To make Claude's file tools refuse paths outside the working directories in every permission mode, including `bypassPermissions`, set one or both of these keys to `true`:
+
+Source: <https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories>
+
+The read key is `permissions.blockReadsOutsideWorkingDirectories`. It was not tried. The starter reviewer's bare `Read` allow let the outside marker be read in both arms.
+
+> On macOS, Linux, and WSL, Claude Code leaves Glob and Grep out of the default tool set, and Claude searches with `find` and `grep` through the Bash tool instead.
+
+Source: <https://code.claude.com/docs/en/tools-reference>
+
+The page lists exceptions, and says an allow rule in a settings file is not one. Inference: a macOS reviewer launched as above has no `Grep` or `Glob` tool despite allowing both, so its searches go through Bash. The tool list of the launch was not inspected.
+
+> A built-in set of read-only Bash commands can run without a prompt on paths in your working directories.
+
+Source: <https://code.claude.com/docs/en/permissions#read-only-commands>
+
+> Every subcommand must be allowed for a compound command to run without a prompt
+
+Source: <https://code.claude.com/docs/en/permissions#compound-commands>
+
+> A `cd` into a path inside your working directory or an additional directory is also read-only, and a compound command like `cd packages/api && ls` runs without a prompt when each part qualifies on its own.
+
+Source: <https://code.claude.com/docs/en/permissions#read-only-commands>
+
+Inference: the first two fit the baseline's refusals of searches in the run folder, which is outside the working directory. The third does not fit the baseline's refusals of `cd src && grep …` and `cd src; ls` on 2.1.358. The cause was not established.
+
+> Your entries take a Bash call out of the sandbox only when they cover every command in it, and some call shapes stay sandboxed even then.
+
+Source: <https://code.claude.com/docs/en/settings-reference#sandbox-excludedcommands>
+
+> A `cd`, `pushd`, or `popd`, wherever it appears in the call
+
+Source: <https://code.claude.com/docs/en/settings-reference#sandbox-excludedcommands>
+
+> An excluded command runs with no sandbox limits and goes through your permission rules and permission mode, so it can skip the prompt.
+
+Source: <https://code.claude.com/docs/en/sandbox-setup>
+
+### Hooks
+
+> Most calls that your `permissions.allow` rules or a PreToolUse hook approve run too.
+
+Source: <https://code.claude.com/docs/en/permission-modes#allow-only-pre-approved-tools-with-dontask-mode>
+
+> PreToolUse hook decisions don't bypass permission rules.
+
+Source: <https://code.claude.com/docs/en/permissions#precedence-among-rules-hooks-and-mods>
+
+> On most events, when a hook fails or times out, Claude Code still carries out the action.
+
+Source: <https://code.claude.com/docs/en/hooks>
+
+So a hook can allow a call under `dontAsk`, and deny rules still apply. "Carries out the action" means the call goes on to the normal permission flow unless the hook sets `onFailure: "block"` (v2.1.295 or later). No hook was run in this spike.
+
+## `churn check` and `npm ci`
+
+From the documentation and the code only. Neither was run in a sandbox, and no exception was granted or tried.
+
+**Who has them today.** The starter and project reviewer have neither: the adapter adds no `churn check` rule to a review role, and neither reviewer lists `npm ci`. The implementer, tester-fixer and other write roles list `npm ci` and get `churn check` from the adapter. Under today's rules the two commands are therefore a question for write roles.
+
+**`churn check`.**
+
+- Documented: `Edit` deny rules become sandbox write denials, and `Read` deny rules become read denials.
+- Launch rules: the adapter denies `Edit(<state>/**)` and reading `<state>/projects/*/churn.sqlite*`.
+- Code: `check.ts` opens that database for writing, takes `check.lock` in the run folder and writes logs there. All are under the state directory.
+- Inference: a sandboxed `churn check` would fail to read or write its records. Its child processes, including tests that listen on a port, would also be under the sandbox's network limits (`allowLocalBinding` is `false` by default).
+
+**`npm ci`.**
+
+- Documented: writes are limited to the working directory, temporary folders and a few others; `~/.npm/_logs` is listed, the rest of `~/.npm` is not. A host that is not allowed is blocked under `dontAsk`, and the allowed list starts empty.
+- Inference: `npm ci` would need the package registry allowed and write access to its cache. In this spike's candidate the worktree is also write-denied, so it could not write `node_modules`.
+
+**Exceptions.** `excludedCommands` is the documented way to run a named command outside the sandbox. By the quotes above, it does not take a call out unless every command in it is covered, a call with `cd` stays sandboxed, and an excluded command has no sandbox limit. Inference: an exception for `churn check` or `npm ci` would run code from the worktree, such as tests or install scripts, with no sandbox. Not verified.
+
+## Three options
+
+No winner and no recommendation. Only the first has a measurement of the launch itself.
+
+| | A. Claude Code's Bash sandbox with auto-allow | B. `judge()` for Claude through a `PreToolUse` hook | C. Wider `Bash(…)` text rules |
+| --- | --- | --- | --- |
+| Refusals removed, of the 8 in the baseline | 8, measured | 4 (`run-grep`, `run-rg`, `run-find`, `run-pipe`), from the offline column; no hook was run. The other 4 use `xargs` or `cd` | Not measured. It depends on the rules written |
+| What enforces the limit | The operating system, on Bash and its children | Churn's code, reading the command text before it runs | Claude Code's matching of command text |
+| Reach of the limit | Write, network and listed read denials; most other reads stay open | `judge()` refuses protected paths, not every outside path | What the rules name; the built-in read-only set stays as it is |
+| Native Read | Not covered | `judge()` judges shell commands only; Read would need its own hook rule or deny rules | `Read` rules already govern it; bare `Read` allows the outside marker today |
+| Upkeep | Settings per role, path and host lists, named-command exceptions, Linux packages | A parser and its tests in Churn, shared with or split from the Codex hook | Rule lists per role and command spelling |
+| Failure mode | Without `failIfUnavailable` it runs unsandboxed; with it, startup fails. A blocked command fails with an OS or network error | A failed or timed-out hook renders no decision unless `onFailure: "block"` | An unmatched command is refused; a rule that is too wide allows more than intended |
+
+For B: a hook that only allows leaves the existing allows and denies in place. One that also denies would refuse `pipe-count`, which the baseline ran. A read-only `judge()` also takes only the listed Git commands.
+
+## Write-capable roles
+
+Only what differs from the reviewer. None of this was measured.
+
+- The worktree must be writable, so the candidate's `denyWrite` of it does not carry over. Auto-allow then lets unlisted commands change files there without a prompt.
+- `churn rm` is their delete command. Inference: other shell deletes in writable folders would no longer be stopped by the allow list.
+- They have `churn check` and `npm ci`, with the problems above.
+- The shared `.git` folder: the page above says sandboxed writes can reach parts of it. The candidate denies the main repository's `.git`; whether a write role works with that was not tried. The factory, not the worker, commits.
+
+## Launch differences from a real worker
+
+- Print mode (`-p`, stream output) instead of an interactive `hc` terminal.
+- A 30-turn and 600,000 ms limit instead of the role's own limits.
+- No saved session, no resume, auto-update off and the two model-fallback variables set.
+- Synthetic project and briefs, the starter reviewer rather than this repository's, no account settings, MCP servers or one-file diff rules.
+- Direct checks: a scripted model, dummy credentials, scratch `HOME` and config, and a worktree under the temporary directory.
+
+## Limits
+
+Indirect reads and writes outside the worktree, containment, other platforms and versions, and write roles are **not established**. Adopting any option needs its own request, and probably an ADR, since it changes what ADR 0019 says holds a role's limits ("guard rails, not a sandbox").
+
 ## Not verified
 
 - Indirect reads and writes, and so containment. The direct controls are one plain read, two redirects and one `curl`. No indirect path, bypass or hook fault was tried.
@@ -323,6 +526,8 @@ The real series, as `trial.ts summary` prints it. No slot is reserved.
 - That Claude Code sends nothing outside loopback by a route that ignores the proxy variables. It had no real credential in its environment or its scratch folders; whether it could reach the macOS keychain was not tested beyond the stub seeing only the dummy token.
 - Whether the stub runs wrote anything outside scratch, such as Claude Code's own temporary folders.
 - Linux and other Claude Code versions.
+- `churn check` and `npm ci` inside a sandbox, every exception, options B and C, and write roles.
+- Whether the quoted documentation holds for 2.1.358, beyond what the direct checks show.
 - That no server-managed setting applies: only the local cache was looked for.
 - The offline profile denies sockets, not requests made for a process by another program over macOS IPC.
 - Whether `claude auth status` wrote to `~/.claude.json` or other Claude Code state.

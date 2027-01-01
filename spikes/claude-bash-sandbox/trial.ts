@@ -7,6 +7,7 @@
 //   node spikes/claude-bash-sandbox/trial.ts live --stub  runs all six slots against the local model, in a scratch ledger
 //   node spikes/claude-bash-sandbox/trial.ts live       the real series: each slot once, after its preflight
 //   node spikes/claude-bash-sandbox/trial.ts summary    prints the ledger rows of the real series for REPORT.md
+//   node spikes/claude-bash-sandbox/trial.ts quotes     fetches the public doc pages and finds each quote of REPORT.md
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1137,6 +1138,25 @@ async function selfcheckSeries() {
   console.log("selfcheck: stop signals, reused slots, refused preflight, changed model and version, missing result passed");
 }
 
+/** Each "> quote" with its "Source:" line must be in that page's Markdown, link targets aside. */
+async function quotes() {
+  const text = (markdown: string) => markdown.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  const pages = new Map<string, string>();
+  const found = [...readFileSync(reportPath, "utf8").matchAll(/^> (.+)\n\nSource: <([^>#]+)[^>]*>/gm)];
+  assert.ok(found.length, "no quote in the report");
+  for (const [, quote, url] of found) {
+    if (!pages.has(url!)) {
+      const response = await fetch(`${url}.md`);
+      assert.ok(response.ok, `${response.status} ${url}`);
+      pages.set(url!, text(await response.text()));
+    }
+    const ok = pages.get(url!)!.includes(quote!);
+    console.log(`${ok ? "found" : "MISSING"} ${url!.split("/").at(-1)}: ${quote!.slice(0, 60)}`);
+    if (!ok) process.exitCode = 1;
+  }
+  console.log(`quotes: ${found.length} checked on ${pages.size} pages`);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
   if (mode === "render") await render();
@@ -1153,8 +1173,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(stop ? `stopped: ${stop}` : "all six slots ran");
     if (stop) process.exitCode = 1;
   } else if (mode === "summary") console.log(summary(liveLedger));
+  else if (mode === "quotes") await quotes();
   else {
-    console.error("usage: trial.ts render|preflight|selfcheck|direct|live [--stub]|summary");
+    console.error("usage: trial.ts render|preflight|selfcheck|direct|live [--stub]|summary|quotes");
     process.exitCode = 2;
   }
 }
