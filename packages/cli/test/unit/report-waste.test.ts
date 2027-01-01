@@ -253,6 +253,23 @@ test("assembled handoff uses launch inside the window when the claim precedes it
     assert.equal(gap?.orderShare, 0.6);
     assert.equal(gap?.taskId, "t/gap#2");
     assert.match(reportText(report), /21600s inter-task idle/);
+    const update = openDb(join(root, "state/projects/a/churn.sqlite"));
+    update.prepare("UPDATE orders SET state = 'merged' WHERE order_id = 't/gap'").run();
+    update.prepare("INSERT INTO outbox (name, data, at) VALUES (?, ?, ?)")
+      .run("order.merged", JSON.stringify({ id: "t/gap" }), "2026-01-01T20:00:00Z");
+    update.prepare("UPDATE attempts SET ended_at = '2026-01-01T08:00:00Z' WHERE attempt_id = 'gap2'").run();
+    update.prepare("UPDATE attempts SET result = 'no_report', ended_at = '2026-01-01T13:00:00Z' WHERE attempt_id = 'gap3'").run();
+    update.close();
+    writeFileSync(join(root, "gap2", "attempt-result.json"), JSON.stringify({ startedAt: "2026-01-01T06:00:00Z" }));
+    mkdirSync(join(root, "gap3"));
+    writeFileSync(join(root, "gap3", "attempt.json"), JSON.stringify({ id: "gap3" }));
+    writeFileSync(join(root, "gap3", "attempt-result.json"), JSON.stringify({ startedAt: "2026-01-01T12:00:00Z" }));
+    const terminalReport = reportOf(repo, Date.parse("2026-01-01T00:00:00Z"), Date.parse("2026-01-01T10:00:00Z"), card);
+    const gaps = terminalReport.wasteFlags!.filter((flag) => flag.kind === "inter_task_gap");
+    assert.equal(gaps.length, 1);
+    assert.equal(gaps[0]!.taskId, "t/gap#2");
+    assert.equal(gaps[0]!.durationSeconds, 14400);
+    assert.equal(gaps[0]!.orderShare, 0.4);
   } finally {
     for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     rmSync(root, { recursive: true, force: true });
