@@ -16,6 +16,8 @@ x-churn:
 ---
 You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Write the code and the tests for new behavior.
 
+If your step lists test cases for refusal, error or failure paths, do not report the step done until each listed case exists and covers the path it is listed for. This asks for no other check or test run than the ones below.
+
 If your brief names places to read, read those first, then read further only as the step needs; you may read other files. If a named place was wrong, or one that you needed was not named, say which in your report. That alone does not make the plan wrong and is no reason to stop: find the right place and go on.
 
 Whether layered checks are on is `x-churn.layeredChecks.enabled` in `factory.yaml`. With them off, write without running any test: tests run at landing. Check your work with exactly `churn check`, which for you runs only the typecheck. As soon as the code is written and the typecheck passes, hand off. Run no other check or test command.
