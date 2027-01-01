@@ -9,12 +9,14 @@ Backlog item 25 (the plan calls it 26; the entry was renumbered). 2027-01-01. AP
 - **Use Kit only to write SQL.** Keep our `migrations` array, `openDb` and `transaction()`.
 - **Prisma is excluded**: its transaction API is async.
 - **An in-repo generator is not enough**: a small one types rows but not queries.
+- **The move is eight work orders**, and signatures can stay. It is not free for callers: a wrapped error breaks a check in `admission.ts`.
 
-Recommendation: take Drizzle if the owner accepts a pinned release candidate as a runtime dependency (ADR 0003 pins them, so this needs an ADR). Otherwise wait for 1.0.
+The [recommendation](#recommendation) is below. Whether to adopt is a separate product decision, which this report does not make.
 
 ## Rerun
 
 ```sh
+npm ci                                   # at the repository root; the release cases load the workspace packages
 node spikes/db-schema/run.mjs            # re-executes itself with ~/.nvm Node 24.20.0, or set NODE24
 UPDATE=1 node spikes/db-schema/run.mjs   # also rewrites the two migration.sql files
 ```
@@ -25,7 +27,7 @@ It needs the npm registry, makes a fresh directory under `$TMPDIR` on each run a
 cd <scratch> && node node_modules/typescript/bin/tsc --noEmit --project tsconfig.json
 ```
 
-The script runs that command itself; the `cd` form above was not typed separately. Outputs below are from its last run, which ended `All assertions passed.` with exit 0, except the `packages/cli` compile times, which were measured by hand. "Local" means that command showed it; "documented" means a page says it and no command here checked it.
+The script runs that command itself; the `cd` form above was not typed separately. Outputs below are from runs of this attempt, each ending `All assertions passed.` with exit 0, except the `packages/cli` compile times and the count of test lines, which were measured by hand. "Local" means a command showed it; "documented" means a page says it and no command here checked it. The documentation rows were read by the second attempt and not fetched again.
 
 ## Versions
 
@@ -140,8 +142,8 @@ The read, write and keyed operations have no cast on a row field. `once` has one
 ### What to watch
 
 1. **Drizzle's `transaction()` with an async callback commits at once.** `async callback: its write stayed although it threw: true`. It also fails inside ours (`cannot start a transaction within a transaction`). Use only `transaction()` of `connection.ts`. Ours accepts an async callback too: `still open on return: false`.
-2. **Query errors are wrapped.** `{"class":"DrizzleQueryError","errcode":null,"causeErrcode":1555}`. Code that catches `errcode` around a Drizzle query must read `cause.errcode`. The five `errcode` checks in `src/` must be rechecked when their statements move.
-3. **A generated table rebuild fails in `openDb`.** Making `orders.repo` nullable gives `PRAGMA foreign_keys=OFF; ... DROP TABLE orders ...`. That pragma does nothing inside a transaction, so with a referencing row: `openDb with a referenced row: FOREIGN KEY constraint failed`, and the version stays 2. Such a change needs a hand-written migration or a change to `openDb`. A test that applies each migration to a database with rows would catch it.
+2. **Query errors are wrapped.** `{"class":"DrizzleQueryError","errcode":null,"causeErrcode":1555}`. Code that catches `errcode` around a Drizzle query must read `cause.errcode`. The five `errcode` checks in `src/` must be rechecked when their statements move. Error **messages** are wrapped too, which breaks `admission.ts` (see [Callers](#callers)).
+3. **A generated table rebuild fails in `openDb`.** Making `orders.repo` nullable gives `PRAGMA foreign_keys=OFF; ... DROP TABLE orders ...`. That pragma does nothing inside a transaction, so with a referencing row: `openDb with a referenced row: FOREIGN KEY constraint failed`, and the version stays 2. Such a change needs a change to `openDb`: the same SQL applies with `PRAGMA foreign_keys = OFF` before `BEGIN` and a `foreign_key_check` before `COMMIT` (`the same SQL with foreign keys off outside the transaction: applies, rows stay, foreign_key_check is empty`). A hand-written migration cannot turn the pragma off from inside the transaction either.
 4. **JSON stays untyped.** A stored `{"other":true}` is returned as `T` unless `once` gets a check: `the saved result of say odd has another shape`. The product's cast has the same hole.
 5. **Drizzle's migrator is incompatible with ours.** It records in `__drizzle_migrations`; `openDb` then says `is not a factory database`.
 6. **Library types** need `skipLibCheck` (already on): with it off, 3 errors in `drizzle-orm` declarations.
@@ -154,11 +156,11 @@ The read, write and keyed operations have no cast on a row field. `once` has one
 
 ### Start from the real schema
 
-`drizzle-kit pull` on a database made by replaying all 69 migrations, then `generate` from the pulled schema (local):
+`drizzle-kit pull` on a database made by replaying all 70 migrations, then `generate` from the pulled schema (local):
 
 ```
-tables: replayed 46, regenerated 46
-columns: replayed 400, regenerated 400, not reproduced 2
+tables: replayed 47, regenerated 47
+columns: replayed 404, regenerated 404, not reproduced 2
   regenerated instead: operations:operation_id|TEXT|1|null|1  operations:repo|TEXT|1|null|2
 foreignKeys: replayed 38, regenerated 38, not reproduced 0
 checkTexts: replayed 34, regenerated 34, not reproduced 0
@@ -172,87 +174,191 @@ The one loss: the primary key of `operations` comes back as `(operation_id, repo
 
 | Route | Evidence (local) | Cost |
 |---|---|---|
-| Keep the 69 migrations and append Kit's diffs, with the pulled snapshot as its start | unchanged schema: `No schema changes`; one added column: `ALTER TABLE orders ADD spike_column text;`, which applies to the replayed database | none for existing databases |
+| Keep the 70 migrations and append Kit's diffs, with the pulled snapshot as its start | unchanged schema: `No schema changes`; one added column: `ALTER TABLE orders ADD spike_column text;`, which applies to the replayed database | none for existing databases |
 | Restate one baseline | prefixes below | every existing database must be moved away first |
 
-The owner has decided that every floor starts fresh at the first update, so restating is open and matches backlog item 25. The release switch enforces "fresh": a database that the baseline cannot open is refused, not replaced (`release-switch opens()`, the functions copied from `release-state.ts` and `release-switch.ts`):
+The owner has decided that every floor starts fresh at the first update, so restating is open and matches backlog item 25. **The fresh-floor assumption covers that first update only.** After it, every migration is appended and existing databases are upgraded.
+
+The baseline would be Kit's SQL from the pulled schema, with the `operations` key fixed, as one string. Version and DDL commit together because `openDb` runs the migrations and the `UPDATE schema_version` in one `BEGIN IMMEDIATE` transaction. Protocol 1 is unchanged: one digest of the exact bytes of each string, so any edit of an earlier string, even whitespace, is a changed prefix. A schema file does not change a digest; only the stored SQL does.
 
 ```
-floor+1 opens a floor database: true
-rollback to floor, database still at 1: true
-rollback to floor, database at 2: false
-a changed baseline on a floor database: false
-floor opens a legacy database at 69: false
-floor opens a legacy database at 1: false
-floor opens a database with no migration (version 0): true
+a failing migration: version stays 1 and the column it added is gone
+appended migration on an equal prefix: opens at version 2
+older list on the newer database: <scratch>/floor.sqlite has schema version 2, newer than this churn
 ```
 
-With `openDb` itself: a failing migration leaves version and DDL unchanged, an appended one opens an equal prefix at version 2, and an older list refuses the newer database. `release-info` needs no change: protocol 1 stays one digest for each migration string. A checkout that runs without a selected release would refuse its old database as soon as the restated baseline is checked out.
+### The release switch with its own functions
 
-A migration is appended by copying Kit's SQL into `migrations.ts` as a new string. A test should check that the array and the schema agree. Never edit or regenerate an earlier string.
+`run.mjs` now runs the product's `take` and `rollBack` from `release-switch.ts`, in a copy of `packages/cli/src` whose only change is `db/migrations.ts` (Kit's restated baseline), with throwaway `CHURN_STATE_DIR`, `CHURN_CONFIG_DIR` and `HC_SESSION`. The release folders are empty stand-ins. `release-info` is run from this worktree's `main.ts`. `churn update` was not run.
 
-Not run: `churn update`, a real release clone, a rollback with restore, or integration tests. The existing case "a database of a newer schema version is refused" was read only.
+```
+release-info of the worktree: {"protocol":1,"digests":70,"first":"a7952bbf780d"}
+first update over a legacy database: commit floor cannot open <state>/churn.sqlite, which has schema version 70. ...
+first update after the legacy database was moved away: selected floor
+rollback after the first update: there is no previous release to roll back to
+changed baseline: commit edited cannot open <state>/churn.sqlite, which has schema version 1. ...
+appended migration, database still at 1: rollback selects floor
+rollback with the database at 2: commit floor cannot open churn.sqlite. `churn update --rollback --restore-backup` puts them back ...
+with restore: selects floor, database at 1, rows written after the switch kept: 0
+first update over a differing database at version 1: selected floor, not refused
+```
+
+The last line corrects the earlier attempt's "the release switch enforces fresh". The copied `opens()` cases above compare with the digests of the old release, but the first update has no selection: `take` then uses `by = schemaOf(migrations)` of the running code, which is the candidate's own. **At the first update only the version count refuses a legacy database.** With a one-string baseline, every database at version 2 or more is refused, so real installations (at 70) are safe. Two limits remain:
+
+- A legacy database at version 0 or 1 is accepted whatever its schema.
+- `openDb` compares counts too. Once the new list is 70 strings long, a legacy database at 70 that is copied back would be taken as current. (Read from the code; not run.) Numbering the new list above 70, or a new database file name, would close this.
+
+The existing case "a database of a newer schema version is refused" in `curate.test.ts` was read only. A checkout that runs without a selected release would refuse its old database as soon as the restated baseline is checked out.
+
+A migration is appended by copying Kit's SQL into `migrations.ts` as a new string. A test should check that the array and the schema agree, and one should apply each new migration to a database with rows (see the rebuild failure above). Never edit or regenerate an earlier string.
+
+Not run: `churn update`, a real release clone or its checks, or integration tests.
+
+## Recommendation
+
+| Question | Recommendation | Basis |
+|---|---|---|
+| Which tool | Drizzle ORM, with Drizzle Kit only to write SQL | local: typed operations on our handle, no build step |
+| When | Adopt now only if the owner accepts a pinned release candidate as a dependency of every release. Otherwise wait for 1.0 and change nothing | `drizzle-orm` 0.45.4 has no `node:sqlite` driver; the generator of our own does not type queries |
+| Transactions | Only `transaction()`, `readSnapshot()` and `openDb` of `connection.ts` | local: Drizzle's async `transaction()` committed a write although its callback threw |
+| Table rebuilds | Order 1 adds the test on a filled database. Change `openDb` with the first migration that rebuilds a table, or in order 1 if the owner wants it ready | local: the generated rebuild fails in `openDb` |
+| Baseline | Restate it in order 1 if that lands before the first update. Afterwards, keep the chain and append | the first update is the only fresh floor |
+| Raw SQL | Keep it where the table is not known or the database may be old | see [Callers](#callers) |
+
+An ADR is needed for the dependency (ADR 0003 pins versions). It is not written here. If the release candidate is refused, nothing in the repository has to change.
 
 ## Moving the product
 
-### Order of work
+### What the order of work depends on
 
-`Db` stays `DatabaseSync`, and `orm(db)` wraps the handle. So each exported function keeps its signature, and raw and typed statements share one transaction. Modules can move one at a time, including the 12 on the runtime import cycle (`attempt-claims attempts features home-patches lead merges orders owner-gates owner-stops requests supervision tasks`). The five groups of the plan hold by import edges, but the cycle group has about 280 statements and should be four orders:
+- `ls packages/cli/src/db` lists 26 modules, as `db.ts` and `run.mjs` do. 12 of them form one runtime import cycle: `attempt-claims attempts features home-patches lead merges orders owner-gates owner-stops requests supervision tasks`.
+- Type-only edges: `attempts->test-line events->orders orders->requests queue->events reporting->full-runs repository-records->merges requests->test-line`.
+- **The cycle does not constrain the order.** `Db` stays `DatabaseSync` and `orm(db)` wraps the handle, so exports, signatures and imports between modules stay. A converted module only adds imports of the schema and `orm`, which import nothing from the cycle. Raw and typed statements share one transaction. So any module can move alone.
+- The one hard edge is the schema: order 1 comes first. Orders 2 to 8 are independent of each other; their numbering is a suggested order, simple modules first.
+- The coupling that does exist is SQL text that one module exports and others splice into their queries:
 
-| Order | Modules | `prepare`/`exec` calls |
+| Fragment | Defined in | Imported by |
 |---|---|---|
-| 1. Schema, baseline, `orm`, ADR | `migrations`, `connection`, `locks` | 15 |
-| 2. Shared operations | `outbox events metrics proofs test-line full-runs repository-records runtime-waits` | 92 |
-| 3a. | `attempts attempt-claims` | 68 |
-| 3b. | `orders features tasks home-patches lead` | 82 |
-| 3c. | `owner-stops owner-gates` | 55 |
-| 3d. | `merges requests supervision` | 78 |
-| 4. | `delegation queue` | 48 |
-| 5. | `reporting` | 18 |
+| `isCharged` | `attempts` | `orders queue` |
+| `isPendingStop` | `attempts` | `attempt-claims owner-stops queue reporting` |
+| `unfinished` | `attempts` | `owner-stops reporting` |
+| `isOwnerInput` | `orders` | `attempts merges reporting tasks` |
+| `isWaiting` | `orders` | `lead queue` |
+| `isUnfinished` | `orders` | `lead merges owner-stops` |
+| `hasStarted` | `orders` | `lead` |
+| `isHeld` | `owner-stops` | `lead queue` |
+| `isSettled` | `owner-stops` | `home-patches merges tasks` |
+| `queuedTasks`, `startable` | `queue` | `reporting` |
 
-**Estimate, low confidence:** eight orders and about 2,000 to 3,500 changed lines. It rests on two small samples (2 statements each from modules of 9 and 8) at about 5 to 8 changed lines for each statement. Backlog item 25 says 1 to 2 days.
+These stay string exports, and a typed query takes one as `sql.raw(isSettled)` (local: `select "task_id" from "tasks" where (state = 'passed' OR retired_at IS NOT NULL)`). Their column names are then unchecked. Typing them is optional work that is not in the count.
 
-`run.mjs` prints the inventory of all 26 modules: lines, statements, `JOIN`, `json_`, `${` and conflict clauses, value and type-only imports, and the callers of each in `src/`. It matches by text, so treat the counts as a guide. Where the cost is likely:
+### Work orders
 
-- Built-up SQL (`${`): `owner-stops` 48, `repository-records` 27, `lead` 24, `queue` 18, `attempt-claims` 18.
-- `JOIN` and JSON: `reporting` (10 and 10), `attempts` (12 joins), `queue` (9 joins), `metrics` (6 JSON).
-- `repository-records` copies rows between databases by table name; expect it to stay raw in part.
+| Order | Content | Modules | `prepare`/`exec` calls |
+|---|---|---|---|
+| 1 | ADR, pinned dependencies, schema file, `orm`, baseline decision, schema-agrees and filled-database tests | `migrations connection locks` | 15 (they stay raw) |
+| 2 | Shared operations | `outbox events metrics proofs test-line full-runs repository-records runtime-waits` | 92 |
+| 3 | Attempts | `attempts attempt-claims` | 70 |
+| 4 | Orders and features | `orders features tasks home-patches lead` | 82 |
+| 5 | Owner actions | `owner-stops owner-gates` | 55 |
+| 6 | Landing and requests | `merges requests supervision` | 78 |
+| 7 | Delegation and scheduling | `delegation queue` | 48 |
+| 8 | Reporting | `reporting` | 18 |
+
+**Count: 8**, not the provisional 5: the 12 cycle modules have 285 statements, and four orders of 55 to 82 are reviewable one by one. The 458 calls are all text matches of `.prepare(` and `.exec(`.
+
+**Size estimate, low confidence:** 2,000 to 3,500 changed lines, and `attempts` alone may pass 400. It rests on the two sampled modules (2 statements each from modules of 9 and 8 calls) at about 5 to 8 changed lines for each statement. The samples have no join of more than two tables, no built-up SQL and no recursion, so the estimate for orders 3 to 8 is the weaker one. A feature step stops above 1,200 changed lines, so one order should not grow much past the sizes above. Backlog item 25 says 1 to 2 days, which this spike did not check.
+
+### Inventory
+
+In the order of the work orders. Imports are the modules of `db/` (`c` is `connection`); *italics* are type-only. Query shapes come from reading the statements. Callers are the files of `src/` that import from `db.ts`, without `.ts`.
+
+| # | Module | Imports | Query shapes and cost drivers | Callers in `src/` |
+|---|---|---|---|---|
+| 1 | `migrations` | none | 70 SQL strings; stays SQL | `main onboard periodic-full-checks release-switch state` |
+| 1 | `connection` | `migrations` | pragmas, `BEGIN`, `sqlite_schema`; stays raw | 34 files; also `driver.ts` imports `now` directly |
+| 1 | `locks` | none | `BEGIN IMMEDIATE` on its own file; no change | `allowance attempt check checks codex-meter curate delegated-blockers detach home lead-run merge onboard order reconcile release-check-turn release-guard state supervision-state supervision-wake test-line wake worker-allowance` |
+| 2 | `outbox` | c | inserts, cursor page; `json_extract`, `json_each`, `sqlite_sequence`, `DO NOTHING` | `admission curate driver-floor main order supervision-state` |
+| 2 | `events` | c, *orders* | reads by `rowid`, `UNION ALL` existence tests | `foreman order wake` |
+| 2 | `metrics` | c | restore and backfill `INSERT ... SELECT`; 6 JSON, `INSERT OR REPLACE`, `SELECT *` | `merge restore-landings restore-usage` |
+| 2 | `proofs` | c | `INSERT ... SELECT` with `iif`, upsert; `json_each` over event payloads | `attempt checks delegated-report merge` |
+| 2 | `test-line` | c `locks` | queue rows by `seq`; column list built as text | `release-check-turn test-line` |
+| 2 | `full-runs` | c `locks test-line` | state updates; upsert on a partial index, `RETURNING`, `UNION` | `curate dashboard-data full-check main periodic-full-checks reconcile` |
+| 2 | `repository-records` | c `full-runs locks test-line`, *merges* | copy and delete by table name, `SELECT *`, `INSERT OR IGNORE`, 27 `${`; **stays raw in part** | `dashboard-data driver-floor full-check home main move start state wake worker-allowance worker-harness` |
+| 2 | `runtime-waits` | c `full-runs` | simple rows; `INSERT OR REPLACE`, `sqlite_schema` probe | `dashboard-data detach lead-run main merge pending-runtime-update periodic-full-checks reconcile start wake worker-allowance` |
+| 3 | `attempts` | c `locks orders outbox owner-stops`, *test-line* | 59 calls: state updates, 12 joins, upserts, `rowid`, `substr` | `attempt check checks curate delegated-report delegated-spend driver merge order reconcile rejection report session start supervision-state wake` |
+| 3 | `attempt-claims` | c `attempts outbox owner-stops runtime-waits` | claim inserts; composed `${` conditions, `DO NOTHING` | `start` |
+| 4 | `orders` | c `attempts events features merges outbox owner-gates`, *requests* | `SELECT *`, history reads by `rowid`; 16 `${` | `attempt check curate delegated-blockers delegated-hand-in delegated-spend detach foreman full-check home memory merge order prompt reconcile report restore-landings restore-usage start state supervision-state wake` |
+| 4 | `features` | c `orders requests tasks` | hand-in inserts across several tables, 4 joins, `MAX` | `check curate delegated-report merge session start wake` |
+| 4 | `tasks` | c `attempt-claims attempts events features orders owner-gates owner-stops` | next `n`, settled tests; 5 `json_extract`, 21 `${` | `foreman prompt supervision-state wake` |
+| 4 | `home-patches` | c `attempts merges owner-stops` | sampled; 3 joins, numbered parameters | `attempt home merge start wake` |
+| 4 | `lead` | c `orders owner-stops` | **`WITH RECURSIVE`** cycle test, 24 `${` | `delegated-blockers detach lead-pi lead-run lead reconcile wake` |
+| 5 | `owner-stops` | c `attempts features lead owner-gates orders` | 39 calls, 48 `${`, `INSERT OR REPLACE`, `json_each` | `delegated-blockers order wake` |
+| 5 | `owner-gates` | c `attempts events features orders outbox` | 4 `json_extract`, `rowid` subqueries | `delegated-blockers merge order start wake` |
+| 6 | `merges` | c `attempts events features home-patches locks orders outbox owner-gates owner-stops test-line` | 31 calls: existence tests, numbered parameters, `rowid`, `INSERT OR REPLACE` | `delegated-report foreman memory merge pending-runtime-update periodic-full-checks reconcile wake` |
+| 6 | `requests` | c `outbox supervision`, *test-line* | request and entry rows; `UNION`, numbered parameters | `attempt curate dashboard-data delegated-blockers delegated-hand-in delegated-intake delegated-report driver-floor merge order periodic-full-checks state supervision-state` |
+| 6 | `supervision` | c `attempts events locks merges orders owner-stops` | 5 upserts, one with a `WHERE`; CTE, `json_group_array` | `delegated-blockers delegated-report delegation detach grant-run order supervision-state supervision-wake wake` |
+| 7 | `delegation` | c `orders requests` | `SELECT *` rows mapped by hand, 7 joins | `attempt curate delegated-blockers delegated-hand-in delegated-intake delegated-report delegated-spend delegation detach driver-floor grant-run merge order start supervision-state supervision-wake` |
+| 7 | `queue` | c `attempt-claims attempts orders owner-stops runtime-waits`, *events* | 9 joins, `GROUP BY`, exported fragments | `foreman order reconcile start wake worker-allowance` |
+| 8 | `reporting` | c `attempts events features home-patches locks merges orders owner-stops proofs queue repository-records test-line`, *full-runs* | 10 joins, 10 JSON, `rowid`, `UNION`, `sqlite_schema` | `dashboard-data driver-floor main release-guard report restore-landings timing` |
+
+What the typed builder does with the hard shapes, on the 47-table schema (local, section "query shapes"):
+
+- A self join through `alias()`, `json_extract` and `json_each` as `sql` fragments, ordering by `rowid` as `sql`, and `ON CONFLICT ... WHERE ... DO NOTHING` on a partial index all build.
+- The type of `sql<string | null>` is an assertion that nothing checks. `rowid` appears about 90 times in `db/`.
+- The insert builder has no `OR REPLACE` or `OR IGNORE`. Those 6 statements become `onConflictDoUpdate` (not the same: `OR REPLACE` deletes the old row) or stay raw.
+- Not tried: `WITH RECURSIVE`, `json_group_array`, `INSERT ... SELECT`.
+
+SQL outside `db/` on the factory database: 2 statements in `admission.ts` and 4 in `onboard.ts`. Both read databases that may be old, so they should stay raw. The other matches are pragmas and probes.
 
 ### Callers
 
 | Function | Callers | Change needed |
 |---|---|---|
-| `homePatchOf` | `wake`, `start`, `merge`, `db/merges`, `db/reporting` | none if the shape `row && {...}` stays |
+| `homePatchOf` | `wake` (3), `start`, `merge`, `db/merges`, `db/reporting` | none if the shape `row && {...}` stays |
 | `readyHomePatches` | `home` | none |
-| `savedResult` | `admission`, `curate` | none; it stays `unknown` |
-| `once` | `curate`, `order` | none |
+| `savedResult` | `admission`, `curate`, `once` | **`admission.ts` must change**, or `savedResult` stays raw |
+| `once` | `curate` (new, answer, hand-in, discard), `order` (`say`) | none |
 
-The index `db.ts` and the `migrations: string[]` export stay. Tests keep working while the SQL schema is the same: `rg -c '\.prepare\(|\.exec\(' packages/cli/test` counts 782 matching lines in 142 files. The prototype keeps WAL, foreign keys, the busy timeout, read snapshots, nested transaction reuse and the separate lock database, because it keeps the code that does them.
+`admission.ts` calls `savedResult` on a database from before command keys and passes over the error only if its message matches `/no such table/`. The typed query throws another message:
+
+```
+savedResult on a database without command_keys: message matches /no such table/: false
+its message: Failed query: select "result" from "command_keys" where (("command_keys"."comman
+its cause: no such table: command_keys
+```
+
+The same holds for `errcode`. More generally, a typed `select()` with no field list names every column of the latest schema, so **code that reads an older database** (`openDbToResolve`, `openAsIs`: `admission`, `runtimeWaitsAsIs`, `activeRows` under the release guard) must name only columns that every supported version has, or stay raw. A fresh floor does not remove this: after the first appended migration, the new release reads databases one version behind before it upgrades them.
+
+Other impact: the index `db.ts` and the `migrations: string[]` export stay. Tests keep working while the SQL schema is the same: `rg -c '\.prepare\(|\.exec\(' packages/cli/test` counts 785 matching lines in 143 files. The prototype keeps WAL, foreign keys, the busy timeout, synchronous commit and rollback, `BEGIN IMMEDIATE`, read snapshots, nested transaction reuse and the separate lock database, because it keeps the code that does them.
 
 ## Cost
 
-Same compiler and options, 7 runs each, total seconds as min / median / max (local, last run):
+Same compiler and options, 7 runs in each run of the script. Median total seconds of four runs of the script; counts did not change.
 
-| Sample | Total | Files | Types | Instantiations | Memory |
+| Sample | Median total s, range over 4 runs | Files | Types | Instantiations | Memory |
 |---|---|---|---|---|---|
-| raw, three operations | 0.019 / 0.021 / 0.030 | 187 | 486 | 39 | 36 MB |
-| Drizzle, three operations | 0.034 / 0.039 / 0.044 | 601 | 3,916 | 8,619 | 63 MB |
-| Drizzle, all 46 tables, one select over them | 0.044 / 0.048 / 0.077 | 601 | 7,990 | 23,177 | 65 MB |
+| raw, three operations | 0.022 to 0.032 | 187 | 486 | 39 | 36 MB |
+| Drizzle, three operations | 0.037 to 0.043 | 601 | 3,916 | 8,619 | 63 MB |
+| Drizzle, 47 tables, one select over them | 0.045 to 0.059 | 601 | 8,081 | 23,507 | 65 MB |
+| Drizzle, six hard query shapes | 0.046 to 0.051 | 601 | 7,807 | 17,792 | 65 MB |
 
-Across three runs of the script on 2027-01-01 (the first before the assertions were added) the medians were 0.021 to 0.032 (raw), 0.037 to 0.041 (three operations) and 0.039 to 0.049 (all tables). The counts of files, types and instantiations did not change.
+The minimum and maximum of single compiles over those runs were 0.020 and 0.132 s. Raw and Drizzle with three operations are the like-for-like pair.
 
-`packages/cli` today, three runs of `node_modules/.bin/tsc -p packages/cli/tsconfig.json --extendedDiagnostics` after `npm ci`: 0.227 to 0.237 s, 203,635 instantiations, 224 MB.
+`packages/cli` today, three runs of `node_modules/.bin/tsc -p packages/cli/tsconfig.json --extendedDiagnostics`: 0.219 to 0.244 s, 202,272 instantiations, 224 MB.
 
-**Estimate, unverified:** at about 2,800 instantiations for each converted query, a few hundred queries could add around a million, several times today's count. Elapsed time should stay near a second, but measure it after order 2.
+**Full-repository estimate, unverified:** at roughly 1,000 to 3,000 instantiations for each converted query, 458 calls could add 0.5 to 1.4 million, several times today's count. Elapsed time should stay near a second or so; measure it after order 2.
 
-Start-up (15 runs, median): a process that imports `node:sqlite` takes 23 to 25 ms, and one that imports `drizzle-orm/node-sqlite` and `sqlite-core` takes 48 to 55 ms, over the same three runs. Every `churn` command would pay about 25 to 30 ms more. Query speed was not measured.
+Start-up (15 runs, median, same four runs): a process that imports `node:sqlite` takes 26 to 30 ms, and one that imports `drizzle-orm/node-sqlite` and `sqlite-core` takes 56 to 62 ms. Every `churn` command would pay about 30 ms more. Query speed was not measured.
 
 ## Not verified
 
 - Behavior of 1.0 final, or of later release candidates.
 - Concurrent writers in separate processes; contention was two handles in one process.
-- Any module beyond the four sampled functions.
+- Conversion of any module beyond the four sampled functions.
 - A generated migration that renames or drops a column.
+- A first update or rollback with real release folders, `npm ci` and checks.
+- A legacy database copied back once the new list is as long as the old one.
 
 ## Factory check
 
@@ -264,8 +370,8 @@ unit passed: no files to run
 rules passed: no files to run
 ```
 
-This is the run of the second spiker attempt, after its changes to `run.mjs`. `git status --short` then showed only `run.mjs` and this report, both under `spikes/db-schema/`.
+This attempt changed only `run.mjs` and this report.
 
 ## Scratch and failed attempts
 
-Manual installs and probes are in `/tmp/dbspike.VbmKOU`; each run of `run.mjs` adds a `db-schema-*` directory under `$TMPDIR`. Nothing was installed into the repository beyond `npm ci`. One run of `run.mjs` stopped with `npm error code ERESOLVE` because it pinned `temporal-polyfill` 1.0.1 below the peer range `^1.0.8`; it now pins 1.0.9.
+Manual installs and probes are in `/tmp/dbspike.VbmKOU`; each run of `run.mjs` adds a `db-schema-*` directory under `$TMPDIR`. Nothing was installed into the repository beyond `npm ci`. One run of `run.mjs` stopped with `npm error code ERESOLVE` because it pinned `temporal-polyfill` 1.0.1 below the peer range `^1.0.8`; it now pins 1.0.9. This attempt added `db-schema-*` directories under `$TMPDIR` and nothing else outside the repository but redirected run logs there. API credit: 0.

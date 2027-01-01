@@ -1,11 +1,12 @@
 // Reruns every measurement of REPORT.md in a fresh scratch directory. It needs the npm registry.
 //   node spikes/db-schema/run.mjs            (re-executes itself with Node 24 from ~/.nvm, or from $NODE24)
 //   UPDATE=1 node spikes/db-schema/run.mjs   rewrites the two checked-in migration.sql files
-// It reads packages/cli/src and writes nothing in the repository without UPDATE=1.
+// It reads packages/cli/src and writes nothing in the repository without UPDATE=1. Run `npm ci` at the root first: the
+// release-switch and release-info cases load the workspace packages.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -244,6 +245,17 @@ const duplicate = thrown(() => orm(db).insert(commandKeys).values(row("k")).run(
 show("a constraint error", { class: duplicate.constructor.name, errcode: duplicate.errcode ?? null, causeErrcode: duplicate.cause?.errcode });
 assert.deepEqual([duplicate.errcode, duplicate.cause?.errcode], [undefined, 1555]);
 
+// admission.ts calls savedResult on a database from before keys, and matches the message of what it throws.
+const empty = new DatabaseSync(":memory:");
+const missing = thrown(() => savedResult(empty, "say", "k"));
+assert(readFileSync(join(product, "admission.ts"), "utf8").includes("/no such table/.test((error as Error).message)"));
+assert.equal(/no such table/.test(missing.message), false);
+assert.match(missing.cause.message, /no such table/);
+show("savedResult on a database without command_keys: message matches /no such table/", false);
+show("its message", missing.message.split("\n")[0].slice(0, 80));
+show("its cause", missing.cause.message);
+empty.close();
+
 const early = transaction(db, async () => {
   await null;
 });
@@ -356,6 +368,20 @@ assert.equal(two.schemaVersion(after), 2);
 show("version afterwards", 2);
 after.close();
 
+// What openDb would have to do instead: the pragma before BEGIN, and a foreign key check before COMMIT.
+const patched = open("rebuild.sqlite");
+patched.exec("PRAGMA foreign_keys = OFF");
+transaction(patched, () => {
+  patched.exec(rebuild);
+  assert.deepEqual(patched.prepare("PRAGMA foreign_key_check").all(), []);
+});
+patched.exec("PRAGMA foreign_keys = ON");
+assert.equal(patched.prepare("SELECT \"notnull\" AS n FROM pragma_table_info('orders') WHERE name = 'repo'").get().n, 0);
+assert.equal(patched.prepare("SELECT count(*) AS n FROM home_patches JOIN orders USING (order_id)").get().n, 1);
+thrown(() => patched.exec("INSERT INTO home_patches (order_id, base_commit) VALUES ('none', 'b')"));
+show("the same SQL with foreign keys off outside the transaction", "applies, rows stay, foreign_key_check is empty");
+patched.close();
+
 section("restated baseline: version, DDL, prefixes, newer refusal, rollback");
 const one = await runtime("one", [baseline]);
 const broken = await runtime("broken", [baseline, `${diff}\nnot sql;`]);
@@ -460,6 +486,121 @@ assert.match(addition, /^ALTER TABLE `orders` ADD `spike_column` text;$/);
 replayed.exec(addition);
 show("the added migration applies to the replayed database", true);
 
+section("query shapes of the cost drivers, on the schema that pull wrote and the replayed database");
+write("shapes/ops.ts", `import type { DatabaseSync } from "node:sqlite";
+import { desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-sqlite";
+import { alias } from "drizzle-orm/sqlite-core";
+import { events, fullCheckPeriods, merges, orders, tasks } from "../pulled/schema.ts";
+const isSettled = "(state = 'passed' OR retired_at IS NOT NULL)";
+export function shapes(db: DatabaseSync) {
+  const q = drizzle({ client: db });
+  const other = alias(orders, "other");
+  return {
+    rowidOrder: q.select({ id: events.eventId }).from(events).orderBy(desc(sql\`events.rowid\`)),
+    selfJoin: q.select({ id: orders.orderId, other: other.orderId }).from(orders).innerJoin(other, eq(other.slug, orders.slug)),
+    jsonExtract: q.select({ by: sql<string | null>\`json_extract(\${events.payload}, '$.delegated')\` }).from(events),
+    jsonEach: q.select({ id: orders.orderId }).from(orders)
+      .where(inArray(orders.repo, sql\`(SELECT value FROM json_each(\${JSON.stringify(["/repo"])}))\`)),
+    partialUpsert: q.insert(fullCheckPeriods).values({ periodId: "p", repo: "/repo", sinceCommit: "a", sinceAt: "at",
+      fromCommit: "a", runId: "r" }).onConflictDoNothing({ target: fullCheckPeriods.repo, where: isNull(fullCheckPeriods.closedAt) }),
+    rawFragment: q.select({ id: tasks.taskId }).from(tasks).where(sql.raw(isSettled)),
+  };
+}
+export const hasOrReplace = (db: DatabaseSync) => "orReplace" in drizzle({ client: db }).insert(merges);
+`);
+const { shapes, hasOrReplace } = await load("shapes/ops.ts");
+for (const [name, query] of Object.entries(shapes(replayed))) {
+  show(name, query.toSQL().sql);
+  if (name === "partialUpsert") {
+    // The pulled table has more NOT NULL columns than these on a later migration, so only the statement is prepared.
+    replayed.prepare(query.toSQL().sql);
+  } else query.all();
+}
+assert.equal(hasOrReplace(replayed), false);
+show("the insert builder has OR REPLACE / OR IGNORE", false);
+
+section("release compatibility with the product's own functions, in throwaway state directories");
+const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("CHURN_")));
+const churnEnv = (name) => ({ ...clean, CHURN_STATE_DIR: join(scratch, name, "state"), CHURN_CONFIG_DIR: join(scratch, name, "config"), HC_SESSION: "db-schema-spike" });
+const info = JSON.parse(execFileSync(process.execPath, [join(product, "main.ts"), "release-info"],
+  { cwd: scratch, env: churnEnv("info"), encoding: "utf8" }));
+assert.equal(info.protocol, 1);
+assert.equal(info.schema.length, migrations.length);
+assert.deepEqual(info.schema, schemaOf(migrations));
+show("release-info of the worktree", { protocol: info.protocol, digests: info.schema.length, first: info.schema[0] });
+// A source checkout whose migrations are the restated baseline: a copy of packages/cli/src with only that file changed.
+const kitBaseline = sqlOf("pulled-out", 0);
+const appendedColumn = "ALTER TABLE orders ADD spike_column text;";
+cpSync(product, join(scratch, "floor/src"), { recursive: true });
+symlinkSync(resolve(product, "../../../node_modules"), join(scratch, "floor/node_modules"));
+write("floor/src/db/migrations.ts", `export const migrations: string[] = ${JSON.stringify([kitBaseline])};\n`);
+const floorRuntime = await runtime("floor-one", [kitBaseline]);
+const nextRuntime = await runtime("floor-two", [kitBaseline, appendedColumn]);
+write("release-cases.mjs", `import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+const load = (path) => import(new URL(path, import.meta.url));
+const { take, rollBack } = await load("./floor/src/release-switch.ts");
+const { schemaOf, runtimeDir, mainOf } = await load("./floor/src/release-state.ts");
+const legacy = await load("./connection.ts");
+const one = await load("./floor-one/connection.ts");
+const two = await load("./floor-two/connection.ts");
+const floor = schemaOf((await load("./floor-one/migrations.ts")).migrations);
+const next = schemaOf((await load("./floor-two/migrations.ts")).migrations);
+const top = process.env.CHURN_STATE_DIR;
+const path = join(top, "churn.sqlite");
+const release = (id, schema) => {
+  const main = mainOf(runtimeDir(top, id));
+  mkdirSync(dirname(main), { recursive: true });
+  writeFileSync(main, "");
+  return { id, commit: id, schema };
+};
+const refusal = (promise) => promise.then(() => assert.fail("was not refused"), (e) => e.message.replaceAll(top, "<state>"));
+const version = () => { const db = new DatabaseSync(path); const v = legacy.schemaVersion(db); db.close(); return v; };
+const a = release("floor", floor);
+const b = release("next", next);
+
+legacy.openDb(path).close();
+console.log("first update over a legacy database: " + await refusal(take(top, a, "src", undefined)));
+const { renameSync } = await import("node:fs");
+renameSync(path, path + ".legacy");
+one.openDb(path).close();
+const first = await take(top, a, "src", undefined);
+console.log("first update after the legacy database was moved away: selected " + first.current.id);
+console.log("rollback after the first update: " + await refusal(rollBack(top, first)));
+console.log("changed baseline: " + await refusal(take(top, release("edited", schemaOf(["-- edited"])), "src", first)));
+
+const second = await take(top, b, "src", first);
+const back = await rollBack(top, second);
+console.log("appended migration, database still at " + version() + ": rollback selects " + back.current.id);
+
+const third = await take(top, b, "src", back);
+const db = two.openDb(path);
+db.exec("INSERT INTO command_keys VALUES ('say', 'after-switch', '1', 'at')");
+db.close();
+console.log("rollback with the database at 2: " + await refusal(rollBack(top, third)));
+const restored = await rollBack(top, third, { restore: true });
+const now = new DatabaseSync(path);
+const kept = now.prepare("SELECT count(*) AS n FROM command_keys").get().n;
+now.close();
+assert.deepEqual([restored.current.id, version(), kept], ["floor", 1, 0]);
+console.log("with restore: selects floor, database at 1, rows written after the switch kept: " + kept);
+
+// The one case that only the version count guards: no selection yet, and an old database with a low version.
+const low = join(top, "low");
+process.env.CHURN_STATE_DIR = low;
+const old = new DatabaseSync(join((mkdirSync(low, { recursive: true }), low), "churn.sqlite"));
+for (const statement of (await load("./floor-one/migrations.ts")).migrations) old.exec(statement);
+old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (1)");
+old.exec("DROP INDEX " + old.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL").get().name);
+old.close();
+const accepted = await take(low, { ...a }, "src", undefined);
+console.log("first update over a differing database at version 1: selected " + accepted.current.id + ", not refused");
+`);
+process.stdout.write(execFileSync(process.execPath, ["release-cases.mjs"], { cwd: scratch, env: churnEnv("release"), encoding: "utf8" }));
+
 section("typecheck of the scratch project");
 const base = JSON.parse(readFileSync(resolve(here, "../../tsconfig.base.json"), "utf8")).compilerOptions;
 const tsconfig = (name, include, extra = {}) =>
@@ -523,7 +664,8 @@ export const all = (db: DatabaseSync) => Object.values(schema).map((table) => dr
 tsconfig("tsconfig.raw.json", ["raw"]);
 tsconfig("tsconfig.candidate.json", ["candidate"]);
 tsconfig("tsconfig.full.json", ["full"]);
-for (const name of ["raw", "candidate", "full"]) {
+tsconfig("tsconfig.shapes.json", ["shapes"]);
+for (const name of ["raw", "candidate", "full", "shapes"]) {
   const samples = [];
   let last = "";
   for (let n = 0; n < 7; n++) {
@@ -582,5 +724,19 @@ for (const m of modules) {
 }
 show("modules", modules.length);
 show(`modules on a runtime import cycle (${cycle.length})`, cycle.join(" "));
+
+const within = new Set(cycle.map((m) => cycle.filter((other) => reach(m).has(other) && reach(other).has(m)).join(" ")));
+show("separate cycles", within.size);
+show("type-only edges", modules.flatMap((m) => edges(m, true).map((to) => `${m}->${to}`)).join(" "));
+const fragments = modules.filter((m) => m !== "migrations").flatMap((m) =>
+  [...text[m].matchAll(/^export const (\w+) =\s*(`[^`]*`|"[^"]*")/gm)]
+    .filter(([, , sql]) => /SELECT|JOIN|\bNOT\b|\bIN\b|IS NULL|state = /.test(sql))
+    .map(([, name]) => ({ name, from: m })));
+const usedBy = (name, from) => modules.filter((m) => m !== from &&
+  [...text[m].matchAll(/^import \{([^}]*)\} from "\.\//gms)].some((i) => new RegExp(`\\b${name}\\b`).test(i[1])));
+console.log("\nExported SQL fragments:\n| fragment | defined in | imported by |\n|---|---|---|");
+for (const { name, from } of fragments) console.log(`| ${name} | ${from} | ${usedBy(name, from).join(" ")} |`);
+const total = modules.reduce((sum, m) => sum + count(m, /\.(prepare|exec)\(/g), 0);
+show("prepare/exec calls in all modules", total);
 
 console.log("\nAll assertions passed.");
