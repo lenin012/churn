@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CodexWindow } from "@churn/contracts";
 import { evaluateCodexMeter, freshPercent } from "../../src/codex-meter.ts";
+import { reasonOf } from "../../src/worker-allowance.ts";
 
 const now = new Date("2027-01-01T12:00:00.000Z");
 const window = (age: number, overrides: Partial<CodexWindow> = {}): CodexWindow => ({
@@ -51,4 +52,10 @@ test("old unreset readings hold until the latest qualifying reset", () => {
     window(old, { usedPercent: 94, resetsAt: "2027-01-03T12:00:00.000Z" }),
   ];
   assert.deepEqual(evaluateCodexMeter(rows, now), { level: "hold", windowMinutes: 10080, until: later.resetsAt });
+});
+
+test("Codex slow explanation names the freshness limit and one-task limit", () => {
+  const reason = reasonOf("Codex", evaluateCodexMeter([window(60 * 60_000 + 1)], now));
+  assert.match(reason, /fresh for 60 minutes/);
+  assert.match(reason, /so only one task of the factory runs at a time/);
 });

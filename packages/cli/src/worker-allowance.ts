@@ -17,7 +17,7 @@ import { onChosenHarness } from "./worker-harness.ts";
 export const workerRoles = ({ roles, foreman }: FactoryDefinition) =>
   Object.values(roles).filter((role) => role.name !== foreman && !["curator", "lead", "driver"].includes(role.kind));
 
-function reasonOf(provider: "Claude" | "Codex", verdict: AllowanceVerdict | CodexVerdict): string {
+export function reasonOf(provider: "Claude" | "Codex", verdict: AllowanceVerdict | CodexVerdict): string {
   if (verdict.level === "open") return `the ${provider} allowance is open`;
   const state = `the ${provider} allowance is on ${verdict.level}`;
   const slow = verdict.level === "slow" ? ", so only one task of the factory runs at a time" : "";
