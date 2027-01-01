@@ -224,7 +224,7 @@ export async function passOrRun(
   db: Db,
   attemptId: string,
   check: Check,
-  { worktree, runDir, tree, logDir, env, files, quiet, onStart }: {
+  { worktree, runDir, tree, logDir, env, files, quiet, onStart, checkIn }: {
     worktree: string;
     runDir: string;
     tree: string;
@@ -233,6 +233,7 @@ export async function passOrRun(
     files?: string[];
     quiet?: boolean;
     onStart?: (pid: number) => void | Promise<void>;
+    checkIn?: { minutes: number; notify: (elapsedMs: number, signal: AbortSignal) => Promise<void> };
   },
 ) {
   // A worker never runs the whole command of a `runFiles` check.
@@ -257,7 +258,7 @@ export async function passOrRun(
     // An earlier check may have changed the files.
     const heldBefore = filesTree(worktree, runDir) === tree;
     const header = named && `tree ${tree}\nfiles ${JSON.stringify(named)}\n`;
-    const ran = await runCheck(check, worktree, logPath, env, { files: named, header, quiet, onStart });
+    const ran = await runCheck(check, worktree, logPath, env, { files: named, header, quiet, onStart, checkIn });
     run = { ...ran, logPath, ranAt: new Date().toISOString() };
     held = heldBefore && filesTree(worktree, runDir) === tree;
   }
@@ -338,11 +339,12 @@ export async function runCheck(
   worktree: string,
   logPath: string,
   env = process.env,
-  { files, header, quiet, onStart, set = [], whole }: {
+  { files, header, quiet, onStart, checkIn, set = [], whole }: {
     files?: string[];
     header?: string;
     quiet?: boolean;
     onStart?: (pid: number) => void | Promise<void>;
+    checkIn?: { minutes: number; notify: (elapsedMs: number, signal: AbortSignal) => Promise<void> };
     set?: string[];
     whole?: boolean;
   } = {},
@@ -367,9 +369,13 @@ export async function runCheck(
   // of an attempt does once its agent has exited, has its own answer to it and goes on. It listens before the spawn, as
   // a command without a gate begins at once.
   let abandoned = false;
+  const delivery = new AbortController();
+  let reminder: NodeJS.Timeout | undefined;
+  const cancelReminder = () => { clearTimeout(reminder); delivery.abort(); };
   const abandon = () => {
     if (abandoned) return;
     abandoned = true;
+    cancelReminder();
     void stop().finally(() => process.exit(1));
   };
   // For an abandoned call, which must not return and let its caller go on before the process exits.
@@ -435,6 +441,7 @@ export async function runCheck(
   const deadline = setTimeout(
     () => {
       timedOut = true;
+      cancelReminder();
       void stop();
     },
     Math.min(check.timeoutMinutes * 60_000, 2 ** 31 - 1),
@@ -442,6 +449,7 @@ export async function runCheck(
   try {
     const closed = once(child, "close");
     child.once("exit", () => {
+      cancelReminder();
       clearTimeout(deadline);
       void stop();
       // A process that left the group may still hold the pipes.
@@ -462,6 +470,19 @@ export async function runCheck(
       }
       if (!abandoned) release!.end("\n");
     }
+    if (checkIn && child.pid !== undefined && !abandoned && !timedOut && child.exitCode === null && child.signalCode === null) {
+      const started = performance.now();
+      const interval = checkIn.minutes * 60_000;
+      const arm = () => {
+        const elapsed = performance.now() - started;
+        if (elapsed >= interval) {
+          void Promise.resolve().then(() => checkIn.notify(elapsed, delivery.signal)).catch(() => {});
+        } else {
+          reminder = setTimeout(arm, Math.min(interval - elapsed, 2 ** 31 - 1));
+        }
+      };
+      arm();
+    }
     const [exitCode] = (await closed) as [number | null];
     await stop();
     if (abandoned) await never();
@@ -480,6 +501,7 @@ export async function runCheck(
       outputSha256: createHash("sha256").update(readFileSync(logPath)).digest("hex"),
     };
   } finally {
+    cancelReminder();
     clearTimeout(deadline);
     clearTimeout(drain);
     closeSync(log);

@@ -62,6 +62,7 @@ export interface AttemptRecord {
   definition: string;
   limits: Limits;
   checks: Check[];
+  commandCheckInMinutes?: number;
   account: string;
   secrets: string[];
   argv: string[];
@@ -630,6 +631,7 @@ export async function launchAttempt(
         reviewRole: patch.reviewed ? reviewRole(definition) : undefined,
       },
       checks,
+      commandCheckInMinutes: definition.commandCheckInMinutes,
       account: definition.account,
       secrets: role.secrets,
       argv: launch.argv,

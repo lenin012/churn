@@ -1,12 +1,13 @@
 // `churn check`: the checks of a running attempt's task, asked for by its worker (ADR 0033).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createHcDriver } from "@churn/hc";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import {
   assertNamed, changedNamed, filesTree, passOrRun, pickFiles, readSelections, saveSelection,
 } from "./checks.ts";
-import { featureOf, lock, openDb, orderOfAttempt } from "./db.ts";
+import { featureOf, isStopped, lock, openDb, orderOfAttempt, unfinishedAttempts } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
 import { takeTurn } from "./test-line.ts";
@@ -69,9 +70,38 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       }
       // By tree, so that a run on other files leaves the log of a recorded pass.
       const logDir = join(runDir, "checks", tree.slice(0, 7));
+      const checkIn = record.harness === "claude-code" && record.commandCheckInMinutes !== undefined
+        ? {
+          minutes: record.commandCheckInMinutes,
+          notify: async (elapsedMs: number, signal: AbortSignal) => {
+            const current = () => {
+              if (signal.aborted || isStopped(db, record.id)) return undefined;
+              const attempt = unfinishedAttempts(db).find((row) => row.attemptId === record.id);
+              return attempt?.runDir === runDir && attempt.terminal ? attempt : undefined;
+            };
+            const attempt = current();
+            if (!attempt) return;
+            const hc = createHcDriver();
+            const close = () => { void hc.close(); };
+            signal.addEventListener("abort", close, { once: true });
+            const deadline = setTimeout(close, 5_000);
+            try {
+              const terminals = await hc.list({ "churn.state": paths.root, "churn.attempt": record.id });
+              const terminal = terminals[0];
+              if (terminals.length !== 1 || terminal?.address !== attempt.terminal || terminal.state !== "live" ||
+                  terminal.status?.state !== "working" || current()?.terminal !== attempt.terminal) return;
+              await hc.sendWhileWorking(terminal.address,
+                `Check ${check.name} has been running for ${Math.round(elapsedMs / 1000)} seconds. Please see whether it is hung.`);
+            } finally {
+              clearTimeout(deadline);
+              signal.removeEventListener("abort", close);
+              await hc.close();
+            }
+          },
+        } : undefined;
       const results = await passOrRun(db, record.id, check, {
         worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: true,
-        onStart: turn?.onStart,
+        onStart: turn?.onStart, checkIn,
       });
       if (record.layered) {
         await turn?.release();

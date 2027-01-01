@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { excerpt } from "../../src/check-log.ts";
+import { runCheck } from "../../src/checks.ts";
 import {
   claimAttempt, type Claimed, createOrder, fileProof, hasPassingProof, joinLine, lineTickets, openDb, recordProof,
   removeTicket, unstartedAttempt,
@@ -105,6 +107,119 @@ async function run(role: string, order: string, script: string) {
 /** The `churn check` of the worker of an attempt, called directly. */
 const check = (runDir: string, ...names: string[]) =>
   churn(["check", ...names], { CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify(process.env) });
+
+test("a live Claude worker receives one advisory for an executing check, and its proof is reused", async () => {
+  const workerRelease = join(root, "chat-worker-release");
+  const commandRelease = join(root, "chat-command-release");
+  const commandStarted = join(root, "chat-command-started");
+  const { terminal, runDir } = started("implementer", "chat-check", `status working\nwait ${workerRelease}\nsay Done.\\nOUTCOME: done`);
+  const record = json(runDir, "attempt.json");
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, harness: "claude-code", commandCheckInMinutes: 0.005,
+    checks: [
+      { name: "slow", run: `touch ${commandStarted}; while test ! -e ${commandRelease}; do sleep 0.05; done`, timeoutMinutes: 1 },
+      { name: "empty", run: "exit 1", timeoutMinutes: 1, workerDefault: false,
+        runFiles: { run: "exit 1", files: "nothing/**/*.t" } },
+    ] }));
+  await until(async () => (await hc.get(terminal))?.status?.state === "working", "worker status");
+  const child = spawn(process.execPath, [cli, "check"], { cwd: repo,
+    env: { ...process.env, CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify(process.env) },
+    stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.on("data", (chunk) => { output += chunk; });
+  child.stderr.on("data", (chunk) => { output += chunk; });
+  const ended = new Promise<number | null>((resolve) => child.once("close", resolve));
+  try {
+    await until(() => existsSync(commandStarted), "the check to start");
+    await until(async () => (await hc.read(terminal, 100)).includes("Please see whether it is hung."), "the advisory");
+    await sleep(700);
+    const screen = await hc.read(terminal, 100);
+    assert.equal((screen.match(/Please see whether it is hung\./g) ?? []).length, 1);
+    assert.match(screen, /Check slow has been running for \d+ seconds/);
+    assert.equal(child.exitCode, null);
+    assert.deepEqual(proofs("chat-check"), []);
+    writeFileSync(commandRelease, "");
+    assert.equal(await ended, 0, output);
+    assert.match(output, /slow passed, log /);
+    assert.deepEqual(proofs("chat-check").map((p) => [p.name, p.passed]), [["slow", 1]]);
+    const again = check(runDir, "slow");
+    assert.equal(again.status, 0, again.stderr);
+    const empty = check(runDir, "empty");
+    assert.equal(empty.status, 0, empty.stderr);
+    assert.match(empty.stdout, /empty passed: no files to run/);
+    assert.equal(proofs("chat-check").length, 1);
+    await sleep(700);
+    assert.equal(((await hc.read(terminal, 100)).match(/Please see whether it is hung\./g) ?? []).length, 1);
+  } finally {
+    writeFileSync(commandRelease, "");
+    await ended;
+    writeFileSync(workerRelease, "");
+    await finished(terminal);
+  }
+});
+
+test("a stale terminal receives no advisory while a check runs", async () => {
+  const workerRelease = join(root, "stale-worker-release");
+  const commandRelease = join(root, "stale-command-release");
+  const commandStarted = join(root, "stale-command-started");
+  const { terminal, runDir } = started("implementer", "stale-check", `status working\nwait ${workerRelease}\nsay Done.\\nOUTCOME: done`);
+  const record = json(runDir, "attempt.json");
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, harness: "claude-code", commandCheckInMinutes: 0.005,
+    checks: [{ name: "slow", run: `touch ${commandStarted}; while test ! -e ${commandRelease}; do sleep 0.05; done`, timeoutMinutes: 1 }] }));
+  const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+  db.prepare("UPDATE attempts SET terminal = ? WHERE attempt_id = ?").run("stale/address", record.id);
+  const child = spawn(process.execPath, [cli, "check"], { cwd: repo,
+    env: { ...process.env, CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify(process.env) },
+    stdio: "ignore" });
+  const ended = new Promise<number | null>((resolve) => child.once("close", resolve));
+  try {
+    await until(() => existsSync(commandStarted), "the stale check to start");
+    await sleep(1200);
+    assert.doesNotMatch(await hc.read(terminal, 100), /Please see whether it is hung/);
+    writeFileSync(commandRelease, "");
+    assert.equal(await ended, 0);
+    assert.deepEqual(proofs("stale-check").map((p) => [p.name, p.passed]), [["slow", 1]]);
+  } finally {
+    writeFileSync(commandRelease, "");
+    await ended;
+    db.prepare("UPDATE attempts SET terminal = ? WHERE attempt_id = ?").run(terminal, record.id);
+    db.close();
+    writeFileSync(workerRelease, "");
+    await finished(terminal);
+  }
+});
+
+test("a check-in measures execution after the gate and fires only once", async () => {
+  const release = join(root, "check-in-release");
+  let notices = 0;
+  let signal: AbortSignal | undefined;
+  const running = runCheck({ name: "slow", run: `while test ! -e ${release}; do sleep 0.05; done`, timeoutMinutes: 1, required: true },
+    repo, join(root, "check-in.log"), process.env, {
+      quiet: true,
+      onStart: async () => { await sleep(250); assert.equal(notices, 0); },
+      checkIn: { minutes: 0.002, notify: async (_elapsed, abort) => { notices++; signal = abort; } },
+    });
+  try {
+    await until(() => notices === 1, "the check-in");
+    await sleep(300);
+    assert.equal(notices, 1);
+  } finally {
+    writeFileSync(release, "");
+  }
+  assert.equal((await running).passed, true);
+  assert.equal(signal?.aborted, true);
+});
+
+test("fast checks and checks without an interval send no check-in", async () => {
+  let notices = 0;
+  const notify = async () => { notices++; };
+  const command = { name: "fast", run: "true", timeoutMinutes: 1, required: true };
+  assert.equal((await runCheck(command, repo, join(root, "check-in-fast.log"), process.env,
+    { quiet: true, checkIn: { minutes: 0.01, notify } })).passed, true);
+  assert.equal((await runCheck(command, repo, join(root, "check-in-unset.log"), process.env,
+    { quiet: true })).passed, true);
+  await sleep(100);
+  assert.equal(notices, 0);
+});
 
 test("a worker's pass is the proof, and no check runs twice", async () => {
   const { done, terminal, runDir } = await run("implementer", "once", "write a.txt a\nchurn check");
