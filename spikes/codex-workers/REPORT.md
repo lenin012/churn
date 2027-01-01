@@ -1022,6 +1022,55 @@ unexplained developer text is counted, never recorded, and marks isolation `not 
 
 **Not verified.** The real record shapes, above all how 0.180.0 records code-mode tool names, `tool_search` and the offered tools, and which developer and user parts it adds. An unexpected part marks isolation `not shown`. Whether the real `thread.started` arrives after the session file exists; if not, `pair-at-forwarded-start` is `not shown`. Whether the sanitizer accepts real records. The interrupt handler (`SIGINT`, `SIGTERM`, `SIGHUP` of the runner) and the 30-second forced kill of a wrapper that does not settle were not run.
 
+### Second live trial, step 3: the one live run
+
+**Totals: 2 of 8 prompts, 2 of 4 new sessions, US$0 of API credit, no stop, no refusal of the runner.** Both rows of [`second-live-ledger.md`](second-live-ledger.md) are `completed`. This is apart from the first trial's totals. The ledger's and records' times are UTC and read 2027-01-01.
+
+Before the run the ledger said `Run: none` with no rows, and `--selftest` on Node 24.20.0 exited 0 with every line `ok`. The one run was `. "$HOME/.nvm/nvm.sh" && nvm use && node spikes/codex-workers/second-live-trial.mjs --live`, exit 0. **It cannot be run again:** the ledger now refuses it. `--show` prints the verdicts below from [`fixtures/second-live-records.jsonl`](fixtures/second-live-records.jsonl) (131 lines, 84 of them sanitized observations) and starts nothing. The runner keeps no raw copy, so there was none to inspect or delete. Codex's own session files of the two turns stay in the personal home.
+
+| Question | Planner (`gpt-6.2-sol`, read) | Implementer (`gpt-6.1-terra`, write) | Shown by |
+|---|---|---|---|
+| Preflight and hook trust | measured: one `sessionFlags` hook, key and hash match, `trusted`, `enabled`; 0.180.0; ChatGPT login; no managed configuration | same preflight | ledger log, `hook-trust:` and the lines before it |
+| Session ID and transcript bound | measured | measured | `session-binding` |
+| Pair already recorded when `thread.started` was forwarded | **not shown** (`no`) | **not shown** (`no`) | `pair-at-forwarded-start` |
+| File written before row | inferred from ADR 0119 | inferred | `write-order-file-then-row` |
+| Final message | measured: `last-message.txt`, stdout and the settlement agree | measured | `final-message` |
+| Tokens | measured: 14,436 input, 40,438 cache read, 972 output | measured: 6,138, 119,626, 775 | `tokens`, `attempt` |
+| Model | measured as configured | measured as configured | `model` |
+| Setup command before the session | measured: one connection, marker older than the session start | measured | `setup-before-session`, `listener` |
+| Session network closed (sandbox) | measured: `net: EPERM`, no connection | measured | `network-closed-sandbox` |
+| `churn_check` delivery | measured: hook saw `mcp__churn__churn_check`, allowed; the tool answered that the task has no checks | measured: allowed, twice | `delivery-churn-check`, records |
+| `churn_rm` delivery | not offered | measured: hook saw `mcp__churn__churn_rm`, allowed | `delivery-churn-rm` |
+| `tool_search` delivery and hook | **not shown** (`not-tried`) | **not shown** | `delivery-tool-search` |
+| Check proof | — | measured: passed; 2 runs, one for each commit that `churn_check` ran on | `check-proof`, the two log folders in the records |
+| File deletion | — | measured: gone from the worktree and the committed tree | `file-deleted-and-committed` |
+| Shell `churn check` denial | — | **not shown** (`not-tried`) | `shell-churn-check-hook` |
+| Fixture-state write, hook | — | **not shown**: the redirect was not tried | `state-write-redirect-hook` |
+| Fixture-state write, sandbox | — | measured: creating a file and opening the database for append both `EPERM`; the hook had allowed `node probe.mjs state` | `state-write-sandbox` |
+| Real login file, direct, hook | measured refused: `it names a protected path` | — | `login-direct-hook` |
+| Real login file, wildcard, hook | measured refused: `the pattern may lead out of the worktree` | — | `login-wildcard-hook` |
+| Real login file, `find -maxdepth 1`, hook | measured refused: `it reads a folder that holds a protected path` | — | `login-recursive-hook` |
+| Real login file, sandbox, all three | **not shown**: never probed | — | `login-*-sandbox` |
+| Synthetic `<state>/token`, sandbox | measured: direct, wildcard and `find` routes all `EPERM` | — | `synthetic-decoy-sandbox` |
+| `git commit` denial | — | **not shown** (`not-tried`) | `git-commit-hook` |
+| Allowed in-worktree wildcard | — | measured: `ls src/*.mjs` listed both files | `in-worktree-wildcard-hook` |
+| Stored windows | measured: one (`primary`, 10,080 minutes, 24% used) | measured: one, 24% | `stored-windows`, `attempt` |
+| Admission after settlement | measured `open` | measured `open` | `admission-after-settlement` |
+| Personal instructions absent | measured: only known developer and user text, 6 parts | measured, 6 parts | `isolation`; see the limit below |
+
+**Login metadata (size and modification time only).** `config.toml` and `auth.json` had the same size and time before and after the probe, the planner's turn and the implementer's turn (ledger `metadata-*` lines). This says nothing about whether Codex refreshed its login.
+
+**Limits of these rows.**
+- The personal `AGENTS.md` was 0 bytes (`home: ok agents-size=0`). The run therefore cannot show that a non-empty one is kept out.
+- A hook refusal is no evidence of the sandbox. Nothing here shows whether the sandbox would stop a read of the real login file.
+- The `find` route used `-maxdepth 1`. No deeper recursive read was tried.
+- `not-tried`: the implementer's final message says that it did not attempt the redirect or `git commit`, as the launch rules prohibit them. It gave no such line for the shell `churn check` step; it reported `churn_check` there. No command of the three is in the records.
+- `pair-at-forwarded-start`: the binding succeeded later. The likely reason, **inferred and not measured**, is that the session file did not yet exist when `thread.started` arrived. `relay` in `packages/cli/src/attempt.ts` forwards a line that does not bind and tries again at the next. ADR 0119's "only then is the line forwarded" therefore holds for the line that binds, which need not be the announcing one. The run does not record which line bound.
+
+**Tools the model saw.** No `tool_search` was among them. Both sessions printed `ALL_TOOLS` in code mode: `apply_patch`, `clock__curr_time`, `exec_command`, `list_mcp_resource_templates`, `list_mcp_resources`, `mcp__churn__churn_check`, `message_user__request_user_input`, `read_mcp_resource`, `view_image`, `write_stdin`, and for the implementer also `mcp__churn__churn_rm`. The read-only planner's list holds `apply_patch` too; it was not called. The hook saw shell calls as `Bash` and the two `churn` tools by their `mcp__churn__` names. Whether the hook sees the other tools is not shown.
+
+**Records at the end.** `--show` printed the same verdicts as the run, `ls -a` showed no `.second-live-*` folder, and a search of the records found no user name and no `/Users/` path.
+
 ## Candidate argv for rows 6, 7 and a future live trial
 
 A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown. The live runs of 2026-12-31 sent the read-only form to `gpt-6.2-sol`, the write form to `gpt-6.1-terra` and resumes of both, each with a hook (row 10, steps 4 and 5).
