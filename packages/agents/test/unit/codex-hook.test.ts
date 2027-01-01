@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type HookRules, judge, sandboxSettings, unknownRules } from "../../src/codex-hook.ts";
+import { fileDiffCommand } from "../../src/claude-code.ts";
 
 const rules: HookRules = {
   access: "write",
@@ -242,6 +243,21 @@ test("bare Git reads suggest safe commands", () => {
     assert.ok(!suggestion.includes("unsafe-operand"));
     assert.equal(call(suggestion), undefined, suggestion);
   }
+});
+
+test("generated literal diff accepts quoted brackets while retaining path checks", () => {
+  const { worktree, mine } = linked();
+  const id = "a".repeat(40);
+  const command = fileDiffCommand(id, id, "app/[id]/page.ts")!;
+  const allow = [`Bash(${command})`];
+  const call = (value: string, protectedPaths = mine.protected, deny: string[] = []) =>
+    judge({ ...mine, allow, protected: protectedPaths, deny }, { tool_name: "Bash", tool_input: { command: value }, cwd: worktree });
+  assert.equal(call(command), undefined);
+  assert.ok(call(command, [join(worktree, "app/[id]/page.ts")]));
+  assert.ok(call(command, mine.protected, [allow[0]]));
+  assert.ok(call(command.replace("'app/[id]/page.ts'", "app/[id]/page.ts")));
+  assert.ok(call(command.replace("app/[id]/page.ts", "../[id]/page.ts")));
+  assert.ok(call(command.replace("--literal-pathspecs", "--glob-pathspecs")));
 });
 
 test("Git containment and patch scope reject ambiguous paths", () => {

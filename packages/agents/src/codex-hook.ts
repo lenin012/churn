@@ -505,7 +505,7 @@ function judgeSimple(
         operands.push({ value: join(rules.worktree, "docs/rules-catalogue.md"), at: 0, glob: false, unclear: false });
       }
       for (const word of operands) {
-        if (word.glob || word.unclear || wildcard.test(word.value) || word.value.startsWith(":") || word.value.startsWith("~")) return "the git path is uncertain";
+        if (word.glob || word.unclear || (gitArgs[1] === "--literal-pathspecs" ? /[*?]/ : wildcard).test(word.value) || word.value.startsWith(":") || word.value.startsWith("~")) return "the git path is uncertain";
         if (gitPaths(folder, word.value).some((path) => !gitInside(rules.worktree, path))) return "the git path is outside the worktree";
         const problem = pathProblem(rules, folder, word);
         if (problem) return problem;
