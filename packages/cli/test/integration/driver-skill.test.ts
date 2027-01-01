@@ -14,6 +14,7 @@ import {
 } from "../../src/db.ts";
 import { rosterView, roster as shownRoster } from "../../src/roster.ts";
 import { cli, configure, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, CHURN_STATE_DIR, until } from "../env.ts";
+import { createDriverMcpHandler, driverRequest, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { waking, wakesLogged } from "../wait-state.ts";
@@ -762,8 +763,11 @@ function recordedSamples(): Record<string, object[]> {
   };
 }
 
-/** What each command with a table of fields prints, by the command in the table's header. */
-async function samples(): Promise<Record<string, object[]>> {
+/**
+ * What each command with a table of fields prints, by the command in the table's header. `asked` and `blockedOrder` are
+ * a live request and order that stay so, for the reads of the MCP tools.
+ */
+async function samples() {
   configure(`factories:\n  - path: ${repo}\n`);
   const file = join(root, "sample.txt");
   writeFileSync(file, "words");
@@ -774,7 +778,7 @@ async function samples(): Promise<Record<string, object[]>> {
       return id;
     };
     const questions = [{ field: "name", question: "Which?", options: ["a"], default: "a", blocks: true }];
-    request((id) => finishRequest(db, id, { kind: "questions", questions } as any));
+    const asked = request((id) => finishRequest(db, id, { kind: "questions", questions } as any));
     request((id) => finishRequest(db, id, { kind: "feature", feature: { assumptions: ["a guess"] } } as any));
     request((id) => failRequest(db, id, "overloaded"));
     const drafted = request((id) => finishRequest(db, id, { kind: "order", order: draftOrder } as any));
@@ -806,7 +810,7 @@ async function samples(): Promise<Record<string, object[]>> {
     const landing = { title: "Cut", slug: "cut-land", goal: "g", brief: "b", role: "tester", checks: [], files: [] };
     const [slice] = handIn(db, sliced, { id: "t", hash: "h" }, () => [part("cut-s1")], () =>
       ({ title: "Cut", target: "churn-feature/cut", brief: { need: "n" } as any, landing }));
-    return { drafted, ended, open, dependent, woken, slice: slice!.orderId };
+    return { asked, drafted, ended, open, dependent, woken, slice: slice!.orderId };
   });
 
   const curateNew = printed(["curate", "new", "--text-file", file, "--key", "sample"], { CHURN_PI: "/usr/bin/false" });
@@ -837,7 +841,7 @@ async function samples(): Promise<Record<string, object[]>> {
     ...helped({}, { env: short }),
   ];
   const rosters = rosterSample();
-  return {
+  const printedBy: Record<string, object[]> = {
     ...recordedSamples(),
     "churn factories --json": [printed(["factories", "--json"])],
     "churn curate new": [curateNew, externalNew],
@@ -851,6 +855,7 @@ async function samples(): Promise<Record<string, object[]>> {
     "churn outbox --json": [printed(["outbox", "--json", "--after", "0", "--repo", repo])],
     "node ~/.claude/skills/churn-driver/wait.mjs": waited,
   };
+  return { printedBy, asked: made.asked, blockedOrder: made.open };
 }
 
 /** The values at a documented path, with `undefined` where an object lacks it. */
@@ -864,7 +869,17 @@ function at(value: any, [segment, ...rest]: string[]): unknown[] {
 }
 
 test("each documented field is printed, and is null or absent where the skill says so", async () => {
-  const printedBy = await samples();
+  const { printedBy, asked, blockedOrder } = await samples();
+  // The wait tests' fixtures have the keys of the rows that `churn` prints.
+  const keys = (row: object) => Object.keys(row).sort();
+  const [shortRoster] = printedBy["churn roster --json --short"] as any[];
+  const target = shortRoster.repos.flatMap((group: any) => group.orders).find((row: any) => row.slug === "target");
+  assert.equal(target.state, "open");
+  assert.deepEqual(keys(order("o")), keys(target));
+  const [shortList] = printedBy["churn curate list --json --short"] as any[];
+  for (const state of ["asked", "handed_in"]) {
+    assert.deepEqual(keys(request("r", state)), keys(shortList.requests.find((row: any) => row.state === state)), state);
+  }
   const paths: string[] = [];
   for (const command of ["churn driver-floor --repo <repo> --json", "churn curate list --json --short"]) {
     const { rows } = tables.find(({ header }) => header[0] === `Field of \`${command}\``)!;
@@ -895,7 +910,21 @@ test("each documented field is printed, and is null or absent where the skill sa
   const references = spans.filter((span) =>
     /^[a-z]\w*(\[\])?(\.\w+(\[\])?)+$|^[a-z]+[A-Z]\w*$/.test(span) && !/\.(mjs|md|ts|js|json|yaml|sqlite)$/.test(span));
   assert.ok(references.length);
-  const unresolved = references.filter((span) => !paths.some((path) => path === span || path.endsWith(`.${span}`)));
+  // The prose also names fields of what the project MCP tools answer, which have no table.
+  const refused = await createDriverMcpHandler({} as any)(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "relay", arguments: { operation: "merge", key: "k" } },
+  }));
+  const answered = [
+    driverRequest(repo, readDriverRequest(asked), false),
+    readDriverOrder(repo, blockedOrder, false),
+    JSON.parse(refused!).result,
+  ];
+  // An array is named by its key alone too.
+  const documented = paths.flatMap((path) => [path, path.replace(/\[\]$/, "")]);
+  const unresolved = references.filter((span) =>
+    !documented.some((path) => path === span || path.endsWith(`.${span}`)) &&
+    !answered.some((output) => at(output, span.split(".")).some((value) => value !== undefined)));
   assert.deepEqual(unresolved, []);
 });
 
