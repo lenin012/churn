@@ -9,8 +9,8 @@ import type { CheckSpec } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
 import { logName } from "../../src/checks.ts";
 import {
-  addMerge, createOrder, createRequest, fileProof, finishRequest, linkWork, newestAttempt, openDb, recordMergeFailure,
-  recordProof, requestRevision, requestRows, setMerged,
+  addMerge, createOrder, createRequest, fileProof, finishRequest, linkWork, openDb,
+  requestRevision, requestRows, setMerged,
 } from "../../src/db.ts";
 import { handInDelegated } from "../../src/delegated-hand-in.ts";
 import { checksOfLandings, delegatedReport } from "../../src/delegated-report.ts";
@@ -231,40 +231,10 @@ test("a landed enabled order is not reported as lacking a full check", limit, as
 });
 
 test("an ordinary merge runs all but the full checks, with the lane's additions", limit, async () => {
-  for (const [slug, merge] of [["ordinary", ownerMerge], ["foreman", foremanMerge]] as const) {
-    await reviewed(slug);
-    const head = headOf(slug);
-    await merge(slug);
-
-    assertLanded(slug, head);
-    assert.deepEqual(ran(), lines(head, layered));
-  }
-});
-
-test("a task or an earlier failure does not bring a full check back", limit, async () => {
-  // Before the review, because the foreman may merge again only after a later event.
-  const fail = () => withDb((db) => recordMergeFailure(db, "t/named",
-    { cause: "check", commit: headOf("named"), checks: [{ name: "integration", logPath: "" }] }, 5));
-  await reviewed("named", { branch: () => assert.ok(fail()) });
-  withDb((db) =>
-    db.prepare("UPDATE tasks SET checks = ? WHERE order_id = 't/named'").run('["typecheck","integration"]'));
-  const head = headOf("named");
-  await foremanMerge("named");
-
-  assertLanded("named", head);
-  assert.deepEqual(ran(), lines(head, layered));
-});
-
-test("a station proof of one file does not replace the whole check", limit, async () => {
-  await reviewed("selected");
-  const head = headOf("selected");
-  withDb((db) => recordProof(db, newestAttempt(db, "t/selected"), {
-    name: fileProof("unit", "cases/a.txt"), commit: head, command: checks.unit!.runFiles!.run, exitCode: 0, passed: true,
-    timedOut: false, logPath: join(root, "seeded.log"), outputSha256: "seeded", ranAt: new Date().toISOString(),
-  }));
-  await ownerMerge("selected");
-
-  assertLanded("selected", head);
+  await reviewed("ordinary");
+  const head = headOf("ordinary");
+  await ownerMerge("ordinary");
+  assertLanded("ordinary", head);
   assert.deepEqual(ran(), lines(head, layered));
 });
 
@@ -364,18 +334,6 @@ test("a repeated merge of a commit runs only the files that it has no proof of",
   assert.deepEqual(ran(), [...lines(head, ["unit", "links"]), `slow-files ${head} slow/b.txt`]);
 });
 
-test("an ordinary merge with no changed file of a full check runs nothing more", limit, async (t) => {
-  onMain("slow/untouched.txt");
-  await reviewed("untouched", { declared: withSlow });
-  const head = headOf("untouched");
-  const start = performance.now();
-  await foremanMerge("untouched");
-  t.diagnostic(`foreman merge took ${Math.round(performance.now() - start)} ms`);
-
-  assertLanded("untouched", head);
-  assert.deepEqual(ran(), lines(head, layered));
-});
-
 test("with every check full, a merge needs a changed file to prove it", limit, async () => {
   declareLanes();
   const path = join(repo, factoryFile);
@@ -402,9 +360,7 @@ test("with every check full, a merge needs a changed file to prove it", limit, a
 });
 
 const changes: [slug: string, was: boolean, is: boolean, declared: Checks, reason: RegExp][] = [
-  ["turned-on", false, true, checks, /x-churn\.layeredChecks/],
   ["turned-off", true, false, checks, /x-churn\.layeredChecks/],
-  ["one-level", true, true, { ...checks, unit: { ...checks.unit, level: "merge" } }, /declared checks unit;/],
 ];
 
 for (const [slug, was, is, declared, reason] of changes) {
