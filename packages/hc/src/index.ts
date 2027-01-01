@@ -161,12 +161,12 @@ async function* subscribe(
     try {
       write(1, "events.subscribe", { labels });
       const reader = lines[Symbol.asyncIterator]();
-      let next = reader.next();
       const failure = await startup;
-      if (failure) throw failure;
-      for (let item = await next; !item.done; item = await next) {
-        const line = item.value;
-        next = reader.next();
+      if (failure) {
+        await reader.return?.();
+        throw failure;
+      }
+      for await (const line of reader) {
         if (signal.aborted) return;
         const message: Message = JSON.parse(line);
         // `missed` means this reader fell behind; its params are a fresh snapshot.
@@ -187,6 +187,7 @@ async function* subscribe(
       }
     } finally {
       signal.removeEventListener("abort", stop);
+      lines.close();
       child.kill();
     }
     await sleep(RESTART_MS, undefined, { signal }).catch(() => {});

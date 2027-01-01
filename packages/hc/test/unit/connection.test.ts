@@ -115,6 +115,21 @@ test("events reconnect and deliver a replacement snapshot", async (t) => {
   await iterator.return!();
 });
 
+test("returning events after a stdout error cleans up the reader", async (t) => {
+  const { driver, children } = fixture(t);
+  const iterator = driver.events({}, new AbortController().signal)[Symbol.asyncIterator]();
+  const first = iterator.next();
+  const child = children[0]!;
+  child.emit("spawn");
+  child.stdout.write(JSON.stringify({ result: { seq: 1, terminals: [] } }) + "\n");
+  assert.deepEqual((await first).value, { type: "snapshot", terminals: [] });
+
+  child.stdout.emit("error", new Error("stdout failed"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal((await iterator.return!()).done, true);
+  assert.equal(child.stdout.listenerCount("data"), 0);
+});
+
 test("a response establishes startup when a child does not emit spawn", async (t) => {
   const { driver, children } = fixture(t);
   const abort = new AbortController();
