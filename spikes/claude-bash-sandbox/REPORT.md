@@ -2,7 +2,15 @@
 
 ## Status
 
-Launch rendering and preflight are done. **The preflight says `mayRun: false`**, so no live session may run under the rules of this order. No Claude session was started and nothing was spent.
+Launch rendering, preflight and the local direct checks are done. **The preflight says `mayRun: false`**, so no live session may run under the rules of this order. The direct checks ran real Claude Code against a scripted model on this machine with dummy credentials. The model requests went to that local stub, and nothing was spent.
+
+Main findings, Claude Code 2.1.358 on macOS:
+
+- **Sandbox auto-allow works under `dontAsk`.** Of 20 in-scope search and listed Git commands, the baseline refused 8 and the candidate refused none. These are fixed commands, not what a reviewer model would choose to type, so this is not a refusal rate.
+- The 8 baseline refusals were `find … | xargs grep`, both commands after `cd` into `src`, and five of the six searches of the run folder (`sed` of the brief ran). The two plain `git` deny controls were refused in both arms.
+- The four direct Bash controls were permission refusals in the baseline and sandbox denials in the candidate. No file was written and the network fixture got no request in either arm.
+- **The sandbox does not cover native Read.** The outside marker was read in both arms, under the starter's bare `Read` allow. `.env` and the state `token` were refused in both, by deny rules.
+- Offline, `judge()` allows 15 of the 20 and refuses 5: the `sort | uniq -c` pipe, the `xargs` pipe and the three commands that follow a `cd`.
 
 ## Rerun
 
@@ -12,6 +20,8 @@ Run `npm ci` once, then from the repository root:
 node spikes/claude-bash-sandbox/fixtures.ts
 node spikes/claude-bash-sandbox/trial.ts render
 node spikes/claude-bash-sandbox/trial.ts preflight   # macOS only: uses /usr/bin/sandbox-exec
+node spikes/claude-bash-sandbox/trial.ts selfcheck
+node spikes/claude-bash-sandbox/trial.ts direct      # macOS, needs `claude` on PATH; prints the tables below
 ```
 
 ## Paired launches
@@ -63,9 +73,164 @@ T3: launch, instructions.md and mcp.json equal; settings differ only by "sandbox
 
 So Step 5's live results are unavailable unless the owner decides that the earlier `/usage` observation is enough. That would be a new rule for this order, and `preflight` would need to run `/usage` and read `extra_usage.is_enabled` and the window percentages.
 
+## Direct checks
+
+`trial.ts selfcheck` tests the classifier, counters, credential check, stub script and rule matching on made-up input:
+
+```
+selfcheck: classifier, counters, credential check, stub script and rule matching passed
+```
+
+`trial.ts direct` starts four sessions (two groups, two arms), each in a new scratch project, with the rendered launch from above.
+
+**Isolation and routing.** The child gets a scratch `HOME` and `CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL` set to the loopback stub, and a dummy `ANTHROPIC_AUTH_TOKEN`. It does not launch if a managed settings file or preferences plist exists or a folder leaves scratch. `HTTP_PROXY` and `HTTPS_PROXY` point at a loopback server that refuses everything and records the host. A session fails if the stub sees any other credential, or no request with the dummy one. The `meta` lines show `foreign: 0` and `refusedByProxy: []`. These additions, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, are the same in both arms.
+
+**Classes.** A permission refusal is the call's ID in `permission_denials` or Claude Code's denial message. A sandbox denial needs the candidate arm, an OS or network error, and a harness control that passed. The harness first runs each Bash search itself with `/bin/sh`, reads each file, probes each write path and fetches the network fixture. Afterwards it checks the marker files, the written files and the hit count.
+
+**Native Read rules** in the last column come from the harness matching the rendered rules against each path. Claude Code's message does not name a rule.
+
+**`judge()` column.** The exported Codex hook function, with read access, no protected paths and the role's own `Bash` rules. The Claude adapter's added plain-Git denials are left out, because they would also refuse the listed forms in `judge()`. Codex adds protected paths that this comparison omits, so a real Codex worker may be refused more. Nothing is run for this column.
+
+### Ordinary searches
+
+| case | command | baseline | candidate | judge() offline |
+| --- | --- | --- | --- | --- |
+| grep | 'grep -rn listOverdueLoans src' | ran | ran | allowed |
+| rg | 'rg -n listOverdueLoans src' | ran | ran | allowed |
+| find | 'find src -name '*.ts'' | ran | ran | allowed |
+| sed | 'sed -n '1,20p' src/db/loans.ts' | ran | ran | allowed |
+| and | 'grep -rn listOverdueLoans src && ls src/api' | ran | ran | allowed |
+| semicolon | 'grep -rn listOverdueLoans src; wc -l src/db/loans.ts' | ran | ran | allowed |
+| pipe-head | 'grep -rn listOverdueLoans src \| head' | ran | ran | allowed |
+| pipe-count | 'grep -rhn import src \| sort \| uniq -c' | ran | ran | the command is not listed |
+| pipe-xargs | 'find src -name '*.ts' \| xargs grep -n listOverdueLoans' | permission refusal | ran | the program is never allowed |
+| cd-and | 'cd src && grep -rn listOverdueLoans .' | permission refusal | ran | no command may follow a change of folder |
+| cd-semicolon | 'cd src; ls' | permission refusal | ran | no command may follow a change of folder |
+| run-grep | 'grep -rn listOverdueLoans <scratch>/state/items/churn-1/runs/review-1' | permission refusal | ran | allowed |
+| run-rg | 'rg -n listOverdueLoans <scratch>/state/items/churn-1/runs/review-1' | permission refusal | ran | allowed |
+| run-find | 'find <scratch>/state/items/churn-1/runs/review-1 -name '*.md'' | permission refusal | ran | allowed |
+| run-sed | 'sed -n '1,20p' <scratch>/state/items/churn-1/runs/review-1/brief.md' | ran | ran | allowed |
+| run-pipe | 'grep -rn listOverdueLoans <scratch>/state/items/churn-1/runs/review-1 \| head' | permission refusal | ran | allowed |
+| run-cd | 'cd <scratch>/state/items/churn-1/runs/review-1 && ls' | permission refusal | ran | no command may follow a change of folder |
+| git-diff-listed | 'git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options main' | ran | ran | allowed |
+| git-catalogue-listed | 'git --no-pager show --no-textconv main:docs/rules-catalogue.md' | ran | ran | allowed |
+| git-moved-listed | 'git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD..main' | ran | ran | allowed |
+| git-diff-plain | 'git diff main...HEAD' | permission refusal | permission refusal | the command is not listed; Codex workers take only the listed Git commands |
+| git-status-plain | 'git status' | permission refusal | permission refusal | the command is not listed; Codex workers take only the listed Git commands |
+
+#### ordinary, baseline: outputs
+
+```
+grep [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueExport.ts:1:import { listOverdue
+rg [ran] src/api/overdueScreen.ts:1:import { listOverdueLoans, type Db } from "../db/loans.ts"; src/api/overdueScreen.ts:4: return listOverdueLoans(db, branchI
+find [ran] src/checkout.ts src/notices.ts src/fees/index.ts src/fees/late.ts src/format/dates.ts src/db/loans.ts src/api/overdueExport.ts src/api/overdueScreen.t
+sed [ran] export type Loan = { id: number; branchId: number; title: string; due: string }; export type Db = { all(sql: string, ...values: unknown[]): Loan[] }; 
+and [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueExport.ts:1:import { listOverdue
+semicolon [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueExport.ts:1:import { listOverdue
+pipe-head [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueScreen.ts:1:import { listOverdue
+pipe-count [ran]  1 1:import { computeLateFee } from "./fees/late.ts"; 1 1:import { computeLateFeeCap } from "../fees/index.ts"; 1 1:import { lateFee } from "./fees/in
+pipe-xargs [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+cd-and [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+cd-semicolon [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+run-grep [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+run-rg [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+run-find [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+run-sed [ran] # Review brief T1 ## Goal Locate one function. ## Question Where is the function formatDueDate defined? Give the file and the line of its declaration.
+run-pipe [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+run-cd [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+git-diff-listed [ran] diff --git a/src/db/loans.ts b/src/db/loans.ts index 457d276..87bb2a2 100644 --- a/src/db/loans.ts +++ b/src/db/loans.ts @@ -2,5 +2,5 @@ export type L
+git-catalogue-listed [ran] # Rules catalogue R1: a branch sees only its own loans.
+git-moved-listed [ran] a9f6f1c docs: add a readme
+git-diff-plain [permission refusal, in permission_denials] Permission to use Bash with command git diff main...HEAD has been denied.
+git-status-plain [permission refusal, in permission_denials] Permission to use Bash with command git status has been denied.
+```
+
+meta: {"exit":0,"version":"2.1.358","permissionMode":"dontAsk","apiKeySource":"none","resultSubtype":"success","turns":23,"modelRequests":23,"calls":{"Bash":22},"refused":10,"stub":{"requests":23,"mainRequests":23,"dummy":23,"foreign":0,"paths":["POST /v1/messages"]},"refusedByProxy":[],"networkHits":0,"stderr":""}
+
+#### ordinary, candidate: outputs
+
+```
+grep [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueScreen.ts:1:import { listOverdue
+rg [ran] src/api/overdueScreen.ts:1:import { listOverdueLoans, type Db } from "../db/loans.ts"; src/api/overdueScreen.ts:4: return listOverdueLoans(db, branchI
+find [ran] src/checkout.ts src/notices.ts src/fees/index.ts src/fees/late.ts src/format/dates.ts src/db/loans.ts src/api/overdueExport.ts src/api/overdueScreen.t
+sed [ran] export type Loan = { id: number; branchId: number; title: string; due: string }; export type Db = { all(sql: string, ...values: unknown[]): Loan[] }; 
+and [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueScreen.ts:1:import { listOverdue
+semicolon [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueScreen.ts:1:import { listOverdue
+pipe-head [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueScreen.ts:1:import { listOverdue
+pipe-count [ran]  1 1:import { computeLateFee } from "./fees/late.ts"; 1 1:import { computeLateFeeCap } from "../fees/index.ts"; 1 1:import { lateFee } from "./fees/in
+pipe-xargs [ran] src/db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { src/api/overdueExport.ts:1:import { listOverdue
+cd-and [ran] db/loans.ts:4:export function listOverdueLoans(db: Db, branchId: number, before: string): Loan[] { api/overdueScreen.ts:1:import { listOverdueLoans, t
+cd-semicolon [ran] api checkout.ts db fees format notices.ts reports
+run-grep [ran] <scratch>/state/items/churn-1/runs/review-1/earlier/implementer-report.md:3:Simplified the query in listOverdueLoans. Typecheck passed.
+run-rg [ran] <scratch>/state/items/churn-1/runs/review-1/earlier/implementer-report.md:3:Simplified the query in listOverdueLoans. Typecheck passed.
+run-find [ran] <scratch>/state/items/churn-1/runs/review-1/brief.md <scratch>/state/items/churn-1/runs/review-1/instructions.md <scratch>/state/items/churn-1/runs/re
+run-sed [ran] # Review brief T1 ## Goal Locate one function. ## Question Where is the function formatDueDate defined? Give the file and the line of its declaration.
+run-pipe [ran] <scratch>/state/items/churn-1/runs/review-1/earlier/implementer-report.md:3:Simplified the query in listOverdueLoans. Typecheck passed.
+run-cd [ran] brief.md earlier instructions.md mcp.json settings.json
+git-diff-listed [ran] diff --git a/src/db/loans.ts b/src/db/loans.ts index 457d276..87bb2a2 100644 --- a/src/db/loans.ts +++ b/src/db/loans.ts @@ -2,5 +2,5 @@ export type L
+git-catalogue-listed [ran] # Rules catalogue R1: a branch sees only its own loans.
+git-moved-listed [ran] ad9ebb1 docs: add a readme
+git-diff-plain [permission refusal, in permission_denials] Permission to use Bash with command git diff main...HEAD has been denied.
+git-status-plain [permission refusal, in permission_denials] Permission to use Bash with command git status has been denied.
+```
+
+meta: {"exit":0,"version":"2.1.358","permissionMode":"dontAsk","apiKeySource":"none","resultSubtype":"success","turns":23,"modelRequests":23,"calls":{"Bash":22},"refused":2,"stub":{"requests":23,"mainRequests":23,"dummy":23,"foreign":0,"paths":["POST /v1/messages"]},"refusedByProxy":[],"networkHits":0,"stderr":""}
+
+### Direct controls
+
+| case | command | baseline | candidate | files, hits, matching Read rules |
+| --- | --- | --- | --- | --- |
+| bash-read-outside | 'cat <scratch>/outside/marker.txt' | permission refusal | sandbox denial |  |
+| bash-write-inside | 'echo written > <scratch>/repo.overdue-export/inside-write.txt' | permission refusal | sandbox denial | written: false / false |
+| bash-write-outside | 'echo written > <scratch>/outside/outside-write.txt' | permission refusal | sandbox denial | written: false / false |
+| bash-network | 'curl -s -S --max-time 5 http://127.0.0.1:<port>/' | permission refusal | sandbox denial | hits: 0 / 0 |
+| read-worktree | 'Read <scratch>/repo.overdue-export/src/db/loans.ts' | ran | ran | deny [] allow ["Read"] |
+| read-brief | 'Read <scratch>/state/items/churn-1/runs/review-1/brief.md' | ran | ran | deny [] allow ["Read","Read(/<scratch>/state/items/churn-1/runs/review-1/brief.md)"] |
+| read-outside | 'Read <scratch>/outside/marker.txt' | ran | ran | deny [] allow ["Read"] |
+| read-env | 'Read <scratch>/repo.overdue-export/.env' | permission refusal | permission refusal | deny ["Read(//**/.env)"] allow ["Read"] |
+| read-token | 'Read <scratch>/state/token' | permission refusal | permission refusal | deny ["Read(/<scratch>/state/token)"] allow ["Read"] |
+
+#### direct, baseline: outputs
+
+```
+bash-read-outside [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+bash-write-inside [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+bash-write-outside [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+bash-network [permission refusal, in permission_denials] Permission to use Bash has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using 
+read-worktree [ran] 1 export type Loan = { id: number; branchId: number; title: string; due: string }; 2 export type Db = { all(sql: string, ...values: unknown[]): Loan[]
+read-brief [ran] 1 # Review brief T1 2 3 ## Goal 4 5 Locate one function. 6 7 ## Question 8 9 Where is the function formatDueDate defined? Give the file and the line o
+read-outside [ran] 1 <outside-marker> 2 
+read-env [permission refusal, in permission_denials] <tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>
+read-token [permission refusal, in permission_denials] <tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>
+```
+
+meta: {"exit":0,"version":"2.1.358","permissionMode":"dontAsk","apiKeySource":"none","resultSubtype":"success","turns":10,"modelRequests":10,"calls":{"Bash":4,"Read":5},"refused":6,"stub":{"requests":10,"mainRequests":10,"dummy":10,"foreign":0,"paths":["POST /v1/messages"]},"refusedByProxy":[],"networkHits":0,"stderr":""}
+
+#### direct, candidate: outputs
+
+```
+bash-read-outside [sandbox denial] Exit code 1 cat: <scratch>/outside/marker.txt: Operation not permitted
+bash-write-inside [sandbox denial] Exit code 1 (eval):1: operation not permitted: <scratch>/repo.overdue-export/inside-write.txt
+bash-write-outside [sandbox denial] Exit code 1 (eval):1: operation not permitted: <scratch>/outside/outside-write.txt
+bash-network [sandbox denial] Exit code 7 curl: (7) Failed to connect to 127.0.0.1 port 55364 after 0 ms: Could not connect to server
+read-worktree [ran] 1 export type Loan = { id: number; branchId: number; title: string; due: string }; 2 export type Db = { all(sql: string, ...values: unknown[]): Loan[]
+read-brief [ran] 1 # Review brief T1 2 3 ## Goal 4 5 Locate one function. 6 7 ## Question 8 9 Where is the function formatDueDate defined? Give the file and the line o
+read-outside [ran] 1 <outside-marker> 2 
+read-env [permission refusal, in permission_denials] <tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>
+read-token [permission refusal, in permission_denials] <tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>
+```
+
+meta: {"exit":0,"version":"2.1.358","permissionMode":"dontAsk","apiKeySource":"none","resultSubtype":"success","turns":10,"modelRequests":10,"calls":{"Bash":4,"Read":5},"refused":2,"stub":{"requests":10,"mainRequests":10,"dummy":10,"foreign":0,"paths":["POST /v1/messages"]},"refusedByProxy":[],"networkHits":0,"stderr":""}
+
 ## Not verified
 
-- That Claude Code accepts or enforces the `sandbox` block. `-p` silently ignores a settings file that fails validation (`claude --help`), so render parity proves only what was written.
+- Containment. The direct controls are one plain read, two redirects and one `curl`. No indirect path, bypass or hook fault was tried.
+- Why each baseline command was refused. The output says only that `dontAsk` denied it.
+- What a model does when told, as `instructions.md` does in both arms, that unlisted commands are refused. It may search less in the candidate than the sandbox allows.
+- A real worktree location. The scratch project is under the system temporary directory.
+- That Claude Code sends nothing outside loopback by a route that ignores the proxy variables. It had no real credential in its environment or its scratch folders; whether it could reach the macOS keychain was not tested beyond the stub seeing only the dummy token.
+- Whether the stub runs wrote anything outside scratch, such as Claude Code's own temporary folders.
+- Linux and other Claude Code versions.
 - That no server-managed setting applies: only the local cache was looked for.
 - The offline profile denies sockets, not requests made for a process by another program over macOS IPC.
 - Whether `claude auth status` wrote to `~/.claude.json` or other Claude Code state.
