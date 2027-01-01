@@ -6,7 +6,7 @@ import { priceChangeOf, priceChangeText } from "./report-price-change.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
 import { feedbackIn, feedbackText } from "./report-feedback.ts";
-import { wasteFlagsOf, wasteText } from "./report-waste.ts";
+import { coldStartsOf, recordedLaunch, wasteFlagsOf, wasteText } from "./report-waste.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
@@ -42,7 +42,7 @@ function recordsIn(path: string, repo: string) {
     try {
       const table = asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'driver_sessions'").get();
       if (!hasRecords(asIs, repo) && !(table && driverSessionsOf(asIs, repo).length)) {
-        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [] };
+        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [], resumeEvidence: [] };
       }
     } finally {
       asIs.close();
@@ -67,7 +67,7 @@ function recordsIn(path: string, repo: string) {
         };
       });
       return { groups, fullRuns: records.fullRuns, runs: runsOf(records), sessions, feedback: records.feedback,
-        orders: records.orders, attempts: records.attempts };
+        orders: records.orders, attempts: records.attempts, resumeEvidence: records.resumeEvidence };
     } finally {
       db.close();
     }
@@ -301,7 +301,19 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
 export function assembleReport(repo: string, from: number, to: number, found: ReturnType<typeof recordsIn>[], card = bundledCard(), previous = false) {
   const orders = firstOfEach(found.flatMap((records) => records.orders), (order) => order.orderId);
   const attempts = firstOfEach(found.flatMap((records) => records.attempts), (attempt) => attempt.attemptId);
-  const wasteFlags = wasteFlagsOf(orders, attempts, from, to, card);
+  const commitFlags = wasteFlagsOf(orders, attempts, from, to, card);
+  const evidence = firstOfEach(found.flatMap((records) => records.resumeEvidence), (row) => row.attemptId);
+  const coldStarts = coldStartsOf(evidence.flatMap((row) => {
+    const attempt = attempts.find((item) => item.attemptId === row.attemptId);
+    const predecessor = attempts.find((item) => item.attemptId === row.predecessorId);
+    if (!attempt || attempt.result === "not_started" || !predecessor || predecessor.result !== "reported" ||
+        predecessor.outcome !== "done" || !predecessor.sessionId) return [];
+    return [{ orderId: attempt.orderId, taskId: attempt.taskId, role: attempt.role, attemptId: attempt.attemptId,
+      predecessorId: predecessor.attemptId, predecessorRole: predecessor.role, harness: attempt.harness,
+      predecessorHarness: predecessor.harness, taskNumber: row.taskNumber, eligibleRoute: row.eligibleRoute === 1,
+      resumed: attempt.resumed, launchAt: recordedLaunch(row.runDir, row.attemptId), reason: null }];
+  }), from, to);
+  const wasteFlags = [...commitFlags, ...coldStarts.findings];
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
@@ -349,7 +361,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
     fullRuns,
     ...(feedback.length && { feedback }),
     usage,
-    ...(wasteFlags.length && { wasteFlags }),
+    ...(wasteFlags.length && { wasteFlags, ...(coldStarts.missingReasons && { missingResumeReasons: coldStarts.missingReasons }) }),
     ...(driver && { driver }),
     ...(prior && { previous: prior, priceChange: priceChangeOf(runs, card,
       { from: from - (to - from), to: from, ...prior.usage.window },
@@ -371,7 +383,7 @@ function textOf(key: string, value: unknown, indent: string): string[] {
 }
 
 export function reportText(
-  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback, wasteFlags }: ReturnType<typeof reportOf>,
+  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback, wasteFlags, missingResumeReasons }: ReturnType<typeof reportOf>,
 ): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
@@ -379,6 +391,7 @@ export function reportText(
     `repo: ${repo}`, `from: ${from}`, `to: ${to}`,
     ...usageText(usage),
     ...(wasteFlags ? wasteText(wasteFlags) : []),
+    ...(wasteFlags && missingResumeReasons ? [`  Cold follow-on starts with missing or unreadable reasons: ${missingResumeReasons}`] : []),
     ...(driver ? driverText(driver) : []),
     ...(previous ? previousText(previous) : []),
     ...(priceChange ? priceChangeText(priceChange) : []),

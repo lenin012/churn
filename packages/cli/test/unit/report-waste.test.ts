@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createOrder, openDb } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
-import { wasteFlagsOf, wasteText } from "../../src/report-waste.ts";
+import { coldStartsOf, recordedLaunch, wasteFlagsOf, wasteText, type ColdStartEvidence } from "../../src/report-waste.ts";
 
 type Attempt = Parameters<typeof wasteFlagsOf>[1][number];
 type Order = Parameters<typeof wasteFlagsOf>[0][number];
@@ -93,6 +93,7 @@ test("report deduplicates state copies, isolates repositories, and leaves usage 
     assert.deepEqual(report.previous, baseline.previous);
     assert.deepEqual(JSON.parse(JSON.stringify(report)).wasteFlags, report.wasteFlags);
     const finding = report.wasteFlags![0]!;
+    assert.equal(finding.kind, "no_new_commit");
     const text = reportText(report);
     assert.match(text, /\nWaste flags\n/);
     assert.ok(text.includes(`${finding.orderId}, task ${finding.taskId}, role ${finding.role}: ${finding.streakLength} consecutive attempts`));
@@ -106,4 +107,31 @@ test("report deduplicates state copies, isolates repositories, and leaves usage 
     for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("cold follow-ons require attributable evidence and exclude policy and safety cases", () => {
+  const row: ColdStartEvidence = { orderId: order.orderId, taskId: "second", role: "implementer", attemptId: "b",
+    predecessorId: "a", predecessorRole: "implementer", harness: "claude-code", predecessorHarness: "claude-code",
+    taskNumber: 2, eligibleRoute: true, resumed: 0, launchAt: "2026-01-02T00:00:00Z",
+    reason: { attemptId: "b", predecessorId: "a", conclusion: "missed" } };
+  assert.equal(coldStartsOf([row], from, to).findings.length, 1);
+  const result = coldStartsOf([{ ...row, reason: null }, { ...row, reason: { ...row.reason!, conclusion: "unreadable" } },
+    { ...row, taskNumber: 1 }, { ...row, resumed: 1 }, { ...row, role: "tester-fixer" },
+    { ...row, harness: "codex" }, { ...row, eligibleRoute: false },
+    { ...row, reason: { ...row.reason!, conclusion: "excluded" } }, { ...row, launchAt: null }], from, to);
+  assert.equal(result.missingReasons, 2);
+  assert.deepEqual(result.findings, []);
+});
+
+test("launch time comes from the matching wrapper result", () => {
+  const dir = mkdtempSync(join(tmpdir(), "churn-launch-"));
+  try {
+    assert.equal(recordedLaunch(dir, "a"), null);
+    writeFileSync(join(dir, "attempt.json"), JSON.stringify({ id: "a", secrets: ["private"] }));
+    writeFileSync(join(dir, "attempt-result.json"), JSON.stringify({ startedAt: "2026-01-02T00:00:00Z" }));
+    assert.equal(recordedLaunch(dir, "a"), "2026-01-02T00:00:00Z");
+    assert.equal(recordedLaunch(dir, "b"), null);
+    writeFileSync(join(dir, "attempt-result.json"), "invalid");
+    assert.equal(recordedLaunch(dir, "a"), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

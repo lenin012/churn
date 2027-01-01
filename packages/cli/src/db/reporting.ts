@@ -291,6 +291,18 @@ export function reportRecords(db: Db, repo: string) {
     return {
       orders,
       attempts: records.attempts.filter((attempt) => ids.has(attempt.orderId)),
+      resumeEvidence: all<{
+        attemptId: string; orderId: string; taskNumber: number; runDir: string; transcriptPath: string | null;
+        predecessorId: string | null; eligibleRoute: number;
+      }>(
+        `SELECT a.attempt_id AS attemptId, a.order_id AS orderId, t.n AS taskNumber, a.run_dir AS runDir,
+           a.transcript_path AS transcriptPath,
+           (SELECT b.attempt_id FROM attempts b WHERE b.order_id = a.order_id AND b.rowid < a.rowid
+             AND b.result != 'not_started' ORDER BY b.rowid DESC LIMIT 1) AS predecessorId,
+           NOT EXISTS (SELECT 1 FROM feature_slices s WHERE s.order_id = a.order_id)
+             AND NOT EXISTS (SELECT 1 FROM features f WHERE f.landing_order_id = a.order_id) AS eligibleRoute
+         FROM attempts a JOIN tasks t USING (task_id, order_id) WHERE a.order_id IN ${ofRepo} ORDER BY a.rowid`,
+      ),
       gates: records.gates.filter((gate) => ids.has(gate.orderId)),
       piRuns: records.piRuns.filter((run) => run.repo === repo),
       feedback: all<{
