@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import {
-  claimAttempt, createOrder, createRequest, defaultLanding, finishAttempt, latestReview, mergeRefusal, migrations,
+  blockRejected, claimAttempt, createOrder, createRequest, defaultLanding, finishAttempt, latestReview, mergeRefusal, migrations,
   openDb, orderById, recordResult, setDefaultLanding, setOneOrderFeature,
 } from "../../src/db.ts";
 
@@ -30,6 +30,8 @@ test("an owner cannot merge a one-order feature after a too-large review", () =>
       finishAttempt(db, claim.attemptId, true, undefined, role === "reviewer" ? "c" : undefined);
     }
     assert.equal(latestReview(db, orderId)!.outcome, "too_large");
+    assert.match(blockRejected(db, orderId, `ended:${latestReview(db, orderId)!.attemptId}`)!, /^the review says that its findings do not fit one task\./);
+    assert.equal(orderById(db, orderId).state, "blocked");
     assert.equal(mergeRefusal(db, orderId, "owner", true), "the tester-fixer has not passed since the review");
   } finally {
     db.close();

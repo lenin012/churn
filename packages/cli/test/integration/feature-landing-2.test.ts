@@ -5,8 +5,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  attemptsOf, briefOf, commitOnMain, deliver, enroll, flaky, holdLine, inLine, mainHead, merged, mergeFailures,
-  model, options, orderOf, repairing, rolesOf, slice,
+  attemptsOf, blocked, briefOf, commitOnMain, deliver, enroll, flaky, holdLine, inLine, mainHead, merged, mergeFailures,
+  model, needing, options, orderOf, repairing, rolesOf, slice,
 } from "../feature-landing-env.ts";
 
 test("the tester-fixer resolves a conflict with main, and the feature lands", options, async () => {
@@ -27,6 +27,20 @@ test("the tester-fixer resolves a conflict with main, and the feature lands", op
   assert.match(briefOf(attemptsOf(landing)[1]!.attempt_id!), /## Resolve the conflict first[\s\S]*\n- clash-one\n/);
   assert.equal(mainHead(), orderOf(landing).merged_commit);
   assert.equal(git(repo, "show", "main:clash-one"), "both");
+});
+
+test("a check that keeps failing blocks the landing at the limit, and main stays", options, async () => {
+  const landing = "land-a-hopeless-feature";
+  model.scripts["hope-one"] = deliver("hope-one", ["approve"]);
+  model.scripts[landing] = repairing();
+  await needing("hope", async (main) => {
+    await enroll("A hopeless feature", [slice("s1", "hope-one", [])], "", "", "");
+    await blocked(landing);
+    assert.match(orderOf(landing).reason!, /^merge: test failed on [0-9a-f]{7}$/);
+    assert.equal(mergeFailures(landing).length, 2);
+    assert.deepEqual(rolesOf(landing), ["tester-fixer", "tester-fixer", "tester-fixer"]);
+    assert.equal(mainHead(), main);
+  });
 });
 
 test("a standalone order gets a tester-fixer only after a failure, and a review only after its change", options, async () => {

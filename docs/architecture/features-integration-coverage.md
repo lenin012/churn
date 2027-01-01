@@ -8,7 +8,7 @@ This ledger records the 34 pre-change cases in the six feature integration suite
 
 | Exact pre-change title | Disposition | Evidence or seam |
 |---|---|---|
-| an enrolled hand-in stores the feature once, with its slices and brief | Gap | `orders-25`/`orders-31`: prove stored mapping, brief and second Hand in idempotence; follow-up 1. |
+| an enrolled hand-in stores the feature once, with its slices and brief | Gap | `orders-25`/`orders-31`: this retained case proves stored mapping and brief; direct rules coverage needs the mapping, brief and second Hand in idempotence; follow-up 1. |
 | independent slices run together from one base on the feature branch | Kept—needs a process or tool | Two live workers and real feature ref creation. |
 | a feature branch that does not hold its base starts no slice | Gap | Uncatalogued: prove astray-ref refusal, no start or ref movement; follow-up 2. |
 | reviewed slices land on the feature branch, and a dependent builds on them | Kept—needs a process or tool | Real Git base and review diff across dependent slices, plus `wt` cleanup. |
@@ -16,7 +16,7 @@ This ledger records the 34 pre-change cases in the six feature integration suite
 | the foreman may not land a protected path on the feature branch, and the owner may | Gap | `landing-09`: prove exact paths, unchanged target on foreman refusal and owner success for a slice; follow-up 3. |
 | a merge killed after the feature branch moves is recorded once by reconcile | Kept—needs a process or tool | Real post-ref-move kill and slice reconciliation. |
 | a feature branch deleted after a slice landed is not made again | Gap | Uncatalogued: prove missing-ref refusal after a merged slice, no start or recreation; follow-up 2. |
-| a factory without a verify stage enrolls no feature | Covered | `rules/orders-31-45.test.ts`, “orders-31 on a route with no verify stage, a feature is an order for each slice alone, with a spike or without”: two slice orders, zero stored feature slices and no landing row. `integration/feature-single-order.test.ts`, “a new feature is one work order with one plan, one implementer session, one review and one tester-fixer”, retains real Hand in. |
+| a factory without a verify stage enrolls no feature | Kept—whole flow | Real Hand in with no top-level verify stage yields two orders and no feature or slice records; the direct orders-31 case selects a different route. |
 
 ### `integration/feature-landing.test.ts`
 
@@ -31,7 +31,7 @@ This ledger records the 34 pre-change cases in the six feature integration suite
 | Exact pre-change title | Disposition | Evidence or seam |
 |---|---|---|
 | the tester-fixer resolves a conflict with main, and the feature lands | Kept—needs a process or tool | Real landing-order conflict with main and repaired contents; the slice conflict has a different target and review route. |
-| a check that keeps failing blocks the landing at the limit, and main stays | Covered | `rules/landing-01-15.test.ts`, “landing-08: a merge that a check stops is an event for the foreman, until the failures are used up”, proves unchanged main, two failures and block; `rules/retries-01-12.test.ts`, “retries-02: failed merges are taken up to the cap, which only the owner's input gives again”, proves the cap, and “retries-11: only the tester-fixer works on the order that lands a feature, whatever the event” and “retries-11: a merge that failed with the cause check gives a landing order another tester-fixer task” prove role and cause. `integration/owner-action.test.ts`, “a failed check with no repair left is to be fixed, and a reply allows more”, retains check/short-commit failure text; `integration/feature-landing.test.ts`, “a failed candidate leaves main, and its repair waits in line again and lands once proved”, retains real repair and retry. |
+| a check that keeps failing blocks the landing at the limit, and main stays | Kept—whole flow | Repeated landing-order check failures produce three tester-fixer attempts, then block with main unchanged and the check failure reason. |
 | a standalone order gets a tester-fixer only after a failure, and a review only after its change | Kept—whole flow | Retains `alone-unchanged`: approval survives a fix without a commit. For the removed `alone-clean` and `alone-changed`, `rules/retries-01-12.test.ts`, “retries-10: a tester-fixer joins a standalone order only for a check that the newest merge failed”, proves refusal/admission; `rules/landing-01-15.test.ts`, “landing-02: a standalone order needs a latest review that approves, and no commit after it”, proves freshness and landing. Real representatives in `integration/autopilot-lifecycle.test.ts`: “a visual criterion is named as unverified on the landed commit” and “an external request is answered, handed in, built, fixed and landed, and verified on that commit”. |
 
 ### `integration/feature-landing-3.test.ts`
@@ -81,16 +81,16 @@ These are request text only; none has been submitted. Keep the integration proof
 
 ## Final counts and timing
 
-The ledger has 10 Covered, 11 Kept—needs a process or tool, 7 Kept—whole flow and 6 Gap rows. The final counts reflect the removals and moves, retaining every gap.
+The ledger has 8 Covered, 11 Kept—needs a process or tool, 9 Kept—whole flow and 6 Gap rows. The final counts reflect the removals and moves, retaining every gap.
 
 | Integration suite | Before | After | Baseline case-s | Removed case-s |
 |---|---:|---:|---:|---:|
-| feature-branch | 9 | 8 | 114.440 | 0.521 |
+| feature-branch | 9 | 9 | 114.440 | 0 |
 | feature-landing | 3 | 3 | 93.582 | 0 |
-| feature-landing-2 | 3 | 2 | 116.765 | 29.710 |
+| feature-landing-2 | 3 | 3 | 116.765 | 0 |
 | feature-landing-3 | 3 | 3 | 84.661 | 0 |
 | feature-single-order | 1 | 1 | 22.968 | 0 |
 | feature-whole-review | 15 | 7 | 265.711 | 107.974 |
-| **Total** | **34** | **24** | **698.127** | **138.205** |
+| **Total** | **34** | **26** | **698.127** | **107.974** |
 
-Whole-review removal sums to 11.691 + 17.578 + 19.710 + 21.337 + 22.770 + 0.091 + 0.072 + 14.725 = 107.974 case-seconds; 698.127 − 138.205 = **559.922 projected remaining case-seconds**. The baseline is release `7932b5c…-3e28281f`, integration log lines 577–610. Titles match that baseline per the assessment, but later source changes limit the estimate. These are supplied case timings without equal-share proration; they exclude the untimed standalone subflow trim and added unit cost. Aggregate case time is not elapsed time.
+Whole-review removal sums to 11.691 + 17.578 + 19.710 + 21.337 + 22.770 + 0.091 + 0.072 + 14.725 = 107.974 case-seconds; 698.127 − 107.974 = **590.153 projected remaining case-seconds**. The baseline is release `7932b5c…-3e28281f`, integration log lines 577–610. Titles match that baseline per the assessment, but later changes to feature-branch, feature-single-order, feature-whole-review, the shared feature-landing environment and runtime limit the estimate. These are supplied case timings without equal-share proration; they exclude the untimed standalone subflow trim and added unit cost. Aggregate case time is not elapsed time.

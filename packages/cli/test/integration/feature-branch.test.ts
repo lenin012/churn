@@ -413,6 +413,22 @@ test("a conflicting slice is resolved against the feature branch, and lands only
   assert.equal(existsSync(marker), false);
 });
 
+test("a factory without a verify stage enrolls no feature", options, () => {
+  const file = join(repo, ".factory/factory.yaml");
+  const withVerify = readFileSync(file, "utf8");
+  const requestId = drafted(featureOf("A live feature", "live-one", "live-two"));
+  writeFileSync(file, withVerify.slice(0, withVerify.indexOf("    verify:\n")));
+  try {
+    const result = churn(["curate", "hand-in", requestId]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).orders.length, 2);
+  } finally {
+    writeFileSync(file, withVerify);
+  }
+  assert.deepEqual(rows(`SELECT * FROM features WHERE request_id = '${requestId}'`), []);
+  assert.deepEqual(rows(`SELECT * FROM feature_slices WHERE feature_id = '${requestId}'`), []);
+});
+
 test("the foreman may not land a protected path on the feature branch, and the owner may", options, async () => {
   model.scripts["guard-a"] = deliver("guard-a");
   const { target, main } = await enrolled("A guarded feature", [

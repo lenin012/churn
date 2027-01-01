@@ -484,7 +484,7 @@ A task has at most `limits.attempts` charged attempts; one that did not start, w
 An order may have `limits.attempts` failed merges since the owner's last input; the next one blocks it.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
 - Code: `packages/cli/src/db/merges.ts` (`recordMergeFailure`), `packages/cli/src/merge.ts:659-665`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/delegated-blockers.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/delegated-blockers.test.ts`
 
 ### retries-03
 The third review that asks for changes since the owner's last input blocks the order with its findings.
@@ -767,7 +767,7 @@ With the merge policy `manual`, a finished order waits for the owner to merge it
 In a genuinely empty merge, one with no recorded landing to finish, an order whose rebased head is the target runs no check at a full gate, and ends as merged only if every approval of the exact change that it needs, by its review or at its owner gate, was of an empty change.
 - ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`, `docs/adr/0049-a-review-approves-each-change.md:26` for the approval; none states the case of an empty change. The order that lands a feature and a one-order feature need no review of the exact change.
 - Code: `packages/cli/src/merge.ts:181`, `packages/cli/src/merge.ts:429-442`, `packages/cli/src/merge.ts:519-528`, `packages/cli/src/merge.ts:555-559`, `packages/cli/src/review.ts:57-63`
-- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`, all for an order that needs no review. `packages/cli/test/rules/landing-16-30.test.ts`, "landing-25 without a recorded landing, a branch that main already holds needs the approval of an empty change", covers a reviewed standalone order with no landing record.
+- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`, all for an order that needs no review. `packages/cli/test/rules/landing-16-30.test.ts`, "landing-25 without a recorded landing, a branch that main already holds needs the approval of an empty change", covers a reviewed standalone order with no landing record. An empty merge at an owner gate has no test.
 - Defect: see [D-10](#defects), for an order whose own commit had already landed.
 
 ### landing-26
