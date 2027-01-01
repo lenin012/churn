@@ -27,7 +27,6 @@ test("attributes changes in runs, tokens and price with the boundary in the curr
   ]);
   assert.deepEqual(found.contributions, { runsPerLanding: -2, tokensPerRun: 3, pricePerToken: 6 });
   assert.equal(found.sum, 7);
-  assert.equal(found.remainder, 0);
 });
 
 test("split runs count once, exclude unpriced parts and do not add reasoning tokens", () => {
@@ -53,7 +52,7 @@ test("reports each unavailable window and its unpriced runs", () => {
       assert.equal(found.contributions, undefined);
       assert.equal(found.roles, undefined);
       assert.equal(found.sum, undefined);
-      assert.equal(found.remainder, undefined);
+      assert.equal("remainder" in found, false);
       const text = priceChangeText(found).join("\n");
       assert.match(text, new RegExp(reason));
       for (const [name, id, role] of [["previous", "old-missing", "worker"], ["current", "new-missing", "reviewer"]] as const) {
@@ -94,13 +93,14 @@ test("assembly renders an available comparison from its recorded landings and ru
   assert.equal(found.previous!.usage.window.listPriceUsdPerLanding, 2);
   assert.equal(found.usage.window.listPriceUsdPerLanding, 6);
   assert.deepEqual(found.priceChange!.contributions, { runsPerLanding: 0, tokensPerRun: 4, pricePerToken: 0 });
-  assert.equal(found.priceChange!.sum, 4);
-  assert.equal(found.priceChange!.remainder, 0);
+  assert.equal(found.priceChange!.sum, found.usage.window.listPriceUsdPerLanding! - found.previous!.usage.window.listPriceUsdPerLanding!);
+  assert.equal("remainder" in JSON.parse(JSON.stringify(found.priceChange)), false);
   const text = reportText(found);
   assert.match(text, /Previous window[\s\S]*Why the price per landing changed[\s\S]*Project/);
   assert.match(text, /The comparison replaces runs per landing, then tokens per run, then price per token, and credits combined effects to the later factor\./);
   assert.match(text, /contributions: runsPerLanding: \$0\.0000, tokensPerRun: \$4\.0000, pricePerToken: \$0\.0000/);
-  assert.match(text, /sum: \$4\.0000\n  remainder: \$0\.0000/);
+  assert.match(text, /sum: \$4\.0000/);
+  assert.doesNotMatch(text, /remainder:/);
 });
 
 test("identical factors at a rounding midpoint have no contributions", () => {
@@ -110,7 +110,7 @@ test("identical factors at a rounding midpoint have no contributions", () => {
   const found = priceChangeOf(runs, midpointCard, windowOf(1, 1, 0.03125), windowOf(2, 1, 0.03125));
   assert.deepEqual(found.contributions, { runsPerLanding: 0, tokensPerRun: 0, pricePerToken: 0 });
   assert.deepEqual(found.roles, [{ role: "worker", runsPerLanding: 0, tokensPerRun: 0, pricePerToken: 0 }]);
-  assert.equal(found.remainder, 0);
+  assert.equal(found.sum, 0);
 });
 
 test("equal multi-role boundaries retain the anchored midpoint", () => {
@@ -128,7 +128,7 @@ test("equal multi-role boundaries retain the anchored midpoint", () => {
   assert.deepEqual(found.contributions, { runsPerLanding: 0, tokensPerRun: 0, pricePerToken: 0 });
   assert.deepEqual(found.roles, ["a", "b"].map((role) =>
     ({ role, runsPerLanding: 0, tokensPerRun: 0, pricePerToken: 0 })));
-  assert.equal(found.remainder, 0);
+  assert.equal(found.sum, 0);
 });
 
 test("identical factors ignore usage total differences from run ordering", () => {
@@ -149,7 +149,6 @@ test("identical factors ignore usage total differences from run ordering", () =>
   assert.deepEqual(found.roles, ["a", "b"].map((role) =>
     ({ role, runsPerLanding: 0, tokensPerRun: 0, pricePerToken: 0 })));
   assert.equal(found.sum, 0);
-  assert.equal(found.remainder, 0);
 });
 
 test("fractional allocations reconcile and zero token runs remain priced", () => {
@@ -162,6 +161,6 @@ test("fractional allocations reconcile and zero token runs remain priced", () =>
   ]);
   assert.deepEqual(found.contributions, { runsPerLanding: 0, tokensPerRun: -0.3334, pricePerToken: 0 });
   assert.equal(found.sum, -0.3334);
-  assert.equal(found.remainder, 0);
-  assert.match(priceChangeText(found).join("\n"), /remainder: \$0\.0000/);
+  assert.equal(found.sum, (Math.round(1 / 3 * 10000) - Math.round(2 / 3 * 10000)) / 10000);
+  assert.match(priceChangeText(found).join("\n"), /sum: \$-0\.3334/);
 });

@@ -31,7 +31,7 @@ export function priceChangeOf(runs: Run[], card: PriceCard, previous: Window, cu
   const b = aggregate(runs, card, current);
   const disclosures = { previous: a.disclosure, current: b.disclosure };
   if (a.disclosure.reason || b.disclosure.reason) return { ...disclosures, roles: undefined, contributions: undefined,
-    sum: undefined, remainder: undefined };
+    sum: undefined };
   const names = [...new Set([...a.roles.keys(), ...b.roles.keys()])].sort();
   const states = names.map((role) => {
     const x = a.roles.get(role) ?? { runs: 0, tokens: 0, price: 0 };
@@ -70,8 +70,7 @@ export function priceChangeOf(runs: Run[], card: PriceCard, previous: Window, cu
   });
   const total = project.reduce((sum, value) => sum + value, 0);
   return { ...disclosures, roles, contributions: { runsPerLanding: project[0]! / 10000, tokensPerRun: project[1]! / 10000,
-    pricePerToken: project[2]! / 10000 }, sum: total / 10000,
-    remainder: (boundaries[3]! - boundaries[0]! - total) / 10000 };
+    pricePerToken: project[2]! / 10000 }, sum: total / 10000 };
 }
 
 export function priceChangeText(change: ReturnType<typeof priceChangeOf>): string[] {
@@ -84,8 +83,7 @@ export function priceChangeText(change: ReturnType<typeof priceChangeOf>): strin
   if (change.contributions) {
     const amounts = (values: typeof change.contributions) => Object.entries(values).map(([key, value]) => `${key}: $${value.toFixed(4)}`).join(", ");
     for (const { role, ...values } of change.roles!) lines.push(`  ${role}: ${amounts(values)}`);
-    lines.push(`  contributions: ${amounts(change.contributions)}`, `  sum: $${change.sum!.toFixed(4)}`,
-      `  remainder: $${change.remainder!.toFixed(4)}`);
+    lines.push(`  contributions: ${amounts(change.contributions)}`, `  sum: $${change.sum!.toFixed(4)}`);
   }
   return lines;
 }
