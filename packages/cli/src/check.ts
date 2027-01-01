@@ -91,8 +91,15 @@ export function boundedCheckOutput(send: (chunk: Buffer, done: () => void) => vo
   };
 }
 
-export function reportMutation(result: { mutationReason?: string }) {
-  if (result.mutationReason) console.log(result.mutationReason);
+export function reportCheckFailure(results: Awaited<ReturnType<typeof passOrRun>>, rest: string[], codex: boolean) {
+  const failed = results.find((result) => !result.passed);
+  if (!failed) return false;
+  const mutationReason = "mutationReason" in failed && typeof failed.mutationReason === "string" ? failed.mutationReason : undefined;
+  if (codex && mutationReason) console.log(mutationReason);
+  const output = excerpt(failed.logPath, TAIL_LINES);
+  if (output) console.log(output);
+  if (rest.length) console.log(`not run: ${rest.join(", ")}`);
+  return true;
 }
 
 export async function check(name?: string, files: string[] = []): Promise<void> {
@@ -198,7 +205,7 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       });
       const results = record.harness === "codex" && process.connected && process.send
         ? await forwardCheckOutput(run, boundedCheckOutput((chunk, done) => {
-          process.send!({ type: "check-output", data: chunk.toString("base64") }, done);
+          process.send!({ type: "check-output", name: check.name, data: chunk.toString("base64") }, done);
         }))
         : await run();
       return { picked, results };
@@ -214,16 +221,8 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
         const on = picked ? ` on ${others.length + 1} files` : "";
         console.log(`${check.name} ${verdict}${on}, log ${ran.logPath}`);
       }
-      const failed = results.find((result) => !result.passed);
-      if (!failed) continue;
-      if (record.harness === "codex" && process.connected && "mutationReason" in failed && typeof failed.mutationReason === "string") {
-        reportMutation({ mutationReason: failed.mutationReason });
-      }
-      // The whole output would fill the worker's context; the log has it all.
-      const output = excerpt(failed.logPath, TAIL_LINES);
-      if (output) console.log(output);
       const rest = checks.slice(i + 1).map((c) => c.name);
-      if (rest.length) console.log(`not run: ${rest.join(", ")}`);
+      if (!reportCheckFailure(results, rest, record.harness === "codex" && !!process.connected)) continue;
       process.exitCode = 1;
       break;
     }

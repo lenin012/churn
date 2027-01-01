@@ -238,7 +238,7 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
     for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk: Buffer) => { current.chunks.push(chunk); });
     child.on("error", () => invocation.chunks.push(Buffer.from("churn could not be run")));
     child.on("message", (message: any) => {
-      if (message?.type === "check-output" && typeof message.data === "string") {
+      if (message?.type === "check-output" && message.name === current.progress.name && typeof message.data === "string") {
         current.progress.output(Buffer.from(message.data, "base64"));
         return;
       }

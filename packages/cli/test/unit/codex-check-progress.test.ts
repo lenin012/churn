@@ -2,9 +2,10 @@ import { strict as assert } from "node:assert";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { serve } from "../../src/codex-worker-actions.ts";
 import { RESPONSE_MS, TAIL_BYTES } from "../../src/codex-check-progress.ts";
-import { boundedCheckOutput, forwardCheckOutput, reportMutation } from "../../src/check.ts";
+import { boundedCheckOutput, forwardCheckOutput, reportCheckFailure } from "../../src/check.ts";
 
 function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => void) {
   let time = 0;
@@ -54,7 +55,7 @@ test("bounded progress, arbitration, output tail and eventual verdict share one 
   assert.match(s.text(1)!, /preparing or waiting.*neither a verdict nor a proof/s);
   child.emit("message", { type: "check-current", name: "unit" });
   child.emit("message", { type: "check-executing" });
-  child.emit("message", { type: "check-output", data: Buffer.from("x".repeat(TAIL_BYTES + 100) + "old-end").toString("base64") });
+  child.emit("message", { type: "check-output", name: "unit", data: Buffer.from("x".repeat(TAIL_BYTES + 100) + "old-end").toString("base64") });
   s.call(3);
   s.advance(RESPONSE_MS);
   assert.match(s.text(3)!, /unit: executing/);
@@ -63,7 +64,7 @@ test("bounded progress, arbitration, output tail and eventual verdict share one 
   assert.doesNotMatch(s.text(3)!, /files completed/);
   child.emit("message", { type: "check-current", name: "rules" });
   child.emit("message", { type: "check-files-completed", count: 2 });
-  child.emit("message", { type: "check-output", data: Buffer.from("...new-end").toString("base64") });
+  child.emit("message", { type: "check-output", name: "rules", data: Buffer.from("...new-end").toString("base64") });
   s.call(4);
   s.advance(RESPONSE_MS);
   assert.match(s.text(4)!, /rules: preparing or waiting.*2 files completed/s);
@@ -140,12 +141,40 @@ test("producer keeps only a bounded pending output tail under backpressure", () 
   assert.match(sent[1]!, /newest$/);
 });
 
-test("a tracked-file mutation is included in verdict diagnostics", () => {
+test("delayed buffered output cannot cross a check boundary", () => {
+  const s = setup();
+  s.call(1);
+  const child = s.children[0]!;
+  const callbacks: (() => void)[] = [];
+  const unit = boundedCheckOutput((chunk, done) => {
+    child.emit("message", { type: "check-output", name: "unit", data: chunk.toString("base64") });
+    callbacks.push(done);
+  });
+  child.emit("message", { type: "check-current", name: "unit" });
+  unit(Buffer.from("unit first"));
+  unit(Buffer.from("unit delayed"));
+  child.emit("message", { type: "check-current", name: "rules" });
+  callbacks.shift()!();
+  child.emit("message", { type: "check-output", name: "rules", data: Buffer.from("rules output").toString("base64") });
+  s.advance(RESPONSE_MS);
+  assert.match(s.text(1)!, /rules output/);
+  assert.doesNotMatch(s.text(1)!, /unit delayed|unit first/);
+});
+
+test("a failed check's mutation diagnostic reaches the Codex verdict", () => {
+  const s = setup();
+  s.call(1);
   const original = console.log;
-  const messages: string[] = [];
-  console.log = (message) => { messages.push(message); };
-  try { reportMutation({ mutationReason: "Check changed tracked files" }); } finally { console.log = original; }
-  assert.deepEqual(messages, ["Check changed tracked files"]);
+  const diagnostic = ["tracked", "file", "mutation"].join(" ");
+  console.log = (message) => { s.children[0]!.stdout.emit("data", Buffer.from(`${message}\n`)); };
+  try {
+    const failed = { passed: false, ran: true, logPath: fileURLToPath(import.meta.url), mutationReason: diagnostic };
+    assert.equal(reportCheckFailure([failed] as unknown as Parameters<typeof reportCheckFailure>[0], [], true), true);
+  } finally { console.log = original; }
+  s.children[0]!.emit("message", { type: "checked-tree", tree: "old" });
+  s.children[0]!.emit("close", 1);
+  assert.ok(s.text(1)!.includes(diagnostic));
+  assert.equal(s.answers.get(1).isError, true);
 });
 
 test("fast verdict and freshness for attached and completed calls", () => {
