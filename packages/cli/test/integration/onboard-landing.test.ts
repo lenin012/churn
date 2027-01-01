@@ -72,7 +72,7 @@ test("an ordinary order lands through the new home", { timeout: TEST_LIMIT_MS },
   const [{ path, home }] = (await loadUserConfig(CHURN_CONFIG_DIR!)).factories as any[];
   const starter = await loadDefinition(directorySource(home.path));
   assert.ok(starter.ok, JSON.stringify(starter.problems));
-  assert.deepEqual(Object.keys(starter.definition.lanes ?? {}), ["build", "line-assembly"]);
+  assert.deepEqual(Object.keys(starter.definition.lanes ?? {}), ["build", "architecture", "line-assembly"]);
   for (const [name, text] of Object.entries(foremanFactory())) {
     mkdirSync(dirname(join(home.path, name)), { recursive: true });
     writeFileSync(join(home.path, name), text);
