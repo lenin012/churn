@@ -328,44 +328,59 @@ const gitValueOptions = new Set(["-C", "-c", "--git-dir", "--work-tree", "--name
 const gitEnvExclusions = [".env", ".env.local", ".env.*.local", ".env.development", ".env.production", ".env.staging", ".env.test"]
   .flatMap((name) => [`:(top,exclude,icase,glob)**/${name}`, `:(top,exclude,icase,glob)**/${name}/**`]);
 
+const gitExact = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+const gitRef = (s: string | undefined) => s !== undefined && /^(?!-)[A-Za-z0-9_./@+^~-]+$/.test(s) && !s.includes("..");
+const gitRevision = (s: string | undefined) => s !== undefined && s.split("..").length <= 2 && s.split("..").every(gitRef);
+
+type GitReadForm = {
+  head: string[];
+  tail: string[];
+  separator: number;
+  allowed: boolean;
+  compat: string;
+  sub: string | undefined;
+  rest: string[];
+  noLocks: boolean;
+  excluded: boolean;
+};
+
+const gitReadForms: ((form: GitReadForm) => boolean)[] = [
+  ({ allowed, compat }) => allowed && /^--no-pager -c core\.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat),
+  ({ compat, separator }) => /^--no-pager -c core\.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD\.\.[A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0,
+  ({ allowed, compat, separator }) => allowed && /^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0,
+  ({ allowed, head, separator }) => allowed && gitExact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0,
+  ({ head, tail, separator }) => head.length === 11 && gitExact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1,
+  ({ sub, rest, noLocks, excluded }) => {
+    if (sub !== "diff" || !noLocks || rest[0] !== "--no-ext-diff" || rest[1] !== "--no-textconv" || rest[2] !== "--ignore-submodules=all" || !excluded) return false;
+    const options = rest.slice(3).filter((s) => s.startsWith("--"));
+    const refs = rest.slice(3).filter((s) => !s.startsWith("--"));
+    return options.every((s, n) => ["--cached", "--stat", "--name-only"].includes(s) && options.indexOf(s) === n) && refs.length <= 1 && refs.every(gitRevision);
+  },
+  ({ sub, noLocks, excluded, tail, rest }) => sub === "status" && noLocks && excluded && tail.length === gitEnvExclusions.length && gitExact(rest, ["--short", "--ignore-submodules=all"]),
+  ({ sub, rest, separator }) => sub === "log" && gitExact(rest, ["--no-show-signature", "--oneline"]) && separator < 0,
+  ({ sub, excluded, tail, rest }) => sub === "show" && excluded && tail.length === gitEnvExclusions.length && rest.length === 4 && gitExact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && rest[3] === "HEAD",
+  ({ sub, separator, rest }) => sub === "rev-parse" && separator < 0 && rest.length === 2 && rest[0] === "--verify" && gitRef(rest[1]),
+  ({ sub, separator, rest }) => sub === "merge-base" && separator < 0 && rest.length === 2 && rest.every(gitRef),
+  ({ sub, rest, separator, tail }) => sub === "ls-files" && rest.length === 0 && separator >= 0 && tail.length >= gitEnvExclusions.length && gitExact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions),
+  ({ sub, separator, rest }) => sub === "branch" && separator < 0 && (gitExact(rest, ["--list"]) || gitExact(rest, ["--show-current"])),
+];
+
 /** Recognized Git reads and the existing explicit role forms. */
 function gitRead(args: string[], allowed: boolean): boolean {
-  const exact = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
-  const ref = (s: string | undefined) => s !== undefined && /^(?!-)[A-Za-z0-9_./@+^~-]+$/.test(s) && !s.includes("..");
-  const revision = (s: string | undefined) => s !== undefined && s.split("..").length <= 2 && s.split("..").every(ref);
-  const paths = (a: string[]) => a.every((s) => s.length > 0);
   const separator = args.indexOf("--");
   const head = separator < 0 ? args : args.slice(0, separator);
   const tail = separator < 0 ? [] : args.slice(separator + 1);
-  if (!paths(tail) || tail.includes("--")) return false;
+  if (!tail.every((s) => s.length > 0) || tail.includes("--")) return false;
   const compat = head.join(" ");
-  if (allowed && /^--no-pager -c core\.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat)) return true;
-  if (/^--no-pager -c core\.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD\.\.[A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
-  if (allowed && /^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
-  if (allowed && exact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0) return true;
-  if (head.length === 11 && exact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1) return true;
   let i = 0;
-  if (head[i++] !== "--no-pager") return false;
+  const pager = head[i++] === "--no-pager";
   const noLocks = head[i] === "--no-optional-locks";
   if (noLocks) i++;
-  if (head[i++] !== "-c" || head[i++] !== "core.fsmonitor=false") return false;
-  const sub = head[i++];
+  const config = head[i++] === "-c" && head[i++] === "core.fsmonitor=false";
+  const sub = pager && config ? head[i++] : undefined;
   const rest = head.slice(i);
-  const excluded = separator >= 0 && tail.length >= gitEnvExclusions.length && exact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions);
-  if (sub === "diff") {
-    if (!noLocks || rest[0] !== "--no-ext-diff" || rest[1] !== "--no-textconv" || rest[2] !== "--ignore-submodules=all" || !excluded) return false;
-    const options = rest.slice(3).filter((s) => s.startsWith("--"));
-    const refs = rest.slice(3).filter((s) => !s.startsWith("--"));
-    return options.every((s, n) => ["--cached", "--stat", "--name-only"].includes(s) && options.indexOf(s) === n) && refs.length <= 1 && refs.every(revision);
-  }
-  if (sub === "status") return noLocks && excluded && tail.length === gitEnvExclusions.length && exact(rest, ["--short", "--ignore-submodules=all"]);
-  if (sub === "log") return exact(rest, ["--no-show-signature", "--oneline"]) && separator < 0;
-  if (sub === "show") return excluded && tail.length === gitEnvExclusions.length && rest.length === 4 && exact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && rest[3] === "HEAD";
-  if (sub === "rev-parse") return separator < 0 && rest.length === 2 && rest[0] === "--verify" && ref(rest[1]);
-  if (sub === "merge-base") return separator < 0 && rest.length === 2 && rest.every(ref);
-  if (sub === "ls-files") return rest.length === 0 && separator >= 0 && tail.length >= gitEnvExclusions.length && exact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions);
-  if (sub === "branch") return separator < 0 && (exact(rest, ["--list"]) || exact(rest, ["--show-current"]));
-  return false;
+  const excluded = separator >= 0 && tail.length >= gitEnvExclusions.length && gitExact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions);
+  return gitReadForms.some((form) => form({ head, tail, separator, allowed, compat, sub, rest, noLocks, excluded }));
 }
 
 const gitSuggestions: Record<string, string> = {
