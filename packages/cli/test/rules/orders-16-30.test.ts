@@ -5,7 +5,7 @@ import {
   agents, churn, curating, featureOf, orderOf, refusal, sliceOf, terminals, working,
 } from "./orders-16-30-fixtures.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { LaneDefinitionDraft, OrderDraft, Rules } from "../../src/draft.ts";
@@ -197,12 +197,12 @@ test("orders-18 tracked edits fail the check before the next invocation", async 
 });
 
 test("orders-18 detects raw edits and preserves unusual tracked paths in the diagnostic", async (t) => {
-  for (const kind of ["conversion", "bytes", "long", "nested"] as const) {
+  for (const kind of ["conversion", "long", "nested", "bom"] as const) {
     const l = working(t, { checks: { lint: {}, next: {} } });
     const id = await l.launch("spiker", ["lint", "next"]);
     const git = l.git.useRealGit();
-    const name = kind === "long" ? `${"x".repeat(220)}.txt` : "a.txt";
-    const path = kind === "bytes" ? Buffer.concat([Buffer.from(`${l.git.worktree}/bad-`), Buffer.from([255])]) : join(l.git.worktree, name);
+    const name = kind === "long" ? `${"x".repeat(220)}.txt` : kind === "bom" ? "\ufeffa.txt" : "a.txt";
+    const path = join(l.git.worktree, name);
     if (kind === "conversion") writeFileSync(join(l.git.worktree, ".gitattributes"), "*.txt text eol=lf\n");
     writeFileSync(path, "before\n");
     git("add", "-A");
@@ -212,9 +212,81 @@ test("orders-18 detects raw edits and preserves unusual tracked paths in the dia
     };
     const result = await l.check(id);
     assert.deepEqual([result.code, result.ran, l.passes()], [1, ["lint"], []]);
-    const shown = kind === "bytes" ? '"bad-\\xff"' : JSON.stringify(name);
+    const shown = kind === "bom" ? '"\\ufeffa.txt"' : JSON.stringify(name);
     assert.ok(result.output.includes(`Check "lint" changed tracked files (${shown}). Checks must not edit tracked files.`));
   }
+});
+
+test("orders-18 reports tracked paths with non-UTF-8 bytes", async (t) => {
+  const l = working(t, { checks: { lint: {}, next: {} } });
+  const id = await l.launch("spiker", ["lint", "next"]);
+  const git = l.git.useRealGit();
+  const path = Buffer.concat([Buffer.from(`${l.git.worktree}/bad-`), Buffer.from([255])]);
+  try {
+    writeFileSync(path, "before\n");
+  } catch (error) {
+    if (["EINVAL", "EILSEQ"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      t.skip("filesystem rejects non-UTF-8 filenames");
+      return;
+    }
+    throw error;
+  }
+  git("add", "-A");
+  l.git.on.checking = () => writeFileSync(path, "after\n");
+  const result = await l.check(id);
+  assert.deepEqual([result.code, result.ran, l.passes()], [1, ["lint"], []]);
+  assert.ok(result.output.includes('Check "lint" changed tracked files ("bad-\\xff"). Checks must not edit tracked files.'));
+});
+
+test("orders-18 detects an unstaged submodule checkout change", async (t) => {
+  const l = working(t, { checks: { lint: {}, next: {} } });
+  const id = await l.launch("spiker", ["lint", "next"]);
+  const git = l.git.useRealGit();
+  git("init", "-q", "sub");
+  writeFileSync(join(l.git.worktree, "sub", "file"), "first");
+  git("-C", "sub", "add", "file");
+  git("-C", "sub", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first");
+  const first = git("-C", "sub", "rev-parse", "HEAD").trim();
+  writeFileSync(join(l.git.worktree, "sub", "file"), "second");
+  git("-C", "sub", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "second");
+  git("add", "sub");
+  l.git.on.checking = () => { git("-C", "sub", "checkout", "-q", first); };
+  const result = await l.check(id);
+  assert.deepEqual([result.code, result.ran, l.passes()], [1, ["lint"], []]);
+  assert.ok(result.output.includes('Check "lint" changed tracked files ("sub"). Checks must not edit tracked files.'));
+});
+
+test("orders-18 detects a submodule checkout change at a non-UTF-8 path", async (t) => {
+  const l = working(t, { checks: { lint: {}, next: {} } });
+  const id = await l.launch("spiker", ["lint", "next"]);
+  const git = l.git.useRealGit();
+  const sub = join(l.git.worktree, "sub");
+  const raw = Buffer.concat([Buffer.from(`${l.git.worktree}/sub-`), Buffer.from([255])]);
+  git("init", "-q", "sub");
+  writeFileSync(join(sub, "file"), "first");
+  git("-C", "sub", "add", "file");
+  git("-C", "sub", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first");
+  const first = git("-C", "sub", "rev-parse", "HEAD").trim();
+  writeFileSync(join(sub, "file"), "second");
+  git("-C", "sub", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "second");
+  try {
+    renameSync(sub, raw);
+  } catch (error) {
+    if (["EINVAL", "EILSEQ"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      t.skip("filesystem rejects non-UTF-8 filenames");
+      return;
+    }
+    throw error;
+  }
+  git("add", "-A");
+  l.git.on.checking = () => {
+    renameSync(raw, sub);
+    try { git("-C", "sub", "checkout", "-q", first); }
+    finally { renameSync(sub, raw); }
+  };
+  const result = await l.check(id);
+  assert.deepEqual([result.code, result.ran, l.passes()], [1, ["lint"], []]);
+  assert.ok(result.output.includes('Check "lint" changed tracked files ("sub-\\xff"). Checks must not edit tracked files.'));
 });
 
 test("orders-18 loose and ignored files do not trigger tracked-edit failures", async (t) => {

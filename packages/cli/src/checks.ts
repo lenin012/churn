@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync, writeSync,
+  appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
@@ -63,7 +63,7 @@ export function filesTree(worktree: string, runDir: string): string {
 }
 
 /** Index entries and the content of those tracked paths, without changing the real index. */
-function trackedSnapshot(worktree: string) {
+function trackedSnapshot(worktree: string, runDir: string) {
   const parse = (entries: string) => {
     const paths = new Map<string, string[]>();
     for (const entry of entries.split("\0")) {
@@ -80,7 +80,18 @@ function trackedSnapshot(worktree: string) {
     const file = Buffer.concat([Buffer.from(`${worktree}/`), Buffer.from(path, "latin1")]);
     try {
       const stat = lstatSync(file);
-      if (stat.isSymbolicLink()) content.set(path, `link:${readlinkSync(file, { encoding: "buffer" }).toString("hex")}`);
+      if (stat.isDirectory() && entries.get(path)!.some((entry) => entry.startsWith("160000 ")) &&
+          existsSync(Buffer.concat([file, Buffer.from("/.git")]))) {
+        const temporary = mkdtempSync(join(runDir, "gitlink-"));
+        try {
+          const link = join(temporary, "worktree");
+          symlinkSync(file, link);
+          const head = orderGit(["-C", link, "rev-parse", "--verify", "HEAD"], { encoding: "utf8" }).trim();
+          content.set(path, `gitlink:${head}`);
+        } finally {
+          rmSync(temporary, { recursive: true, force: true });
+        }
+      } else if (stat.isSymbolicLink()) content.set(path, `link:${readlinkSync(file, { encoding: "buffer" }).toString("hex")}`);
       else if (stat.isFile()) content.set(path, `${stat.mode & 0o111}:${createHash("sha256").update(readFileSync(file)).digest("hex")}`);
       else content.set(path, `mode:${stat.mode}`);
     } catch (error) {
@@ -95,9 +106,9 @@ export async function guardedRunCheck(
   check: Check, worktree: string, runDir: string, logPath: string, env: NodeJS.ProcessEnv,
   options: Parameters<typeof runCheck>[4] = {},
 ) {
-  const before = trackedSnapshot(worktree);
+  const before = trackedSnapshot(worktree, runDir);
   const result = await runCheck(check, worktree, logPath, env, options);
-  const after = trackedSnapshot(worktree);
+  const after = trackedSnapshot(worktree, runDir);
   const changed = new Set<string>();
   for (let i = 0; i < before.length; i++) {
     for (const path of new Set([...before[i]!.keys(), ...after[i]!.keys()])) {
@@ -108,7 +119,7 @@ export async function guardedRunCheck(
   const paths = [...changed].sort();
   const shown = paths.slice(0, 5).map((path) => {
     const bytes = Buffer.from(path, "latin1");
-    try { return JSON.stringify(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+    try { return JSON.stringify(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)).replace(/\ufeff/g, "\\ufeff"); }
     catch { return `"${[...bytes].map((byte) => byte >= 32 && byte < 127 && byte !== 34 && byte !== 92 ? String.fromCharCode(byte) : `\\x${byte.toString(16).padStart(2, "0")}`).join("")}"`; }
   }).join(", ");
   const more = paths.length > 5 ? `, and ${paths.length - 5} more` : "";
