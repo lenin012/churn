@@ -13,7 +13,7 @@ const { actions }: HookRules = read("codex-rules.json");
 const text = { type: "string" };
 const tools: Record<string, { description: string; inputSchema: object }> = {
   churn_check: {
-    description: "Runs `churn check`, with a check's name and the files to name for it.",
+    description: "Runs `churn check`, with a check's name and files. If still running, repeat the same call for its verdict.",
     inputSchema: {
       type: "object",
       properties: { check: text, files: { type: "array", items: text } },
@@ -57,31 +57,67 @@ const answer = (message: object) => process.stdout.write(`${JSON.stringify({ jso
 // A client that has gone reads no more.
 process.stdout.on("error", () => {});
 
-const running = new Map<unknown, ChildProcess>();
+type Invocation = {
+  child: ChildProcess;
+  waiting: Set<unknown>;
+  ids: Set<unknown>;
+  chunks: Buffer[];
+  owed: boolean;
+  result?: { output: string; isError: boolean };
+};
+const running = new Map<unknown, Invocation>();
+const checks = new Map<string, Invocation>();
+const result = (id: unknown, output: string, isError: boolean) =>
+  answer({ id, result: { content: [{ type: "text", text: output }], isError } });
 
 function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
-  const result = (output: string, isError: boolean) =>
-    answer({ id, result: { content: [{ type: "text", text: output }], isError } });
   try {
     const { worktree } = read("attempt.json");
     const args = commandOf(params.name, params.arguments, worktree);
+    const key = params.name === "churn_check" ? JSON.stringify(args) : undefined;
+    const existing = key === undefined ? undefined : checks.get(key);
+    if (existing) {
+      if (existing.result) {
+        result(id, existing.result.output, existing.result.isError);
+        checks.delete(key!);
+      } else {
+        existing.waiting.add(id);
+        existing.ids.add(id);
+        running.set(id, existing);
+      }
+      return;
+    }
     const env = {
       ...process.env,
       CHURN_WORKER: "1",
       CHURN_ATTEMPT: runDir,
       CHURN_CHECK_ENV: readFileSync(codexCheckEnvFile(runDir), "utf8"),
     };
-    const child = spawn(churn, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe"] });
-    running.set(id, child);
-    const chunks: Buffer[] = [];
-    for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk) => chunks.push(chunk));
-    child.on("error", () => chunks.push(Buffer.from("churn could not be run")));
+    const child = spawn(churn, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe", ...(key ? ["ipc" as const] : [])] });
+    const invocation: Invocation = { child, waiting: new Set([id]), ids: new Set([id]), chunks: [], owed: false };
+    running.set(id, invocation);
+    if (key) checks.set(key, invocation);
+    for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk) => invocation.chunks.push(chunk));
+    child.on("error", () => invocation.chunks.push(Buffer.from("churn could not be run")));
+    child.on("message", (message: any) => {
+      if (message?.type !== "check-in" || typeof message.name !== "string" || typeof message.elapsedMs !== "number") return;
+      const next = invocation.waiting.values().next();
+      if (next.done) return;
+      invocation.waiting.delete(next.value);
+      invocation.owed = true;
+      result(next.value, `Check ${message.name} is still running after ${Math.round(message.elapsedMs / 1000)} seconds. Repeat churn_check with the same arguments ${JSON.stringify(params.arguments ?? {})} for the verdict.`, false);
+    });
     child.on("close", (code) => {
-      // A cancelled call gets no answer.
-      if (running.delete(id)) result(Buffer.concat(chunks).toString(), code !== 0);
+      const output = Buffer.concat(invocation.chunks).toString();
+      for (const waiting of invocation.waiting) result(waiting, output, code !== 0);
+      for (const request of invocation.ids) running.delete(request);
+      if (key && checks.get(key) === invocation) {
+        if (invocation.owed && invocation.waiting.size === 0) invocation.result = { output, isError: code !== 0 };
+        else checks.delete(key);
+      }
     });
   } catch (error) {
-    result((error as Error).message, true);
+    result(id, (error as Error).message, true);
   }
 }
 
@@ -95,8 +131,13 @@ lines.on("line", (line) => {
   }
   const { id, method, params } = message ?? {};
   if (method === "notifications/cancelled") {
-    running.get(params?.requestId)?.kill("SIGTERM");
-    running.delete(params?.requestId);
+    const invocation = running.get(params?.requestId);
+    if (invocation) {
+      invocation.child.kill("SIGTERM");
+      for (const request of invocation.ids) running.delete(request);
+      invocation.waiting.clear();
+      invocation.owed = false;
+    }
   }
   // Notifications get no answer.
   if (id === undefined || typeof method !== "string") return;
@@ -115,6 +156,6 @@ lines.on("line", (line) => {
   }
 });
 lines.on("close", () => {
-  for (const child of running.values()) child.kill("SIGTERM");
+  for (const invocation of running.values()) invocation.child.kill("SIGTERM");
   running.clear();
 });

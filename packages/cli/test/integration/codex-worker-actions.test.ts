@@ -153,7 +153,7 @@ test("a Codex worker checks and deletes through the runtime's tools, and the che
 
   const env = readFileSync(given, "utf8");
   assert.match(env, /^DECLARED=declared-value$/m);
-  assert.doesNotMatch(env, /ACCOUNT_KEY|kept-from-setup/);
+  assert.doesNotMatch(env, /ACCOUNT_KEY|kept-from-setup|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE/);
   assert.ok(!results.environment.includes("CHURN_ATTEMPT") && !results.environment.includes("CHURN_CHECK_ENV"));
   assert.equal(results.handedOver, true);
   assert.equal(existsSync(join(runDir, "codex-check-env.json")), false);
@@ -169,14 +169,28 @@ test("a Codex worker checks and deletes through the runtime's tools, and the che
 });
 
 /** The server alone, over a stand-in `churn`, with a role that may name only `unit`. */
-function server(t: TestContext, name: string) {
+function server(t: TestContext, name: string, ipc = false) {
   const runDir = join(root, name);
   const worktree = join(runDir, "wt");
   mkdirSync(worktree, { recursive: true });
   const churn = join(runDir, "churn");
   writeFileSync(
     churn,
-    `#!/bin/sh
+    ipc ? `#!${process.execPath}
+const fs = require('node:fs');
+const file = process.argv[4];
+fs.appendFileSync('runs', file + '\\n');
+if (file === 'short') { console.log('still running'); process.exit(0); }
+process.send({ type: 'check-in', name: 'unit', elapsedMs: 1000 });
+const timer = setInterval(() => {
+  if (fs.existsSync(file + '.release')) {
+    clearInterval(timer);
+    console.log(file === 'failure' ? 'failed output' : 'passed output');
+    process.exit(file === 'failure' ? 1 : 0);
+  }
+}, 20);
+process.on('SIGTERM', () => { fs.writeFileSync(file + '.ended', ''); process.exit(1); });
+` : `#!/bin/sh
 case "$3" in
   broken.ts) echo failed >&2; exit 1 ;;
   slow-*) trap 'touch "$3.ended"; exit 0' TERM; touch "$3.begun"; while :; do sleep 0.1; done ;;
@@ -238,6 +252,170 @@ test("a role that may name only some checks runs the bare form and those", optio
     const [isError, text] = await call(name, input);
     assert.ok(isError && !text.startsWith("ran"), `${name} ${JSON.stringify(input)}: ${text}`);
   }
+});
+
+test("running checks return their original result on a matching call", options, async (t) => {
+  const { answers, begin, inWorktree } = server(t, "notices", true);
+  const first = begin("held");
+  const notice = await until(() => answers.get(first), "running notice");
+  assert.match(notice.result.content[0].text, /still running.*same arguments/);
+  const follow = begin("held");
+  writeFileSync(inWorktree("held.release"), "");
+  const verdict = await until(() => answers.get(follow), "verdict");
+  assert.equal(verdict.result.isError, false);
+  assert.match(verdict.result.content[0].text, /passed output/);
+  assert.equal(readFileSync(inWorktree("runs"), "utf8"), "held\n");
+
+  const failed = begin("failure");
+  await until(() => answers.get(failed), "failure notice");
+  writeFileSync(inWorktree("failure.release"), "");
+  await until(() => readFileSync(inWorktree("runs"), "utf8").includes("failure"), "failure execution");
+  const retrieval = begin("failure");
+  const failure = await until(() => answers.get(retrieval), "failure verdict");
+  assert.equal(failure.result.isError, true);
+  assert.match(failure.result.content[0].text, /failed output/);
+
+  const short = begin("short");
+  const shortResult = await until(() => answers.get(short), "short verdict");
+  assert.equal(shortResult.result.content[0].text.trim(), "still running");
+});
+
+test("a running notice keeps the real check lock and test-line turn until its verdict", options, async (t) => {
+  const { runDir } = await codexLaunch("terra", "real-notice", { checks: ["typecheck"] });
+  const record = json(runDir, "attempt.json");
+  const release = join(root, "real-notice-release");
+  const started = join(root, "real-notice-started");
+  const count = join(root, "real-notice-runs");
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, testLine: true, layered: false,
+    commandCheckInMinutes: 0.005, checks: [{ name: "slow", timeoutMinutes: 1,
+      run: `echo ran >> '${count}'; touch '${started}'; while test ! -e '${release}'; do sleep 0.05; done` }] }));
+  writeFileSync(join(runDir, "codex-check-env.json"), JSON.stringify(process.env));
+  const module = fileURLToPath(new URL("../../src/codex-worker-actions.ts", import.meta.url));
+  const child = spawn(process.execPath, [module, join(CHURN_STATE_DIR!, "bin", "churn"), runDir],
+    { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => { writeFileSync(release, ""); child.kill("SIGKILL"); });
+  const answers = new Map<number, any>();
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    answers.set(message.id, message);
+  });
+  const call = (id: number) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call",
+    params: { name: "churn_check", arguments: {} } })}\n`);
+  call(1);
+  await until(() => existsSync(started), "real check starts");
+  const notice = await until(() => answers.get(1), "real check notice");
+  assert.match(notice.result.content[0].text, /still running.*same arguments/);
+  assert.equal(existsSync(join(runDir, "check.lock")), true);
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { timeout: 5_000 });
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM test_line WHERE order_id = ? AND granted = 1")
+      .get("t/real-notice")!.n, 1);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM proofs WHERE order_id = ? AND passed = 1")
+      .get("t/real-notice")!.n, 0);
+    call(2);
+    writeFileSync(release, "");
+    const verdict = await until(() => answers.get(2), "real check verdict");
+    assert.equal(verdict.result.isError, false, verdict.result.content[0].text);
+    assert.match(verdict.result.content[0].text, /slow passed/);
+    assert.equal(readFileSync(count, "utf8"), "ran\n");
+    assert.equal(existsSync(join(runDir, "check.lock")), false);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM test_line WHERE order_id = ?").get("t/real-notice")!.n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM proofs WHERE order_id = ? AND passed = 1")
+      .get("t/real-notice")!.n, 1);
+  } finally {
+    db.close();
+    child.stdin.end();
+  }
+});
+
+test("real multi-check calls report each executing command once and collect one verdict", options, async (t) => {
+  const { runDir } = await codexLaunch("terra", "real-multiple", { checks: ["typecheck"] });
+  const record = json(runDir, "attempt.json");
+  const first = join(root, "multiple-first");
+  const second = join(root, "multiple-second");
+  const count = join(root, "multiple-runs");
+  const command = (name: string, release: string) => ({ name, timeoutMinutes: 1,
+    run: `echo ${name} >> '${count}'; while test ! -e '${release}'; do sleep 0.05; done` });
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, testLine: true, layered: false,
+    commandCheckInMinutes: 0.005, checks: [command("first", first), command("second", second)] }));
+  writeFileSync(join(runDir, "codex-check-env.json"), JSON.stringify(process.env));
+  const module = fileURLToPath(new URL("../../src/codex-worker-actions.ts", import.meta.url));
+  const child = spawn(process.execPath, [module, join(CHURN_STATE_DIR!, "bin", "churn"), runDir],
+    { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => { writeFileSync(first, ""); writeFileSync(second, ""); child.kill("SIGKILL"); });
+  const answers = new Map<number, any>();
+  createInterface({ input: child.stdout }).on("line", (line) => { const message = JSON.parse(line); answers.set(message.id, message); });
+  const call = (id: number) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call",
+    params: { name: "churn_check", arguments: {} } })}\n`);
+  call(1);
+  assert.match((await until(() => answers.get(1), "first notice")).result.content[0].text, /first is still running/);
+  call(2);
+  writeFileSync(first, "");
+  assert.match((await until(() => answers.get(2), "second notice")).result.content[0].text, /second is still running/);
+  writeFileSync(second, "");
+  await until(() => !existsSync(join(runDir, "check.lock")), "multiple checks complete");
+  call(3);
+  const verdict = await until(() => answers.get(3), "collected verdict");
+  assert.equal(verdict.result.isError, false);
+  assert.match(verdict.result.content[0].text, /first passed[\s\S]*second passed/);
+  assert.equal(readFileSync(count, "utf8"), "first\nsecond\n");
+  child.stdin.end();
+});
+
+for (const mode of ["cancel", "disconnect"] as const) {
+  test(`a real check stopped by ${mode} releases its child and test-line turn`, options, async (t) => {
+    const slug = `real-${mode}`;
+    const { runDir } = await codexLaunch("terra", slug, { checks: ["typecheck"] });
+    const record = json(runDir, "attempt.json");
+    const started = join(root, `${slug}-started`);
+    const release = join(root, `${slug}-release`);
+    writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, testLine: true, layered: false,
+      commandCheckInMinutes: 0.005, checks: [{ name: "slow", timeoutMinutes: 1,
+        run: `echo $$ > '${started}'; while test ! -e '${release}'; do sleep 0.05; done` }] }));
+    writeFileSync(join(runDir, "codex-check-env.json"), JSON.stringify(process.env));
+    const module = fileURLToPath(new URL("../../src/codex-worker-actions.ts", import.meta.url));
+    const launch = () => spawn(process.execPath, [module, join(CHURN_STATE_DIR!, "bin", "churn"), runDir],
+      { stdio: ["pipe", "pipe", "inherit"] });
+    const child = launch();
+    t.after(() => { writeFileSync(release, ""); child.kill("SIGKILL"); });
+    const answers = new Map<number, any>();
+    createInterface({ input: child.stdout }).on("line", (line) => { const message = JSON.parse(line); answers.set(message.id, message); });
+    const call = (server: typeof child, id: number) => server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id,
+      method: "tools/call", params: { name: "churn_check", arguments: {} } })}\n`);
+    call(child, 1);
+    await until(() => answers.get(1), "notice before stop");
+    const pid = Number(readFileSync(started, "utf8"));
+    if (mode === "cancel") child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled",
+      params: { requestId: 1 } })}\n`);
+    else child.stdin.end();
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, "check child ends");
+    // A new turn sweeps the stopped invocation's stale ticket.
+    writeFileSync(release, "");
+    const next = launch();
+    t.after(() => next.kill("SIGKILL"));
+    const nextAnswers = new Map<number, any>();
+    createInterface({ input: next.stdout }).on("line", (line) => { const message = JSON.parse(line); nextAnswers.set(message.id, message); });
+    call(next, 2);
+    const verdict = await until(() => nextAnswers.get(2), "next check verdict");
+    assert.equal(verdict.result.isError, false, verdict.result.content[0].text);
+    const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { timeout: 5_000 });
+    try { assert.equal(db.prepare("SELECT count(*) AS n FROM test_line WHERE order_id = ?").get(`t/${slug}`)!.n, 0); }
+    finally { db.close(); next.stdin.end(); child.stdin.end(); }
+  });
+}
+
+test("cancellation and disconnect after a notice end the child", options, async (t) => {
+  const { child, answers, send, begin, inWorktree } = server(t, "notice-ended", true);
+  const cancelled = begin("cancelled");
+  await until(() => answers.get(cancelled), "notice before cancellation");
+  send("notifications/cancelled", { requestId: cancelled });
+  await until(() => existsSync(inWorktree("cancelled.ended")), "cancelled child");
+  const closed = begin("closed");
+  await until(() => answers.get(closed), "notice before disconnect");
+  const ended = once(child, "close");
+  child.stdin.end();
+  await ended;
+  await until(() => existsSync(inWorktree("closed.ended")), "disconnected child");
 });
 
 test("a cancelled call and a closed server end the command", options, async (t) => {

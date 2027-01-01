@@ -31,6 +31,8 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
   const changedOnly = name !== undefined && onlyNamed(name);
   if (changedOnly && !files.length) throw new Error(`name the files of ${name} that this order adds or changes`);
   const env: NodeJS.ProcessEnv = JSON.parse(checkEnv);
+  delete env.NODE_CHANNEL_FD;
+  delete env.NODE_CHANNEL_SERIALIZATION_MODE;
   await assertAttemptAdmitted(record);
 
   const paths = pathsOfRun(runDir);
@@ -70,7 +72,19 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       }
       // By tree, so that a run on other files leaves the log of a recorded pass.
       const logDir = join(runDir, "checks", tree.slice(0, 7));
-      const checkIn = record.harness === "claude-code" && record.commandCheckInMinutes !== undefined
+      const checkIn = record.harness === "codex" && record.commandCheckInMinutes !== undefined
+        ? {
+          minutes: record.commandCheckInMinutes,
+          notify: async (elapsedMs: number) => {
+            if (process.connected && process.send) {
+              await new Promise<void>((resolve) => {
+                try { process.send!({ type: "check-in", name: check.name, elapsedMs }, () => resolve()); }
+                catch { resolve(); }
+              });
+            }
+          },
+        }
+        : record.harness === "claude-code" && record.commandCheckInMinutes !== undefined
         ? {
           minutes: record.commandCheckInMinutes,
           notify: async (elapsedMs: number, signal: AbortSignal) => {
