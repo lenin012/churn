@@ -499,11 +499,14 @@ test("retries-20: a review after one that asked for changes gets that report and
   const { reviewed, run } = await station(t);
   run("implementer");
   const read = worktree.head;
-  assert.ok(!(await reviewed("changes_requested", report)).brief.includes(previous));
+  const first = await reviewed("changes_requested", report);
+  assert.ok(!first.brief.includes(previous));
+  assert.doesNotMatch(first.brief, /runtime rule takes precedence/);
   run("implementer");
   worktree.head = "a".repeat(40);
   world.fixDiff = "diff --git a/a.ts b/a.ts\n-mine\n+ours\n";
   const { brief } = await reviewed("changes_requested", "Another report.");
+  assert.match(brief, /runtime rule takes precedence/);
   assert.ok(brief.includes(previous) && brief.includes("reported `changes_requested`"), brief);
   assert.ok(brief.includes(`\n\`\`\`\`\n${report}\n\`\`\`\`\n`), brief);
   assert.ok(brief.includes(`The diff from \`${read}\` to \`${worktree.head}\`.`), brief);
@@ -522,13 +525,18 @@ for (const baseline of ["unknown", "gone"] as const) {
     const { db, reviewed, run } = await station(t);
     run("implementer");
     const read = worktree.head;
-    await reviewed("changes_requested", report);
+    const prior = await reviewed("changes_requested", report);
+    const finding = { id: "F1", file: "a.ts", startLine: 1, endLine: 1, kind: "other", required: true, text: "Needs a fix", state: "open" };
+    db.prepare("UPDATE attempts SET findings = ? WHERE attempt_id = ?").run(JSON.stringify([finding]), prior.id);
     run("implementer");
     worktree.head = "a".repeat(40);
     world.fixDiff = "+a guess\n";
     if (baseline === "gone") world.gone = [read];
     else db.prepare("UPDATE attempts SET base_commit = NULL").run();
-    const { brief } = await reviewed("approve");
+    const { brief, record } = await reviewed("approve");
+    assert.match(brief, /runtime rule takes precedence/);
+    assert.ok(brief.includes("Needs a fix"), brief);
+    assert.deepEqual(record.review!.findings!.earlier, [finding]);
     assert.ok(brief.includes(`\n${report}\n`), brief);
     assert.match(brief, /The fix diff is unavailable, .*Review the whole diff afresh\./);
     assert.equal(brief.includes("The commit that it read is not recorded."), baseline === "unknown");
@@ -542,9 +550,15 @@ test("retries-20: a review after an approval gets it only while a change that th
   const made = await station(t);
   const { db, orderId, reviewed, run } = made;
   run("implementer");
-  await reviewed("approve", report);
+  const prior = await reviewed("approve", report);
+  const finding = { id: "F1", file: "a.ts", startLine: 1, endLine: 1, kind: "other", required: false, text: "A prior note", state: "open" };
+  db.prepare("UPDATE attempts SET findings = ? WHERE attempt_id = ?").run(JSON.stringify([finding]), prior.id);
   assert.equal(previousReview(db, orderId), undefined);
-  assert.ok(!(await reviewed("approve", report)).brief.includes(previous));
+  const next = await reviewed("approve", report);
+  assert.ok(!next.brief.includes(previous) && !next.brief.includes("## The fix diff"), next.brief);
+  assert.match(next.brief, /runtime rule takes precedence/);
+  assert.ok(next.brief.includes("A prior note"), next.brief);
+  assert.deepEqual(next.record.review!.findings!.earlier, [finding]);
 
   sendBack(made, "Rename it.");
   run("implementer");
@@ -567,6 +581,7 @@ test("retries-20: another review of a one-order feature gets neither the report 
     assert.equal(previousReview(db, orderId), undefined);
     const { brief } = await reviewed("approve");
     assert.ok(!brief.includes(previous) && !brief.includes("## The fix diff") && !brief.includes(report), brief);
+    assert.doesNotMatch(brief, /runtime rule takes precedence/);
     assert.deepEqual(world.compared, []);
   }
 });

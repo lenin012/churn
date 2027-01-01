@@ -477,6 +477,7 @@ export async function launchAttempt(
     /** What a repeat review of a patch compares, and the run directory's copy of the patch that this one reads. */
     let proposal: { home: string; commit: string; tree: string; patch: string } | undefined;
     const previous = reviewing ? previousReview(db, orderId) : undefined;
+    const repeat = reviewing && !oneOrderFeature(db, orderId) && !!latestReview(db, orderId);
     // Without the commit there is no baseline, and none is guessed.
     const read = !reviewedPatch && previous?.commit ? await wtDriver.resolve(worktree.path, previous.commit) : undefined;
     let listed: ChangedFiles | undefined;
@@ -532,8 +533,8 @@ export async function launchAttempt(
       }
       // Also once a revision is done, so that a later review does not reject its work as outside the plan.
       if (revisions.length) sections.directions = ownerRevisionSection(revisions);
-      const earlier = previous ? earlierFindings(db, orderId) : [];
-      sections.findingsFormat = findingsSection(earlier);
+      const earlier = repeat ? earlierFindings(db, orderId) : [];
+      sections.findingsFormat = findingsSection(earlier, repeat);
       review = {
         ...(proposal
           ? { outcomes: patchReviewOutcomes, change: `home:${proposal.commit}:${proposal.tree}` }

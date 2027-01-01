@@ -135,12 +135,20 @@ test("the findings are read from the last json block that holds them, which leav
 });
 
 test("the section of a brief shows the open earlier findings, and only the ids of the fixed ones", () => {
-  const section = findingsSection([finding("F1"), finding("F2", { state: "fixed" })]);
+  const section = findingsSection([finding("F1"), finding("F2", { state: "fixed" })], true);
   assert.match(section, /^Before the outcome line, /);
   assert.ok(section.includes('"text": "text of F1"'), section);
   assert.ok(!section.includes("text of F2"), section);
   assert.match(section, /which are taken: F2\./);
   assert.doesNotMatch(section, /COMMIT/);
+  assert.match(section, /takes precedence over broader role guidance/);
+  assert.match(section, /unresolved earlier required finding/);
+  assert.match(section, /failure of a case explicitly named in the order including the owner's revisions/);
+  assert.match(section, /regression from pre-order behavior/);
+  assert.match(section, /Record every other new finding as a note\. Approve when no open required finding remains, even with notes/);
+  assert.match(section, /inspect the whole fix diff when available/);
+  assert.match(section, /apply the same rule while inspecting the whole change/);
+  assert.doesNotMatch(findingsSection([], false), /runtime rule takes precedence/);
 });
 
 test("what a scripted reviewer writes is valid, for an approval and for a carried rejection", () => {
