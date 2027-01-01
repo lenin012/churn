@@ -187,6 +187,9 @@ const refused: [string, string][] = [
   ["git --no-pager diff src ~/.codex", "holds a protected path"],
 ];
 
+const envExclusions = [".env", ".env.local", ".env.*.local", ".env.development", ".env.production", ".env.staging", ".env.test"]
+  .flatMap((name) => [`':(top,exclude,icase,glob)**/${name}'`, `':(top,exclude,icase,glob)**/${name}/**'`]).join(" ");
+
 test("Git grammar is enforced with and without a role allow", () => {
   const { worktree, mine } = linked();
   const id = "a".repeat(40);
@@ -199,8 +202,8 @@ test("Git grammar is enforced with and without a role allow", () => {
     "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
     "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
     "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^",
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- src",
-    "git --no-pager -c core.fsmonitor=false ls-files -- src",
+    `git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- src ${envExclusions}`,
+    `git --no-pager -c core.fsmonitor=false ls-files -- src ${envExclusions}`,
     "git --no-pager -c core.fsmonitor=false branch --list",
     "git --no-pager -c core.fsmonitor=false branch --show-current",
     "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD",
@@ -243,6 +246,26 @@ test("bare Git reads suggest safe commands", () => {
     assert.ok(!suggestion.includes("unsafe-operand"));
     assert.equal(call(suggestion), undefined, suggestion);
   }
+});
+
+test("Git ls-files requires fixed env exclusions for root reads", () => {
+  const { mine, worktree } = linked();
+  writeFileSync(join(worktree, "src/.env"), "synthetic");
+  writeFileSync(join(worktree, "src/deep/.ENV.test"), "synthetic");
+  const prefix = "git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files --";
+  const call = (command: string) => judge({ ...mine, allow: [] }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
+  assert.ok(call(prefix));
+  assert.equal(call("git ls-files"), `the command is not listed; try ${prefix} ${envExclusions}`);
+  assert.equal(call(`${prefix} ${envExclusions}`), undefined);
+  assert.equal(call(`${prefix} src ${envExclusions}`), undefined);
+  assert.ok(call(`${prefix} ${envExclusions} src`));
+  assert.ok(call(`${prefix} ${envExclusions.replace("icase,", "")}`));
+  assert.ok(call(`${prefix} ${envExclusions.replaceAll("top,", "")}`));
+  assert.ok(call(`${prefix} ':(exclude)other' ${envExclusions}`));
+  assert.ok(call(`${prefix} ${envExclusions.replaceAll("'", "")}`));
+  const nested = "git -C src --no-pager --no-optional-locks -c core.fsmonitor=false ls-files --";
+  assert.ok(call(`${nested} ../other ${envExclusions.replaceAll("top,", "")}`));
+  assert.equal(call(`${nested} ../other ${envExclusions}`), undefined);
 });
 
 test("generated literal diff accepts quoted brackets while retaining path checks", () => {
@@ -290,13 +313,13 @@ test("Git checks its effective directory and path operands", () => {
   for (const allow of [[], ["Bash(git *)"]]) {
     const call = (command: string, cwd = worktree, extra: Partial<HookRules> = {}) =>
       judge({ ...mine, allow, ...extra }, { tool_name: "Bash", tool_input: { command }, cwd });
-    assert.equal(call(`${prefix} a.ts`), undefined);
+    assert.equal(call(`${prefix} a.ts ${envExclusions}`), undefined);
     for (const command of [`${prefix} ../../outside/secret.txt`, `${prefix} ../out/secret.txt`, `${prefix} ':../x'`, `${prefix} *.ts`,
       "git -C ../outside --no-pager -c core.fsmonitor=false branch --list",
-      "git -C out --no-pager -c core.fsmonitor=false branch --list"]) assert.ok(call(command), command);
-    assert.ok(call(`${prefix} a.ts`, join(root, "outside")));
-    assert.ok(call(`${prefix} a.ts`, worktree, { protected: [join(worktree, "src/a.ts")] }));
-    assert.ok(call(`${prefix} a.ts`, worktree, { deny: ["Bash(git ls-files *)"] }));
+      "git -C out --no-pager -c core.fsmonitor=false branch --list"]) assert.ok(call(command.includes("ls-files") ? `${command} ${envExclusions}` : command), command);
+    assert.ok(call(`${prefix} a.ts ${envExclusions}`, join(root, "outside")));
+    assert.ok(call(`${prefix} a.ts ${envExclusions}`, worktree, { protected: [join(worktree, "src/a.ts")] }));
+    assert.ok(call(`${prefix} a.ts ${envExclusions}`, worktree, { deny: ["Bash(git ls-files *)"] }));
     assert.ok(call("git --no-pager show --no-textconv main:docs/rules-catalogue.md", join(worktree, "src"),
       { protected: [join(worktree, "docs/rules-catalogue.md")] }));
   }
@@ -350,7 +373,7 @@ test("Git status refuses a worktree holding a protected path", () => {
 test("Git ls-files refuses a cwd below a protected directory", () => {
   const { worktree, mine } = linked();
   mkdirSync(join(worktree, "other"));
-  const command = "git --no-pager -c core.fsmonitor=false ls-files --";
+  const command = `git --no-pager -c core.fsmonitor=false ls-files -- ${envExclusions}`;
   for (const allow of [[], ["Bash(git *)"]]) {
     const call = (cwd: string) => judge({ ...mine, allow, protected: [join(worktree, "src")] },
       { tool_name: "Bash", tool_input: { command }, cwd });

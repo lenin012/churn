@@ -321,6 +321,8 @@ const readers = new Set([
   "test", "[", "stat", "basename", "dirname", "realpath", "diff", "cmp", "cut", "tr", "cd",
 ]);
 const gitValueOptions = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
+const gitEnvExclusions = [".env", ".env.local", ".env.*.local", ".env.development", ".env.production", ".env.staging", ".env.test"]
+  .flatMap((name) => [`:(top,exclude,icase,glob)**/${name}`, `:(top,exclude,icase,glob)**/${name}/**`]);
 
 /** Recognized Git reads and the existing explicit role forms. */
 function gitRead(args: string[], allowed: boolean): boolean {
@@ -357,7 +359,7 @@ function gitRead(args: string[], allowed: boolean): boolean {
   if (sub === "show") return separator < 0 && rest.length === 4 && exact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && ref(rest[3]);
   if (sub === "rev-parse") return separator < 0 && rest.length === 2 && rest[0] === "--verify" && ref(rest[1]);
   if (sub === "merge-base") return separator < 0 && rest.length === 2 && rest.every(ref);
-  if (sub === "ls-files") return rest.length === 0 && separator >= 0;
+  if (sub === "ls-files") return rest.length === 0 && separator >= 0 && tail.length >= gitEnvExclusions.length && exact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions);
   if (sub === "branch") return separator < 0 && (exact(rest, ["--list"]) || exact(rest, ["--show-current"]));
   return false;
 }
@@ -369,7 +371,7 @@ const gitSuggestions: Record<string, string> = {
   show: "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
   "rev-parse": "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
   "merge-base": "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^",
-  "ls-files": "git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files --",
+  "ls-files": `git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
   branch: "git --no-pager -c core.fsmonitor=false branch --list",
 };
 
@@ -498,10 +500,11 @@ function judgeSimple(
     const gitWords = c < 0 ? words.slice(1) : [...words.slice(1, c + 1), ...words.slice(c + 3)];
     const gitArgs = gitWords.map((word) => word.value);
     if (gitRead(gitArgs, patterns(rules.allow, "Bash").some((rule) => rule.test(typed)))) {
+      if (plain[1] === "ls-files" && gitWords.slice(-gitEnvExclusions.length).some((word) => word.glob || word.unclear)) return "the git path is uncertain";
       const folder = gitDirectory(rules, cwd, c < 0 ? undefined : words[c + 2]);
       if (!folder) return "the git folder is outside the worktree or is not a directory";
       const separator = gitArgs.indexOf("--");
-      const operands = separator < 0 ? [] : gitWords.slice(separator + 1);
+      const operands = separator < 0 ? [] : gitWords.slice(separator + 1, plain[1] === "ls-files" ? -gitEnvExclusions.length : undefined);
       if (gitArgs.includes("main:docs/rules-catalogue.md")) {
         operands.push({ value: join(rules.worktree, "docs/rules-catalogue.md"), at: 0, glob: false, unclear: false });
       }
