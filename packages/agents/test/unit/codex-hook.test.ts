@@ -287,6 +287,18 @@ test("Git status, cached diff and show require env exclusions for implicit scope
   }
 });
 
+test("hardened Git show accepts only HEAD without a role allow", () => {
+  const { mine, worktree } = linked();
+  const call = (revision: string) => judge({ ...mine, allow: [] }, {
+    tool_name: "Bash",
+    tool_input: { command: `git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv ${revision} -- ${envExclusions}` },
+    cwd: worktree,
+  });
+  assert.equal(call("HEAD"), undefined);
+  assert.ok(call("a".repeat(40)));
+  assert.ok(call("HEAD^"));
+});
+
 test("generated literal diff accepts quoted brackets while retaining path checks", () => {
   const { worktree, mine } = linked();
   const id = "a".repeat(40);

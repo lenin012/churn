@@ -357,7 +357,7 @@ function gitRead(args: string[], allowed: boolean): boolean {
   }
   if (sub === "status") return noLocks && excluded && tail.length === gitEnvExclusions.length && exact(rest, ["--short", "--ignore-submodules=all"]);
   if (sub === "log") return exact(rest, ["--no-show-signature", "--oneline"]) && separator < 0;
-  if (sub === "show") return excluded && tail.length === gitEnvExclusions.length && rest.length === 4 && exact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && ref(rest[3]);
+  if (sub === "show") return excluded && tail.length === gitEnvExclusions.length && rest.length === 4 && exact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && rest[3] === "HEAD";
   if (sub === "rev-parse") return separator < 0 && rest.length === 2 && rest[0] === "--verify" && ref(rest[1]);
   if (sub === "merge-base") return separator < 0 && rest.length === 2 && rest.every(ref);
   if (sub === "ls-files") return rest.length === 0 && separator >= 0 && tail.length >= gitEnvExclusions.length && exact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions);
