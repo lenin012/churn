@@ -1,5 +1,7 @@
 // How the tests read a brief.
 import assert from "node:assert/strict";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { briefSections } from "@churn/journal";
 
 const reference: string[] = briefSections.slice(briefSections.findIndex(([id]) => id === "goal")).map(([, heading]) => heading);
@@ -27,6 +29,19 @@ export function assertLayout(brief: string, expected: string[]): void {
   assert.ok(brief.endsWith(`${contents}\n${texts.join("\n\n")}\n`), brief);
   const report = headings.indexOf("Report");
   assert.ok(report >= 0 && headings.every((heading, i) => !reference.includes(heading) || i > report), brief);
+}
+
+/** Each reference file that a brief names: that it names it once, and that it is a plain file of its run folder. */
+export function referencesOf(brief: string): { path: string; content: Buffer }[] {
+  const paths = [...brief.matchAll(/`(\/[^`\n]*\/references\/[^`\n]+)`/g)].map((match) => match[1]!);
+  assert.deepEqual(paths, [...new Set(paths)], brief);
+  return paths.map((path) => {
+    assert.ok(lstatSync(path).isFile(), path);
+    const run = realpathSync(dirname(dirname(path)));
+    assert.ok(existsSync(join(run, "brief.md")), path);
+    assert.equal(realpathSync(path), join(run, "references", basename(path)), path);
+    return { path, content: readFileSync(path) };
+  });
 }
 
 /** The text of a brief's section, up to the next `## ` line. */

@@ -15,7 +15,8 @@ import { type BriefSections, lastRunDir, type StatePaths, writeBrief, writeFileA
 import { wtDriver } from "@churn/wt";
 import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
-import { type ChangedFiles, changedFiles, changedFilesSection, omittedFilesSection, splitReviewDiff } from "./brief-diff.ts";
+import { type ChangedFiles, changedFiles, codeChangeSections, gitChangeSource, splitReviewDiff } from "./brief-diff.ts";
+import { briefFiles } from "./brief-files.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   adrNumbersOf, attemptByEvent, claimAttempt, type Db, earlierFindings, featureOf, homePatchOf, isStopped,
@@ -33,7 +34,7 @@ import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { type Finding, findingsSection } from "./review-findings.ts";
 import {
-  changeId, diffSection, featureSections, fixDiff, ownerRevisionSection, patchReviewOutcomes, patchSection,
+  changeId, featureSections, fixDiff, ownerRevisionSection, patchReviewOutcomes, patchSection,
   repeatReviewSection, reviewOutcomes, reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
@@ -418,6 +419,11 @@ export function workerChecks<C extends Check>(
   return { checks, named: selected.filter((name) => checks.some((check) => check.name === name)) };
 }
 
+/** Whether the brief bounds what it pastes and names files of the run folder (ADR 0151). */
+export function compactBrief(kind: string, reviewing: boolean, patch: unknown): boolean {
+  return !patch && (reviewing || kind === "verify");
+}
+
 /**
  * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
  * `not_started` and is thrown. Returns the terminal, or null if the owner stopped the attempt meanwhile.
@@ -529,6 +535,10 @@ export async function launchAttempt(
     let listed: ChangedFiles | undefined;
     /** The files whose patches a first review leaves out of its diff. */
     let omitted: ChangedFiles | undefined;
+    const files = compactBrief(role.kind, reviewing, patch) ? briefFiles(runDir) : undefined;
+    /** The diff since the commit that the previous review read, and what stands for it where it is not pasted. */
+    let fix: string | undefined;
+    let fixBody: string | undefined;
     if (reviewedPatch) {
       const { base: commit, proposed, tree } = reviewedPatch;
       if (!proposed || !tree) throw new Error(`cannot review ${orderId}: it has no proposed patch of the home`);
@@ -545,17 +555,29 @@ export async function launchAttempt(
       // A tester-fixer has its findings or failed checks, and a repeat review with a baseline has the earlier findings and
       // the fix: they open the files that they need. Every other review reads the whole diff.
       if (role.kind === "verify" || (previous?.findings && read)) listed = changedFiles(worktree.path, target, base);
-      const change: BriefSections = {};
-      if (listed) change.changedFiles = changedFilesSection(what, target, listed);
-      else {
-        let diff = await wtDriver.diff(worktree.path, target);
+      let diff: string | undefined;
+      if (!listed) {
+        diff = await wtDriver.diff(worktree.path, target);
         if (reviewing && !previous) {
           // The attempt's definition, so that the change under review cannot choose what is left out.
           ({ patch: diff, omitted } = splitReviewDiff(worktree.path, target, base, diff, definition.generatedPaths ?? []));
-          if (omitted) change.omittedFiles = omittedFilesSection(omitted);
         }
-        change.diff = diffSection(what, target, diff, Boolean(omitted));
       }
+      fix = read ? fixDiff(worktree.path, read, base) : undefined;
+      const shown = codeChangeSections(
+        {
+          what,
+          target,
+          listed,
+          patch: diff,
+          omitted,
+          fix: fix === undefined ? undefined : { from: read!, to: base, patch: fix },
+        },
+        gitChangeSource(worktree.path, target, base, read),
+        files,
+      );
+      const { change } = shown;
+      fixBody = shown.fix;
       if (feature) {
         const slices = feature.slices.map((slice) =>
           ({ ...slice, report: newestPassedReport(db, slice.orderId, implementers) }));
@@ -574,8 +596,8 @@ export async function launchAttempt(
         const diff = patchFixDiff({ ...proposal, earlier, read: tree }, runDir);
         Object.assign(sections, repeatReviewSection({ ...previous, commit: tree, head: proposal.tree, diff, patch: true }));
       } else if (previous) {
-        const diff = read ? fixDiff(worktree.path, read, base) : undefined;
-        Object.assign(sections, repeatReviewSection({ ...previous, head: base, diff, listed: Boolean(listed) }));
+        const listed = Boolean(sections.changedFiles);
+        Object.assign(sections, repeatReviewSection({ ...previous, head: base, diff: fix, listed, fixBody }));
       }
       // Also once a revision is done, so that a later review does not reject its work as outside the plan.
       if (revisions.length) sections.directions = ownerRevisionSection(revisions);
@@ -607,6 +629,7 @@ export async function launchAttempt(
     if (role.subagentModel && !briefSections.assignment?.includes(reminder)) {
       briefSections.assignment = [briefSections.assignment, reminder].filter(Boolean).join("\n\n");
     }
+    await files?.write();
     const briefPath = await writeBrief(runDir, {
       attemptId: id,
       sections: briefSections,
@@ -626,6 +649,7 @@ export async function launchAttempt(
       actionsServer: fileURLToPath(new URL("./codex-worker-actions.ts", import.meta.url)),
       home: factory.home,
       namesFilesOf: named.length ? named : undefined,
+      readFiles: files?.paths(),
       // A file with its own diff in the brief has no command.
       fileDiffs: fileDiffs && {
         from: fileDiffs.from,

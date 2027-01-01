@@ -1,0 +1,36 @@
+// The reference files of a run folder.
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { briefFiles } from "../../src/brief-files.ts";
+
+test("holds the files until they are written, byte for byte, in place of an earlier folder", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "brief-files-"));
+  const folder = join(runDir, "references");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "left-over.md"), "old\n");
+  const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x0a]);
+  const files = briefFiles(runDir);
+
+  const paths = [
+    files.add("patch", "change", bytes),
+    files.add("report", "a b/../*`c", "same\n"),
+    files.add("report", "a b/../*`c", "same\n"),
+    files.add("plan", "plan", "é\n"),
+    files.add("log", "check", ""),
+  ];
+  assert.deepEqual(paths, [
+    "01-change.patch", "02-a-b------c.md", "03-a-b------c.md", "04-plan.md", "05-check.log",
+  ].map((name) => join(folder, name)));
+  assert.deepEqual(files.paths(), paths);
+  assert.equal(existsSync(paths[0]!), false);
+
+  await files.write();
+  assert.deepEqual(readdirSync(folder).map((name) => join(folder, name)).sort(), paths);
+  assert.deepEqual(readFileSync(paths[0]!), bytes);
+  assert.equal(readFileSync(paths[3]!, "utf8"), "é\n");
+  assert.equal(statSync(folder).mode & 0o777, 0o700);
+  assert.equal(statSync(paths[0]!).mode & 0o777, 0o600);
+});
