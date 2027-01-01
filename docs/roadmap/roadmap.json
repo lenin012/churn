@@ -85,12 +85,12 @@
     },
     {
       "id": "cost-bash-sandbox-trial",
-      "title": "Find out whether Claude Code's Bash sandbox can be a read-only worker's boundary",
-      "stage": "running",
+      "title": "Claude Code's Bash sandbox as the boundary of a read-only worker",
+      "stage": "evaluate",
       "theme": "product",
       "kind": "evaluation",
       "estimate": "1 to 2 h",
-      "summary": "Running as the spike `churn/measure-claude-code-reviewer-search-fric`. Workers had 1,659 tool calls refused in 7 days, mostly shell searches that the text rules cannot allow safely.",
+      "summary": "The spike landed (`spikes/claude-bash-sandbox/REPORT.md`): the sandbox removed all 8 refused searches of 20, and denied 16 of 16 indirect reads and writes outside the worktree that the driver added. Adopting it for read-only roles is the owner's decision, with an ADR; native Read and write roles are open.",
       "detail": "Why it is here: each refusal is a model request that buys nothing. Why this estimate: six short reviewer sessions and a report. The indirect read and write checks are left out and still owed.",
       "sources": [
         {
