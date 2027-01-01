@@ -60,14 +60,11 @@ export function parseBacklog(snapshot: BacklogSnapshot): BacklogEntry[] {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = content(lines[i]!);
+    if (current && line.trim() && !/^\s/.test(line)) finish(i);
     const heading = /^##(?:\s+(.*?)\s*#*\s*)?$/.exec(line);
     if (heading) { finish(i); section = heading[1] ?? ""; continue; }
     if (/^###(?:\s|$)/.test(line)) { finish(i); continue; }
-    if (!/^\d+[.)](?:\s|$)/.test(line)) {
-      if (current && (/^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line) ||
-        (line.trim() && !/^\s/.test(line) && i > current.start + 1 && !content(lines[i - 1]!).trim()))) finish(i);
-      continue;
-    }
+    if (!/^\d+[.)](?:\s|$)/.test(line)) continue;
     finish(i);
     const entry = /^\d+\.\s+\*\*(.+?)\*\*(?:\s|$)/.exec(line);
     if (section === undefined || !entry) throw new Error(`${snapshot.path}:${i + 1}: malformed backlog entry`);
