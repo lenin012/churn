@@ -257,6 +257,7 @@ export function createClaudeCodeAdapter(env: NodeJS.ProcessEnv = process.env): A
       const brief = realpathSync(request.briefPath);
       const { role, sessionId, account } = request;
       const session = transcript(account, request.worktree, sessionId);
+      const env: Record<string, string> = role.subagentModel === undefined ? {} : { CLAUDE_CODE_SUBAGENT_MODEL: role.subagentModel };
       return {
         argv: [
           "claude",
@@ -269,7 +270,7 @@ export function createClaudeCodeAdapter(env: NodeJS.ProcessEnv = process.env): A
           "--",
           messages[session.exists ? request.message : "start"](brief),
         ],
-        env: {},
+        env,
         ...(session.path && { transcriptPath: session.path }),
       };
     },

@@ -36,7 +36,7 @@ export function executable(program: string, path = ""): string {
   return found;
 }
 
-type LaunchOptions = { account: string; secrets: string[]; harness?: string; promptCacheTtl?: "5m" | "1h" };
+type LaunchOptions = { account: string; secrets: string[]; harness?: string; promptCacheTtl?: "5m" | "1h"; env?: Record<string, string> };
 
 /** Claude Code's variables for the prompt cache lifetime, which a worker takes from its role alone (ADR 0108). */
 const CACHE_VARIABLES = [
@@ -200,6 +200,9 @@ export function launchEnvironment(
   }
   // Last, so that no account value or secret overrides it. A caller that names no harness is left as it is.
   if (!driver && options.harness === "claude-code") {
+    if (options.env?.CLAUDE_CODE_SUBAGENT_MODEL !== undefined) {
+      env.CLAUDE_CODE_SUBAGENT_MODEL = options.env.CLAUDE_CODE_SUBAGENT_MODEL;
+    }
     for (const name of CACHE_VARIABLES) delete env[name];
     if (options.promptCacheTtl === "5m") env.FORCE_PROMPT_CACHING_5M = "1";
     if (options.promptCacheTtl === "1h") {
