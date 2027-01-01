@@ -16,6 +16,11 @@ type WasteRecords = Pick<Records, "orders" | "attempts" | "attemptArtifacts" | "
   groups: WasteGroup[];
 };
 
+function orderEnd(order: Records["orders"][number], to: number) {
+  return order.state === "merged" ? Date.parse(order.mergedAt ?? "")
+    : order.state === "cancelled" ? Date.parse(order.updatedAt) : to;
+}
+
 export function wasteOf(found: WasteRecords[], from: number, to: number, card: PriceCard) {
   const orders = firstOfEach(found.flatMap((records) => records.orders), (order) => order.orderId);
   const attempts = firstOfEach(found.flatMap((records) => records.attempts), (attempt) => attempt.attemptId);
@@ -24,7 +29,8 @@ export function wasteOf(found: WasteRecords[], from: number, to: number, card: P
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const notices: { orderId: string; reason: string }[] = [];
   const unknown: { orderId: string; interval: Interval; reason: string }[] = [];
-  const coverage = firstOfEach(found.flatMap((records) => records.holdCoverage), (row) => row.orderId);
+  const coverage = found.flatMap((records) => records.holdCoverage.filter((row) =>
+    found.find((item) => item.orders.some((order) => order.orderId === row.orderId)) === records));
   for (const order of orders) {
     const since = coverage.find((row) => row.orderId === order.orderId)?.since;
     const boundary = since ? Date.parse(since) : NaN;
@@ -32,14 +38,18 @@ export function wasteOf(found: WasteRecords[], from: number, to: number, card: P
       reason: "historical hold coverage is incomplete" });
   }
   for (const group of histories) for (const attempt of group.attempts) {
-    if (!group.started.has(attempt.attemptId)) unknown.push({ orderId: attempt.orderId,
-      interval: [-Infinity, Infinity], reason: "historical owner blocks may be missing" });
+    if (!group.started.has(attempt.attemptId)) {
+      const end = Date.parse(attempt.endedAt ?? "");
+      const next = group.attempts.filter((row) => row.orderId === attempt.orderId && group.started.has(row.attemptId))
+        .map((row) => Date.parse(row.startedAt)).filter((start) => Number.isFinite(end) && start > end);
+      unknown.push({ orderId: attempt.orderId, interval: [-Infinity, next.length ? Math.min(...next) : Infinity],
+        reason: "historical owner blocks may be missing" });
+    }
   }
   const flags = [...commitFlags,
     ...gapFlagsOf(orders, attempts.filter((attempt) => {
       const order = orders.find((item) => item.orderId === attempt.orderId);
-      const terminal = order?.state === "merged" ? order.mergedAt : order?.state === "cancelled" ? order.updatedAt : null;
-      const end = order?.state === "merged" || order?.state === "cancelled" ? Date.parse(terminal ?? "") : to;
+      const end = order ? orderEnd(order, to) : to;
       return !(Date.parse(attempt.startedAt) >= end);
     }).map((attempt) => {
       const row = evidence.find((item) => item.attemptId === attempt.attemptId);
@@ -52,7 +62,9 @@ export function wasteOf(found: WasteRecords[], from: number, to: number, card: P
       ownerGates: histories.flatMap((group) => group.ownerGates),
       changes: histories.flatMap((group) => group.changes),
       events: histories.flatMap((group) => group.events),
-      holdIntervals: found.flatMap((records) => records.holdIntervals),
+      holdCoverage: coverage,
+      holdIntervals: found.flatMap((records) => records.holdIntervals.filter((hold) =>
+        found.find((item) => item.orders.some((order) => order.orderId === hold.orderId)) === records)),
     }, to, unknown), unknown, notices)];
   return { flags, notices };
 }
@@ -99,7 +111,8 @@ export function wasteFlagsOf(orders: Records["orders"], attempts: Attempt[], fro
     for (const attempt of sorted) {
       const end = attempt.endedAt === null ? NaN : Date.parse(attempt.endedAt);
       // A rebase onto a moved target can change the next base and make this miss a streak; never guess.
-      const head = attempt.headCommit ?? successors.get(attempt)?.baseCommit;
+      const successor = successors.get(attempt);
+      const head = attempt.headCommit ?? (successor && Date.parse(successor.startedAt) > end ? successor.baseCommit : null);
       if (Number.isFinite(end) && end >= from && end < to && attempt.baseCommit?.trim() &&
           head?.trim() && attempt.baseCommit === head) streak.push(attempt);
       else { emit(); streak = []; }
@@ -109,7 +122,7 @@ export function wasteFlagsOf(orders: Records["orders"], attempts: Attempt[], fro
   return findings;
 }
 
-export function ownerCoverageOf(records: Pick<Records, "ownerGates" | "changes" | "events" | "holdIntervals">, end: number,
+export function ownerCoverageOf(records: Pick<Records, "ownerGates" | "changes" | "events" | "holdIntervals"> & Partial<Pick<Records, "holdCoverage">>, end: number,
   unknown: { orderId: string; interval: Interval; reason: string }[] = []) {
   const coverage: { orderId: string; interval: Interval }[] = [];
   const add = (orderId: string, start: string, finish: string | null) => {
@@ -136,7 +149,9 @@ export function ownerCoverageOf(records: Pick<Records, "ownerGates" | "changes" 
   }
   for (const hold of records.holdIntervals) {
     if (hold.endKnown) add(hold.orderId, hold.startedAt, hold.endedAt);
-    else unknown.push({ orderId: hold.orderId, interval: [Date.parse(hold.startedAt), end], reason: "a hold's end is unknown" });
+    else unknown.push({ orderId: hold.orderId, interval: [Date.parse(hold.startedAt),
+      Math.min(end, Date.parse(records.holdCoverage?.find((row) => row.orderId === hold.orderId)?.since ?? "") || end)],
+      reason: "a hold's end is unknown" });
   }
   return coverage;
 }
@@ -153,9 +168,8 @@ export function gapFlagsOf(orders: Records["orders"], attempts: Attempt[], gates
     const own = attempts.filter((a) => a.orderId === order.orderId && a.result !== "not_started");
     const start = Date.parse(order.createdAt);
     if (Number.isFinite(start) && start >= to) continue;
-    const terminal = order.state === "merged" ? order.mergedAt : order.state === "cancelled" ? order.updatedAt : null;
     if (order.state === "cancelled" && own.some((a) => a.stoppedBy === "cancel")) { notice("the cancellation time is uncertain"); continue; }
-    const end = order.state === "merged" || order.state === "cancelled" ? Date.parse(terminal ?? "") : to;
+    const end = orderEnd(order, to);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) { notice("the order's time bounds are unknown or invalid"); continue; }
     const intervals: Interval[] = ownerCoverage.filter((row) => row.orderId === order.orderId).map((row) => row.interval);
     let uncertain = false;
@@ -205,7 +219,9 @@ export function wasteText(findings: (ReturnType<typeof wasteFlagsOf>[number] | R
     }
     const { usage, recordedTokens } = finding;
     const tokens = Object.entries(recordedTokens).map(([key, value]) => `${key}: ${count(value)}`).join(", ");
-    const price = usage.listPriceUsd === null ? "not recorded" : usdText(usage.listPriceUsd);
+    const subtotal = usage.listPriceUsdByKind && Object.values(usage.listPriceUsdByKind).reduce((sum, value) => sum + value, 0);
+    const price = usage.listPriceUsd !== null ? usdText(usage.listPriceUsd)
+      : subtotal !== null ? `${usdText(subtotal)} (partial)` : "not recorded";
     return `  - ${finding.orderId}, task ${finding.taskId}, role ${finding.role}: ${finding.streakLength} consecutive attempts with no new commit; recorded tokens${finding.partialTokens ? " (partial)" : ""}: ${tokens}; missing token runs: ${usage.missingTokenRuns}, lower-bound runs: ${usage.lowerBoundRuns}; USD API list-price equivalent: ${price}; unpriced runs: ${usage.unpricedRuns}; ${finding.remedy}`;
   })];
 }

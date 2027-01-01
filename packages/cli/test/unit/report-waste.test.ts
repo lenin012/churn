@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createOrder, openDb } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
-import { gapFlagsOf, ownerCoverageOf, recordedLaunch, wasteFlagsOf, wasteText } from "../../src/report-waste.ts";
+import { gapFlagsOf, ownerCoverageOf, recordedLaunch, wasteFlagsOf, wasteOf, wasteText } from "../../src/report-waste.ts";
 
 type Attempt = Parameters<typeof wasteFlagsOf>[1][number];
 type Order = Parameters<typeof wasteFlagsOf>[0][number];
@@ -55,6 +55,21 @@ test("effective holds exclude their recorded interval from handoff idle", () => 
   assert.equal(waitGap(records)[0]!.durationSeconds, 14400);
   records.holdIntervals[0]!.endedAt = null;
   assert.deepEqual(waitGap(records), []);
+});
+
+test("selected history bounds legacy uncertainty and ignores stale copies", () => {
+  const open = { ...order, state: "open", createdAt: waitAt(0) } as Order;
+  const rows = [attempt("old", 1, { taskId: "old", startedAt: waitAt(0), endedAt: waitAt(1) }),
+    attempt("a", 1, { taskId: "a", startedAt: waitAt(2), endedAt: waitAt(3) }),
+    attempt("b", 1, { taskId: "b", startedAt: waitAt(9), endedAt: waitAt(10) })];
+  const hold = { orderId: order.orderId, startedAt: waitAt(0), endedAt: null, endKnown: 0, heldBy: "owner", untilOrder: "target" };
+  const group = { key: "one", attempts: rows, gates: [], ownerGates: [], changes: [], events: [], started: new Set(["a", "b"]) };
+  const selected = { orders: [open], attempts: rows, attemptArtifacts: [], holdCoverage: [{ orderId: order.orderId, since: waitAt(2) }],
+    holdIntervals: [hold], groups: [group] };
+  const stale = { ...selected, holdIntervals: [{ ...hold, endKnown: 1 }], groups: [] };
+  const result = wasteOf([selected, stale], from, Date.parse(waitAt(10)), card);
+  assert.deepEqual(result.flags.filter((flag) => flag.kind === "inter_task_gap").map((flag) => flag.taskId), ["b"]);
+  assert.ok(result.notices.some((notice) => notice.reason === "historical owner blocks may be missing"));
 });
 
 test("unknown evidence excludes only affected handoffs from the threshold and advice", () => {
@@ -130,6 +145,7 @@ test("reports maximal streaks and their recorded usage and local price", () => {
   assert.equal(findings[0]!.usage.listPriceUsd, 28);
   assert.equal(findings[0]!.usage.lowerBoundRuns, 1);
   assert.equal(findings[1]!.usage.listPriceUsd, null);
+  assert.match(wasteText(findings).join("\n"), /USD API list-price equivalent: \$14\.00 \(partial\)/);
   assert.match(wasteText(findings).join("\n"), /Waste flags/);
   assert.match(wasteText(findings).join("\n"), /factory\/order, task task, role implementer/);
   assert.deepEqual(JSON.parse(JSON.stringify(findings)), findings);
@@ -160,6 +176,9 @@ test("infers missing heads only from the immediately next attempt of the order",
   assert.deepEqual(wasteFlagsOf([order], [failed("1", 1, { baseCommit: null }), rows[1]!, rows[2]!], from, to, card), []);
   assert.deepEqual(wasteFlagsOf([order], [failed("1", 1, { headCommit: "b" }), rows[1]!, rows[2]!], from, to, card), []);
   assert.deepEqual(wasteFlagsOf([order], [rows[0]!, rows[1]!, { ...rows[2]!, orderId: "another" }], from, to, card), []);
+  const overlapping = [failed("1", 1, { endedAt: waitAt(4) }), failed("2", 1, { startedAt: waitAt(2), endedAt: waitAt(5) }),
+    failed("3", 1, { startedAt: waitAt(3), endedAt: waitAt(6) })];
+  assert.deepEqual(wasteFlagsOf([order], overlapping, from, to, card), []);
 });
 
 test("report deduplicates state copies, isolates repositories, and leaves usage unchanged", () => {
@@ -334,5 +353,5 @@ test("waste text describes recorded, missing and partial evidence", () => {
     attempt("b", 2, { inputTokens: 0, outputTokens: 0 })], from, to, card);
   assert.match(wasteText(zero).join("\n"), /USD API list-price equivalent: \$0\.0000/);
   const partlyPriced = wasteFlagsOf([order], [attempt("a", 1), attempt("b", 2, { model: "unknown" })], from, to, card);
-  assert.match(wasteText(partlyPriced).join("\n"), /not recorded; unpriced runs: 1/);
+  assert.match(wasteText(partlyPriced).join("\n"), /\$14\.00 \(partial\); unpriced runs: 1/);
 });
