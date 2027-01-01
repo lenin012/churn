@@ -62,6 +62,7 @@ function git(args: string[]): string {
   if (command === "fetch" && world.failing.has("fetch")) throw new Error("the source has no such commit");
   if (command === "fetch" || command === "checkout") return "";
   if (command === "rev-parse") return `${commit}\n`;
+  if (command === "for-each-ref") return "";
   if (command === "status") return world.changed ? "?? left-over\n" : "";
   if (command === "merge-base") {
     world.ancestry();
@@ -133,10 +134,7 @@ const { backupDir, opens, restoreDatabase, rollBack, take } = await import("../.
 const { update: updateRuntime } = await import("../../src/release-update.ts");
 const { dbDirs } = await import("../../src/state.ts");
 
-const update = (options: Parameters<typeof updateRuntime>[0]) => updateRuntime(options, async (_source, rev) => {
-  assert.equal(rev, commit);
-  return { name: "unversioned", commit, annotation: null };
-});
+const update = updateRuntime;
 
 const release = (id: string, schema: string[]) => ({ id, commit: `commit-of-${id}`, schema });
 const taken = (id: string, schema: string[]) => ({ ...release(id, schema), takenAt: "2026-01-01T00:00:00.000Z" });

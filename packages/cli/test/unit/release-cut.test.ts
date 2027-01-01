@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequest, openDb } from "../../src/db.ts";
 import { cutRelease, releaseLandings } from "../../src/release-cut.ts";
 import { compareVersions, releaseTags, stableVersion } from "../../src/release-tags.ts";
@@ -16,6 +17,26 @@ test("stable tags are canonical and compare without numeric precision loss", () 
   assert.ok(compareVersions("v1.10.0", "v1.9.99") > 0);
 });
 
+const runCut = async (cut: typeof cutRelease, version: string, answers: string[], onPrompt?: (index: number) => void) => {
+  const input = new PassThrough();
+  const descriptor = Object.getOwnPropertyDescriptor(process, "stdin")!;
+  const write = process.stdout.write;
+  const log = console.log;
+  let prompt = 0;
+  let output = "";
+  Object.defineProperty(process, "stdin", { configurable: true, value: input });
+  console.log = (...args: unknown[]) => { output += `${args.join(" ")}\n`; };
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    output += String(chunk);
+    const index = prompt++;
+    onPrompt?.(index);
+    queueMicrotask(() => { if (index < answers.length) input.write(`${answers[index]}\n`); else input.end(); });
+    return true;
+  }) as typeof process.stdout.write;
+  try { await cut(version); return output; }
+  finally { process.stdout.write = write; console.log = log; Object.defineProperty(process, "stdin", descriptor); input.destroy(); }
+};
+
 test("cuts annotated releases from pinned Git history and leaves refs alone on refusal", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-cut-")));
   const repo = join(root, "source");
@@ -26,25 +47,7 @@ test("cuts annotated releases from pinned Git history and leaves refs alone on r
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const commit = (message: string) => { git("commit", "--allow-empty", "-qm", message); return git("rev-parse", "HEAD"); };
   const refs = () => git("for-each-ref", "--format=%(refname) %(objectname)", "refs/tags");
-  const run = async (version: string, answers: string[], onPrompt?: (index: number) => void) => {
-    const input = new PassThrough();
-    const descriptor = Object.getOwnPropertyDescriptor(process, "stdin")!;
-    const write = process.stdout.write;
-    const log = console.log;
-    let prompt = 0;
-    let output = "";
-    Object.defineProperty(process, "stdin", { configurable: true, value: input });
-    console.log = (...args: unknown[]) => { output += `${args.join(" ")}\n`; };
-    process.stdout.write = ((chunk: string | Uint8Array) => {
-      output += String(chunk);
-      const index = prompt++;
-      onPrompt?.(index);
-      queueMicrotask(() => { if (index < answers.length) input.write(`${answers[index]}\n`); else input.end(); });
-      return true;
-    }) as typeof process.stdout.write;
-    try { await cutRelease(version); return output; }
-    finally { process.stdout.write = write; console.log = log; Object.defineProperty(process, "stdin", descriptor); input.destroy(); }
-  };
+  const run = (version: string, answers: string[], onPrompt?: (index: number) => void) => runCut(cutRelease, version, answers, onPrompt);
   try {
     for (const name of names) delete process.env[name];
     process.env.CHURN_STATE_DIR = state;
@@ -114,6 +117,45 @@ test("cuts annotated releases from pinned Git history and leaves refs alone on r
     writeFileSync(dbPath, "not a database");
     await assert.rejects(run("v1.12.0", []), /cannot read release history.*churn\.sqlite/);
     assert.equal(refs(), unchanged);
+  } finally {
+    process.chdir(oldCwd);
+    for (const name of names) { if (oldEnv[name] === undefined) delete process.env[name]; else process.env[name] = oldEnv[name]; }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("first cut uses the executing checkout without selecting a runtime", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-first-cut-")));
+  const repo = join(root, "source");
+  const state = join(root, "state");
+  const oldCwd = process.cwd();
+  const names = ["CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "HC_SESSION", "CHURN_WORKER", "CHURN_CHECK", "CHURN_DRIVER", "CHURN_CONSOLE"];
+  const oldEnv = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  try {
+    for (const name of names) delete process.env[name];
+    Object.assign(process.env, { CHURN_STATE_DIR: state, CHURN_CONFIG_DIR: join(root, "config"), HC_SESSION: "test-first-cut" });
+    mkdirSync(repo);
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.invalid");
+    git("config", "tag.gpgSign", "false");
+    git("commit", "--allow-empty", "-qm", "baseline");
+    const target = git("rev-parse", "refs/heads/main");
+    const source = fileURLToPath(new URL("../../../../", import.meta.url));
+    mkdirSync(join(repo, "packages/cli"), { recursive: true });
+    cpSync(join(source, "packages/cli/src"), join(repo, "packages/cli/src"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), '{"type":"module"}');
+    symlinkSync(join(source, "node_modules"), join(repo, "node_modules"));
+    process.chdir(repo);
+    const selection = join(state, "releases", "current.json");
+    assert.equal(existsSync(selection), false);
+    const { cutRelease: bootstrap } = await import(pathToFileURL(join(repo, "packages/cli/src/release-cut.ts")).href);
+    await runCut(bootstrap, "v1.0.0", ["y"]);
+    assert.equal(git("cat-file", "-t", "refs/tags/v1.0.0"), "tag");
+    assert.equal(git("rev-parse", "refs/tags/v1.0.0^{}"), target);
+    assert.match(git("for-each-ref", "--format=%(contents)", "refs/tags/v1.0.0"), /There is no earlier release range/);
+    assert.equal(existsSync(selection), false);
   } finally {
     process.chdir(oldCwd);
     for (const name of names) { if (oldEnv[name] === undefined) delete process.env[name]; else process.env[name] = oldEnv[name]; }

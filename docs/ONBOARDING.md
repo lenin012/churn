@@ -495,9 +495,13 @@ churn update --commit <rev> --preview
 churn update --commit <rev>
 ```
 
-Plain update selects the highest numeric stable tag reachable from the local default-branch tip, which can be earlier than that tip. The command prints `candidate <version> <commit>` and any tag notes before proceeding. Preview prints the same candidate and notes without installing, checking or switching it. It cannot be combined with rollback or backup restore.
+Plain update chooses the highest numeric stable tag reachable from the local default-branch tip, which can be earlier than that tip. The command prints `candidate <version> <commit>` and any tag notes before proceeding. Preview prints the same candidate and notes without installing, checking, switching or recording a version. It cannot be combined with rollback or backup restore.
 
-`--commit` takes a commit, branch or tag of the source. If that commit has a stable tag, the candidate shows it; when several match, an explicitly named stable tag wins, otherwise the highest version does. A commit without a matching stable tag is shown as `unversioned`. Uncommitted changes are never taken. A real update runs every check declared by its candidate, even for an explicit or unversioned commit.
+With a runtime already selected, plain update switches only to a descendant of its commit ([ADR 0144](adr/0144-keep-plain-runtime-updates-forward-only.md)). If the candidate is an ancestor, Churn reports that the installation is ahead of the newest version and succeeds without switching. If the histories have diverged, it refuses and suggests `--commit <rev>`. It does not try a lower version. Use `--commit` to select a different commit explicitly, including an older or diverged one; the first update also has no ancestry restriction.
+
+If the candidate is already selected and that exact installed copy has no recorded version, a real update records its stable version once without preparing or switching a runtime. A later tag on the same commit does not replace that version, and another installed copy of the commit keeps its own metadata. `churn releases` shows the recorded version.
+
+`--commit` takes a commit, branch or tag of the source. If that commit has a stable tag, the candidate shows it; when several match, an explicitly named stable tag wins, otherwise the highest version does. A commit without a matching stable tag is shown as `unversioned`. Uncommitted changes are never taken. An update that prepares a new runtime runs every check declared by its candidate, even for an explicit or unversioned commit.
 
 **An update can wait** ([ADR 0109](adr/0109-serialize-release-and-periodic-checks.md), proposed). Active work still refuses it first, with `<operation> <id> of project <project> is active`. A periodic full run of the source project is not such work: the update installs its copy, and then, before its first check, prints this and waits for the whole run:
 

@@ -31,6 +31,7 @@ import { fullCheckStatus } from "./periodic-full-checks.ts";
 import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { assertCutOwner, cutRelease } from "./release-cut.ts";
+import { parseReleaseIntake, readReleaseArgs } from "./release-args.ts";
 import { leave } from "./release-guard.ts";
 import { definitionInfo } from "./release-prepare.ts";
 import { installedReleases, schemaOf } from "./release-state.ts";
@@ -225,19 +226,21 @@ async function main() {
     return;
   }
   const cut = only === "driver" ? argv.indexOf("--") : -1;
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseReleaseIntake((strict) => parseArgs({
+    strict: strict as true,
     args: cut < 0 ? argv : argv.slice(0, cut),
     allowPositionals: true,
     options: {
       ...cliOptions,
       ...(only === "driver" ? { harness: { type: "string" as const } } : {}),
     },
-  });
+  }));
   const [command, first, second] = positionals;
   // A worker reports in its last message, so it needs only its checks and a way to delete a file (ADRs 0033, 0045).
   if (process.env.CHURN_WORKER && command !== "check" && command !== "rm") {
     throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
   }
+  const releaseRoute = readReleaseArgs(positionals, values);
   const backlog = command === "curate" && first === "backlog";
   if (values.file !== undefined && (!backlog || !values.file.trim())) throw new Error(usage);
   if (backlog && (Object.keys(values).some((name) => name !== "file") ||
@@ -289,7 +292,7 @@ async function main() {
   }
   // Also before the marks are deleted below. Reading the choice is no switch.
   if (command === "worker-harness" && first) assertOwnerSwitches();
-  if (command === "release" && first === "cut" && positionals.length === 3) assertCutOwner();
+  if (releaseRoute?.kind === "cut") assertCutOwner();
   // The dashboard serves until it is stopped, and a full check is long and takes the guard again only for each of its
   // writes: neither may keep a switch waiting. An update is the switch.
   if (command === "dashboard" || command === "update" || command === "full-check") leave();
@@ -309,14 +312,14 @@ async function main() {
     await say(first, values["text-file"], values.key);
   } else if (command === "hold" && first && !second && values.until !== "") {
     await hold(first, values.until);
-  } else if (command === "releases" && positionals.length === 1 && !Object.keys(values).length) {
+  } else if (releaseRoute?.kind === "releases") {
     for (const release of installedReleases(resolve(statePaths(process.env).top))) {
       console.log(`${release.current ? "*" : " "} ${release.version ?? "unversioned"} ${release.commit} ${release.id} ${release.takenAt}`);
     }
-  } else if (command === "release" && first === "cut" && second && positionals.length === 3 && !Object.keys(values).length) {
-    await cutRelease(second);
-  } else if (command === "release" && first && positionals.length === 2) {
-    await release(first);
+  } else if (releaseRoute?.kind === "cut") {
+    await cutRelease(releaseRoute.version);
+  } else if (releaseRoute?.kind === "release") {
+    await release(releaseRoute.order);
   } else if (command === "cancel" && first && !second && Object.keys(values).every((name) => name === "yes")) {
     await cancel(first, { yes: values.yes });
   } else if (
@@ -417,13 +420,8 @@ async function main() {
     console.log(JSON.stringify(await definitionInfo()));
   } else if (command === "validate-definition" && !first && !Object.keys(values).length) {
     await validateDefinition();
-  } else if (
-    command === "update" && !first && Object.keys(values).every((name) => ofUpdate.includes(name)) &&
-    values.commit !== "" && !(values.rollback && values.commit !== undefined) &&
-    (values.rollback || !values["restore-backup"]) && !(values.preview && (values.rollback || values["restore-backup"]))
-  ) {
-    const { commit, rollback } = values;
-    await update({ commit, rollback, restoreBackup: values["restore-backup"], preview: values.preview });
+  } else if (releaseRoute?.kind === "update") {
+    await update(releaseRoute.options);
   } else if (command === "rm" && first && !second) {
     await rm(first);
   } else if (command === "reconcile") {

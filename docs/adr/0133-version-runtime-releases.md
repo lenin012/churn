@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2027-01-01
 - Supersedes: [0082](0082-installations-run-owner-selected-releases.md) in part, for the default update target only.
+- Changed in part by [0144](0144-keep-plain-runtime-updates-forward-only.md) (proposed), for the default target rule when a runtime is selected; it also clarifies one-time version recording.
 
 ## Context
 

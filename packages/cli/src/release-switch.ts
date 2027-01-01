@@ -89,6 +89,22 @@ function assertUnchanged(top: string, expected: Selection | undefined) {
   }
 }
 
+export function recordVersion(top: string, expected: Selection, version: string): Promise<void> {
+  return withSwitch(top, async () => {
+    assertUnchanged(top, expected);
+    if (expected.current.version !== undefined) return;
+    const current = { ...expected.current, version };
+    await writeSelection(top, {
+      ...expected,
+      current,
+      ...(expected.inventory === undefined ? {} : {
+        inventory: expected.inventory.map((entry) => entry.id === current.id && entry.version === undefined
+          ? { ...entry, version } : entry),
+      }),
+    });
+  });
+}
+
 /**
  * Selects `candidate`, unless the selection is no longer `expected`. Old release folders stay, because a client that
  * started earlier may still use files in one.

@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { parseArgs } from "node:util";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { statePaths } from "@churn/journal";
 import { migrations, openDb } from "../../src/db.ts";
 import { releaseTags, updateCandidate } from "../../src/release-tags.ts";
 import { forward, update } from "../../src/release-update.ts";
+import { parseReleaseIntake, readReleaseArgs } from "../../src/release-args.ts";
 import { installedReleases, mainOf, readSelection, releasesDir, runtimeDir, schemaOf, writeSelection } from "../../src/release-state.ts";
-import { rollBack, take } from "../../src/release-switch.ts";
+import { recordVersion, rollBack, take } from "../../src/release-switch.ts";
 import { enter, leave } from "../../src/release-guard.ts";
 
 test("preview before update does not create a guard", (t) => {
@@ -54,6 +57,9 @@ test("update candidates pin reachable stable tags and explicit commits", async (
   git("tag", "-f", "-a", "v1.0.0", first, "-m", "Release notes");
 
   const top = join(dir, "state");
+  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  Object.assign(process.env, { CHURN_STATE_DIR: top, CHURN_CONFIG_DIR: join(dir, "config"), HC_SESSION: "release-candidate-test" });
+  t.after(() => { for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   mkdirSync(releasesDir(top), { recursive: true });
   await writeSelection(top, { version: 1, source: dir, current: { id: "old", commit: tip, takenAt: "now", schema: [] }, previous: null, backup: null });
   const lines: string[] = [];
@@ -97,6 +103,109 @@ test("update candidates pin reachable stable tags and explicit commits", async (
   } finally {
     console.log = original;
   }
+});
+
+test("same-commit version is recorded once on the exact copy", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "release-version-"));
+  const top = join(dir, "state");
+  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  Object.assign(process.env, { CHURN_STATE_DIR: top, CHURN_CONFIG_DIR: join(dir, "config"), HC_SESSION: "release-version-test" });
+  t.after(() => { for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(dir, { recursive: true, force: true }); });
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Test"); git("config", "user.email", "test@example.com");
+  git("commit", "-q", "--allow-empty", "-m", "first");
+  const commit = git("rev-parse", "HEAD");
+  git("tag", "-a", "v1.0.0", "-m", "first notes");
+  const current = { id: "current", commit, takenAt: "now", schema: ["schema"] };
+  const other = { ...current, id: "other" };
+  const selection = { version: 1 as const, source: dir, current, previous: other, backup: "backup", inventory: [current, other] };
+  for (const id of ["current", "other"]) { const file = mainOf(runtimeDir(top, id)); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, "runtime"); }
+  await writeSelection(top, selection);
+  const shim = statePaths(process.env).churn;
+  mkdirSync(dirname(shim), { recursive: true }); writeFileSync(shim, "shim");
+  const file = join(releasesDir(top), "current.json");
+  const bytes = readFileSync(file, "utf8");
+  let calls = 0;
+  const ops = { assertQuiet() { calls++; }, async prepareRelease() { calls++; throw new Error("prepare"); }, async take() { calls++; throw new Error("take"); } };
+  const lines: string[] = []; const log = console.log;
+  console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
+  try {
+    await forward(top, undefined, true, ops);
+    assert.match(lines.join("\n"), /first notes/);
+    assert.equal(readFileSync(file, "utf8"), bytes);
+    await forward(top, undefined, false, ops);
+    assert.deepEqual(readSelection(top), { ...selection, current: { ...current, version: "v1.0.0" }, inventory: [{ ...current, version: "v1.0.0" }, other] });
+    assert.deepEqual(installedReleases(top).map(({ id, version }) => [id, version]), [["current", "v1.0.0"], ["other", undefined]]);
+    await assert.rejects(recordVersion(top, selection, "v2.0.0"), /another update ran meanwhile/);
+    git("tag", "v2.0.0");
+    const recorded = readFileSync(file, "utf8");
+    await forward(top, undefined, false, ops);
+    assert.equal(readFileSync(file, "utf8"), recorded);
+    assert.equal(readFileSync(shim, "utf8"), "shim");
+    assert.equal(calls, 0);
+    const legacy = { ...selection, inventory: undefined };
+    await writeSelection(top, legacy);
+    await recordVersion(top, readSelection(top)!, "v1.0.0");
+    assert.equal(readSelection(top)?.inventory, undefined);
+  } finally { console.log = log; }
+});
+
+test("plain update refuses older and diverged highest tags without fallback", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "release-ancestry-")); const top = join(dir, "state");
+  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION, CHURN_CHECK: process.env.CHURN_CHECK };
+  Object.assign(process.env, { CHURN_STATE_DIR: top, CHURN_CONFIG_DIR: join(dir, "config"), HC_SESSION: "release-ancestry-test" });
+  delete process.env.CHURN_CHECK;
+  t.after(() => { for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(dir, { recursive: true, force: true }); });
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main"); git("config", "user.name", "Test"); git("config", "user.email", "test@example.com");
+  git("commit", "-q", "--allow-empty", "-m", "base"); const base = git("rev-parse", "HEAD"); git("tag", "v9.0.0");
+  git("commit", "-q", "--allow-empty", "-m", "selected"); const selected = git("rev-parse", "HEAD");
+  git("commit", "-q", "--allow-empty", "-m", "descendant"); const descendant = git("rev-parse", "HEAD"); git("tag", "v1.0.0");
+  mkdirSync(releasesDir(top), { recursive: true });
+  await writeSelection(top, { version: 1, source: dir, current: { id: "old", commit: selected, takenAt: "now", schema: [] }, previous: null, backup: null });
+  const file = join(releasesDir(top), "current.json"); const bytes = readFileSync(file, "utf8");
+  let calls = 0; let prepared = ""; const taken: { id: string; commit: string; schema: string[]; version?: string }[] = [];
+  const ops = { assertQuiet() { calls++; }, async prepareRelease(_top: string, _source: string, commit: string) { calls++; prepared = commit; return { id: "new", commit, schema: [] }; }, async take(_top: string, candidate: { id: string; commit: string; schema: string[]; version?: string }) { calls++; taken.push(candidate); return undefined as never; } };
+  const lines: string[] = []; const log = console.log; console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
+  try {
+    let resumed = 0; await update({}, () => { resumed++; }, ops);
+    assert.equal(resumed, 0); assert.match(lines.join("\n"), /ahead of the newest version/);
+    assert.equal(readFileSync(file, "utf8"), bytes); assert.equal(calls, 0);
+    git("checkout", "-q", "-b", "side", base); git("commit", "-q", "--allow-empty", "-m", "side");
+    const side = git("rev-parse", "HEAD"); git("tag", "-f", "v9.0.0", side); git("tag", "-f", "v1.0.0", selected);
+    git("checkout", "-q", "main"); git("merge", "-q", "--no-ff", "side", "-m", "merge");
+    await assert.rejects(forward(top, undefined, false, ops), /diverged.*--commit/);
+    assert.equal(readFileSync(file, "utf8"), bytes); assert.equal(calls, 0);
+    await forward(top, base, false, ops); assert.equal(prepared, base);
+    assert.deepEqual(taken[0], { id: "new", commit: base, schema: [] });
+    git("tag", "-f", "v9.0.0", descendant);
+    await forward(top, undefined, false, ops); assert.equal(prepared, descendant);
+    assert.deepEqual(taken[1], { id: "new", commit: descendant, schema: [], version: "v9.0.0" });
+    await update({ commit: selected }, () => { resumed++; }, ops);
+    assert.equal(resumed, 0);
+    await update({ commit: selected }, () => { resumed++; }, ops);
+    assert.equal(resumed, 1);
+  } finally { console.log = log; }
+});
+
+test("first update resolves its source from the executing checkout", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "release-bootstrap-")); const top = join(dir, "state"); const cwd = process.cwd();
+  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  Object.assign(process.env, { CHURN_STATE_DIR: top, CHURN_CONFIG_DIR: join(dir, "config"), HC_SESSION: "release-bootstrap-test" });
+  t.after(() => { process.chdir(cwd); for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(dir, { recursive: true, force: true }); });
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main"); git("config", "user.name", "Test"); git("config", "user.email", "test@example.com");
+  git("commit", "-q", "--allow-empty", "-m", "first"); const commit = git("rev-parse", "HEAD"); git("tag", "v1.0.0");
+  const root = fileURLToPath(new URL("../../../../", import.meta.url));
+  mkdirSync(join(dir, "packages/cli"), { recursive: true }); cpSync(join(root, "packages/cli/src"), join(dir, "packages/cli/src"), { recursive: true });
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
+  process.chdir(dir);
+  const { forward: bootstrap } = await import(pathToFileURL(join(dir, "packages/cli/src/release-update.ts")).href);
+  let took = "";
+  await bootstrap(top, undefined, false, { assertQuiet() {}, async prepareRelease(_top: string, source: string, found: string) { assert.equal(source, realpathSync(dir)); assert.equal(found, commit); return { id: "new", commit: found, schema: [] }; }, async take(_top: string, candidate: { version?: string }) { took = candidate.version ?? ""; return undefined as never; } });
+  assert.equal(took, "v1.0.0");
 });
 
 test("selected copies survive switches and rollback restores only incompatible databases", async (t) => {
@@ -166,19 +275,25 @@ test("selected copies survive switches and rollback restores only incompatible d
   assert.equal(installedReleases(top).find(({ id }) => id === "failed")?.current, true);
 });
 
-test("preview refuses rollback and restore combinations", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "release-flags-"));
-  const before = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION,
-    CHURN_CHECK: process.env.CHURN_CHECK, CHURN_WORKER: process.env.CHURN_WORKER, CHURN_DRIVER: process.env.CHURN_DRIVER, CHURN_CONSOLE: process.env.CHURN_CONSOLE };
-  Object.assign(process.env, { CHURN_STATE_DIR: join(dir, "state"), CHURN_CONFIG_DIR: join(dir, "config"), HC_SESSION: "release-test" });
-  for (const name of ["CHURN_CHECK", "CHURN_WORKER", "CHURN_DRIVER", "CHURN_CONSOLE"]) delete process.env[name];
-  t.after(() => {
-    for (const [name, value] of Object.entries(before)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-    rmSync(dir, { recursive: true, force: true });
-  });
-  await assert.rejects(update({ preview: true, rollback: true }), /--preview cannot/);
-  await assert.rejects(update({ preview: true, restoreBackup: true }), /--preview cannot/);
+test("malformed release cuts are reserved", () => {
+  for (const positionals of [["release", "cut"], ["release", "cut", "v1.0.0", "extra"], ["release", "cut", " "]]) {
+    assert.throws(() => readReleaseArgs(positionals, {}), /^Error: usage: churn release cut <version>$/);
+  }
+  assert.throws(() => readReleaseArgs(["release", "cut", "v1.0.0"], { yes: true }), /usage: churn release cut <version>/);
+  const args = ["release", "--yes", "cut", "v1.0.0", "extra", "--unknown"];
+  assert.throws(() => parseReleaseIntake((strict) => parseArgs({ args, strict, allowPositionals: true, options: { yes: { type: "boolean" } } })), /^Error: usage: churn release cut <version>$/);
+});
+
+test("release routes and preview option rules", () => {
+  assert.deepEqual(readReleaseArgs(["release", "cut", "v1.0.0"], {}), { kind: "cut", version: "v1.0.0" });
+  assert.deepEqual(readReleaseArgs(["release", "factory/cut"], {}), { kind: "release", order: "factory/cut" });
+  assert.deepEqual(readReleaseArgs(["releases"], {}), { kind: "releases" });
+  assert.deepEqual(readReleaseArgs(["update"], { preview: true }), { kind: "update", options: {
+    commit: undefined, rollback: undefined, restoreBackup: undefined, preview: true,
+  } });
+  assert.deepEqual(readReleaseArgs(["update"], { preview: true, commit: "abc" }), { kind: "update", options: {
+    commit: "abc", rollback: undefined, restoreBackup: undefined, preview: true,
+  } });
+  assert.equal(readReleaseArgs(["update"], { preview: true, rollback: true }), undefined);
+  assert.equal(readReleaseArgs(["update"], { preview: true, "restore-backup": true }), undefined);
 });

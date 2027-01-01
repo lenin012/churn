@@ -265,7 +265,8 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0132](0132-project-wide-driver-delegation.md) | Project-wide driver delegation | proposed |
 | [0128](0128-store-agent-feedback-with-attempts.md) | Store optional agent feedback separately and show it in the production report | proposed |
 | [0134](0134-codex-check-progress.md) | Codex check calls return bounded progress and collect one verdict | proposed |
-| [0133](0133-version-runtime-releases.md) | Version runtime releases and carry their notes in tags | proposed |
+| [0133](0133-version-runtime-releases.md) | Version runtime releases and carry their notes in tags (0144 changes the default target rule for selected installations) | proposed |
+| [0144](0144-keep-plain-runtime-updates-forward-only.md) | Keep plain runtime updates forward-only and record a copy's first version once | proposed |
 | [0135](0135-start-each-foreman-wake-with-a-fresh-session.md) | Start each foreman wake with a fresh session | proposed |
 | [0138](0138-limit-repeat-review-findings.md) | Limit what a repeat review can require | proposed |
 | [0137](0137-resume-orders-after-an-owner-reply.md) | Resume orders after a qualifying reply | proposed |
