@@ -393,7 +393,7 @@ const unsettled = (orderId: string) => rows(`SELECT 1 FROM events WHERE order_id
 const stateOf = (orderId: string) => withDb((db) => orderById(db, orderId).state);
 
 /** A brief whose stub worker does this and reports done. */
-const stubBrief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;
+const stubBrief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nCOMMIT: test: write cancellation fixture\\nOUTCOME: done"].join("\n")}`;
 const startOne = (brief: string): Call[] => [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]];
 
 function textFile(name: string, text: string) {

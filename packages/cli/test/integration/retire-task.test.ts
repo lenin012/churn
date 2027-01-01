@@ -304,7 +304,7 @@ test("after the owner retires a superseded task, a real review and the checks la
     model.scripts.retire = (prompt) => {
       const ended = /\nEvent: attempt retire\/(\w+\/\d+)/.exec(prompt)?.[1];
       if (ended === "implementer/1") {
-        return [add("implementer", "Do.\n\nstub:\nwrite fixed yes\nwrite one yes\nsay OUTCOME: done"), startTask(2)];
+        return [add("implementer", "Do.\n\nstub:\nwrite fixed yes\nwrite one yes\nsay COMMIT: test: add fixed and one files\\nOUTCOME: done"), startTask(2)];
       }
       if (ended === "implementer/2") return [reviewing, ["merge", {}], ["block", { reason: "task 1 is superseded" }]];
       if (ended === "reviewer/1") {
@@ -399,7 +399,7 @@ test("after the owner retires a superseded task, a real review and the checks la
 
 test("retiring a task of a manual order emits no event and starts no wake", { timeout: TEST_LIMIT_MS }, async () => {
   await finished(started("implementer", "manual", "say OUTCOME: failed").terminal);
-  await finished(started("implementer", "manual", "write fixed yes\nsay OUTCOME: done").terminal);
+  await finished(started("implementer", "manual", "write fixed yes\nsay COMMIT: test: add fixed file\\nOUTCOME: done").terminal);
 
   const retirement = churn(["retire-task", "t/manual", "1", "--reason", "superseded"]);
   assert.equal(retirement.status, 0, retirement.stderr);

@@ -67,7 +67,7 @@ const settled = (orderId: string) =>
 // First, because a task that a later test leaves running would hold the only worker.
 test("a queued start of an order that was made to wait happens after the merge", { timeout: 120_000 }, async () => {
   const start = (slug: string) => {
-    const brief = `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nOUTCOME: done`;
+    const brief = `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nCOMMIT: test: add ${slug} marker\\nOUTCOME: done`;
     model.scripts[slug] = (prompt) =>
       prompt.includes("a new work order")
         ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]

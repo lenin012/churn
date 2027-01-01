@@ -285,7 +285,7 @@ test("a stop ends the agent of a killed wrapper before the task is free", option
 });
 
 test("a stop after the report ends the check, and gives no proof and no event", options, async () => {
-  const script = "write a.txt x\nsay Done.\\nOUTCOME: done";
+  const script = "write a.txt x\nsay Done.\\nCOMMIT: test: add a.txt\\nOUTCOME: done";
   const { db, id, runDir, launch, state } = claimed("proving", { script, checks: ["waits"] });
   assert.ok(await launch());
   const group = await until(

@@ -298,7 +298,7 @@ if (argv[0] === "-p") {
     fs.writeFileSync("fixed", "yes");
     const dir = path.join(process.env.HOME, ".claude/projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
     fs.mkdirSync(dir, { recursive: true });
-    const message = { id: "m", content: [{ type: "text", text: "Did it.\\nOUTCOME: done" }] };
+    const message = { id: "m", content: [{ type: "text", text: "Did it.\\nCOMMIT: test: add fixed file\\nOUTCOME: done" }] };
     fs.writeFileSync(path.join(dir, after("--session-id") + ".jsonl"), JSON.stringify({ type: "assistant", message }) + "\\n");
   })();
 }
@@ -379,7 +379,7 @@ test("at 96% a direct start is refused and the foreman's is queued, and an ungat
   await assertQueued("held");
   assert.equal(queuedRow("held").allowance_key, JSON.stringify(["claude", "personal", "sonnet"]));
 
-  const free = started("stubbed", "free", "write fixed yes\nsay Did it.\\nOUTCOME: done");
+  const free = started("stubbed", "free", "write fixed yes\nsay Did it.\\nCOMMIT: test: add fixed file\\nOUTCOME: done");
   await finished(free.terminal);
   assert.equal(attemptsOf("free")[0].result, "reported");
   assert.equal(launches(), "");
@@ -430,7 +430,7 @@ test("a newer eligible start passes a held or slow one, but not its dependencies
   usage(96);
   await handIn("newest");
   const release = join(root, "busy.release");
-  const busy = started("stubbed", "busy", `wait ${release}\nwrite fixed yes\nsay Did it.\\nOUTCOME: done`);
+  const busy = started("stubbed", "busy", `wait ${release}\nwrite fixed yes\nsay Did it.\\nCOMMIT: test: add fixed file\\nOUTCOME: done`);
   try {
     usage(10, 85);
     run();

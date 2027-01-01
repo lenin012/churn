@@ -22,7 +22,7 @@ const options = { timeout: TEST_LIMIT_MS };
 
 // Each worker also writes a file of its own, so that every order has a commit to merge.
 const startsOne = (slug: string) => (prompt: string): Call[] => {
-  const brief = `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nOUTCOME: done`;
+  const brief = `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nCOMMIT: test: add ${slug} marker\\nOUTCOME: done`;
   return prompt.includes("a new work order")
     ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]
     : [];

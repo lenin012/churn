@@ -36,7 +36,8 @@ const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 const options = { timeout: TEST_LIMIT_MS };
 
 /** A brief whose stub worker does this and reports done. */
-const brief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;
+const brief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, lines.some((line) => line.startsWith("write "))
+  ? "say Did it.\\nCOMMIT: test: write worker fixture\\nOUTCOME: done" : "say Did it.\\nOUTCOME: done"].join("\n")}`;
 const add = (role: string, text: string): Call => ["add_task", { role, brief: text }];
 const startTask = (task: number): Call => ["start_attempt", { task }];
 
@@ -148,7 +149,7 @@ test("a planned order runs the planner, then each implementer task in order", op
 });
 
 test("a failed check leads to a second attempt that is told why", options, async () => {
-  const script = "Do it.\n\nstub implementer/1:\nsay First.\\nOUTCOME: done\nstub implementer/2:\nwrite fixed yes\nsay Second.\\nOUTCOME: done";
+  const script = "Do it.\n\nstub implementer/1:\nsay First.\\nOUTCOME: done\nstub implementer/2:\nwrite fixed yes\nsay Second.\\nCOMMIT: fix: repair the failed check\\nOUTCOME: done";
   model.scripts.twice = (prompt) => {
     if (prompt.includes("a new work order")) return [add("implementer", script), startTask(1)];
     return prompt.includes("Task 1 is now failed") ? [["start_attempt", { task: 1, note: "Try the other way." }]] : [];
@@ -158,6 +159,9 @@ test("a failed check leads to a second attempt that is told why", options, async
 
   assert.deepEqual(tasks("twice"), ["implementer passed"], wakeLog("twice"));
   const [first, second] = attempts("twice");
+  const subject = spawnSync("git", ["log", "-1", "--format=%s"], { cwd: `${repo}.churn-twice`, encoding: "utf8" });
+  assert.equal(subject.status, 0, subject.stderr);
+  assert.equal(subject.stdout.trim(), "fix: repair the failed check");
   assert.doesNotMatch(readFileSync(join(first.run_dir, "brief.md"), "utf8"), /MISSING-FIXED-FILE/);
   const told = readFileSync(join(second.run_dir, "brief.md"), "utf8");
   assert.match(told, /## Note\n\nTry the other way\./);
@@ -457,7 +461,7 @@ test("a worker that cannot be started blocks the order", options, async () => {
 });
 
 test("a worker that exits before work spends no attempt, and waits for the owner", options, async () => {
-  const script = "Do it.\n\nstub implementer/1:\nexit 3\nstub implementer/2:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
+  const script = "Do it.\n\nstub implementer/1:\nexit 3\nstub implementer/2:\nwrite fixed yes\nsay Did it.\\nCOMMIT: test: add fixed file\\nOUTCOME: done";
   model.scripts.unbegun = (prompt) => {
     if (prompt.includes("a new work order")) return [add("implementer", script), startTask(1)];
     return prompt.includes("the owner says") ? [startTask(1)] : [];

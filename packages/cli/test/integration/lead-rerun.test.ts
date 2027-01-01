@@ -37,7 +37,7 @@ function answer(prompt: string, waits: Record<string, string[]> = {}): Call[] {
 }
 
 // Each worker also writes a file of its own, so that every order has a commit to merge.
-const briefOf = (slug: string) => `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nOUTCOME: done`;
+const briefOf = (slug: string) => `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nCOMMIT: test: add ${slug} marker\\nOUTCOME: done`;
 const startsOne = (slug: string) => (prompt: string): Call[] =>
   prompt.includes("a new work order")
     ? [["add_task", { role: "implementer", brief: briefOf(slug) }], ["start_attempt", { task: 1 }]]

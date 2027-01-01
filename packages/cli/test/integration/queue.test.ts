@@ -24,7 +24,7 @@ makeRepo(files);
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 const options = { timeout: 120_000 };
 
-const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
+const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nCOMMIT: test: add fixed file\\nOUTCOME: done";
 const firstStart = (note?: string): Call[] => [
   ["add_task", { role: "implementer", brief }],
   ["start_attempt", { task: 1, note }],
@@ -296,7 +296,7 @@ test("churn reconcile wakes an open order with an unhandled event, unless it is 
     const guarded = create("guarded");
     release = lock(join(PROJECT_STATE_DIR, "orders/guarded/wake.lock"));
     create("after-guarded", [guarded.orderId]);
-    const { terminal } = started("implementer", "by-hand", "write fixed yes\nsay Did it.\\nOUTCOME: done");
+    const { terminal } = started("implementer", "by-hand", "write fixed yes\nsay Did it.\\nCOMMIT: test: add fixed file\\nOUTCOME: done");
     await finished(terminal);
 
     const result = churn(["reconcile"]);

@@ -60,7 +60,7 @@ async function merge(slug: string) {
 
 /** Merges an order whose one stub worker has passed. */
 async function mergeStubOrder(slug: string) {
-  const { terminal } = started("implementer", slug, `write fixed ${slug}\nsay Did it.\\nCOMMIT: add ${slug}\\nOUTCOME: done`);
+  const { terminal } = started("implementer", slug, `write fixed ${slug}\nsay Did it.\\nCOMMIT: test: add ${slug}\\nOUTCOME: done`);
   await finished(terminal);
   await hc.rm(terminal);
   await merge(slug);
@@ -69,7 +69,7 @@ async function mergeStubOrder(slug: string) {
 
 test("a merged order's page is written from the order's repository", options, async () => {
   writeFileSync(marker, "");
-  const script = "Do it.\n\nstub implementer/1:\nsay First.\\nOUTCOME: done\nstub implementer/2:\nwrite fixed yes\nsay Second.\\nOUTCOME: done";
+  const script = "Do it.\n\nstub implementer/1:\nsay First.\\nOUTCOME: done\nstub implementer/2:\nwrite fixed yes\nsay Second.\\nCOMMIT: fix: add fixed file\\nOUTCOME: done";
   model.scripts["tried-twice"] = (prompt): Call[] => {
     if (prompt.includes("a new work order")) {
       return [["add_task", { role: "implementer", brief: script }], ["start_attempt", { task: 1 }]];
