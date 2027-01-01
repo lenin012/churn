@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
@@ -385,6 +386,20 @@ function gitPaths(cwd: string, word: string): string[] {
   return [resolve(cwd, word), reached(cwd, word)];
 }
 
+type TreeMetadata = (folder: string, commit: string, path: string, expected: string) => "file" | "absent" | "unavailable";
+
+const treeMetadata: TreeMetadata = (folder, commit, path, expected) => {
+  const result = spawnSync("git", ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "ls-tree", "-z", "--full-name", commit, "--", path],
+    { cwd: folder, timeout: 5000, maxBuffer: 1024 * 1024 });
+  if (result.error || result.status !== 0) return "unavailable";
+  const output = result.stdout;
+  if (output.length === 0) return "absent";
+  const decoded = output.toString("utf8");
+  if (!Buffer.from(decoded).equals(output)) return "unavailable";
+  const match = /^(100644|100755|120000) blob (?:[0-9a-f]{40}|[0-9a-f]{64})\t([^\0]+)\0$/.exec(decoded);
+  return match && match[2] === expected ? "file" : "unavailable";
+};
+
 function gitDirectory(rules: HookRules, cwd: string, word?: Word): string | undefined {
   try {
     const base = realpathSync(cwd);
@@ -441,6 +456,7 @@ function judgeSimple(
   command: string,
   simple: Simple,
   last: boolean,
+  metadata: TreeMetadata,
 ): string | undefined {
   const { words, targets, end } = simple;
   for (const target of targets) {
@@ -457,11 +473,11 @@ function judgeSimple(
     if (args[0].startsWith("-") || args[0].includes("=")) {
       return "a wrapper may not take options or assignments";
     }
-    return judgeSimple(rules, cwd, command, { words: words.slice(1), targets, start: words[1].at, end }, last);
+    return judgeSimple(rules, cwd, command, { words: words.slice(1), targets, start: words[1].at, end }, last, metadata);
   }
   if (shells.has(name)) {
     if (args.length !== 2 || (args[0] !== "-c" && args[0] !== "-lc")) return "a shell may only run one command string";
-    return judgeCommand(rules, cwd, args[1]);
+    return judgeCommand(rules, cwd, args[1], metadata);
   }
   if (refused.has(name)) return "the program is never allowed";
   // The paths of a later command would be read from another folder than the one they are judged in.
@@ -521,6 +537,12 @@ function judgeSimple(
       if (folders.some(
         (path) => rules.protected.some((entry) => holds(path, entry)),
       )) return "it reads a folder that holds a protected path";
+      if (gitArgs[1] === "--literal-pathspecs") {
+        const path = operands[0].value;
+        const expected = relative(rules.worktree, resolve(folder, path));
+        const entries = [gitArgs[9], gitArgs[10]].map((commit) => metadata(folder, commit, path, expected));
+        if (entries.includes("unavailable") || entries.every((entry) => entry === "absent")) return "the git file metadata is unavailable";
+      }
       return undefined;
     }
   }
@@ -547,11 +569,11 @@ function judgeSimple(
   return reads(first, args) ? undefined : "the command is not listed";
 }
 
-function judgeCommand(rules: HookRules, cwd: string, command: string): string | undefined {
+function judgeCommand(rules: HookRules, cwd: string, command: string, metadata: TreeMetadata): string | undefined {
   const commands = split(command);
   if (typeof commands === "string") return commands;
   for (const [i, simple] of commands.entries()) {
-    const problem = judgeSimple(rules, cwd, command, simple, i === commands.length - 1);
+    const problem = judgeSimple(rules, cwd, command, simple, i === commands.length - 1, metadata);
     if (problem) return problem;
   }
   return undefined;
@@ -578,7 +600,7 @@ function judgePatch(rules: HookRules, cwd: string, input: Record<string, unknown
 }
 
 /** Why the tool call that Codex describes to its hook is refused, or nothing if it may run. */
-export function judge(rules: HookRules, input: any): string | undefined {
+export function judge(rules: HookRules, input: any, metadata: TreeMetadata = treeMetadata): string | undefined {
   const { tool_name: tool, tool_input: given } = input;
   // Code mode's outer call: each call that it makes is judged on its own.
   if (tool === "exec") return undefined;
@@ -587,7 +609,7 @@ export function judge(rules: HookRules, input: any): string | undefined {
   const cwd = typeof input.cwd === "string" ? input.cwd : rules.worktree;
   if (tool === "apply_patch") return judgePatch(rules, cwd, given ?? {});
   if (typeof given?.command !== "string") return "the command is not text";
-  return judgeCommand(rules, cwd, given.command);
+  return judgeCommand(rules, cwd, given.command, metadata);
 }
 
 /** The `-c` assignments of the permission profile. */

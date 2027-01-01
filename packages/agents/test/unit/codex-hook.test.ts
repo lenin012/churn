@@ -223,7 +223,7 @@ test("Git grammar is enforced with and without a role allow", () => {
     "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv -- src",
   ];
   for (const allow of [[], ["Bash(git *)", "Bash(/usr/bin/git *)", "Bash(GIT *)"]]) {
-    for (const command of recognized) assert.equal(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), undefined, command);
+    for (const command of recognized) assert.equal(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }, () => "file"), undefined, command);
     for (const command of invalid) assert.ok(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), command);
   }
   for (const command of ["git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src", "git --no-pager show --no-textconv main:docs/rules-catalogue.md", "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD", "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options HEAD"]) {
@@ -302,16 +302,43 @@ test("hardened Git show accepts only HEAD without a role allow", () => {
 test("generated literal diff accepts quoted brackets while retaining path checks", () => {
   const { worktree, mine } = linked();
   const id = "a".repeat(40);
-  const command = fileDiffCommand(id, id, "app/[id]/page.ts")!;
+  const other = "b".repeat(40);
+  const command = fileDiffCommand(id, other, "app/[id]/page.ts")!;
   const allow = [`Bash(${command})`];
+  let entries: Record<string, "file" | "absent" | "unavailable"> = { [id]: "file", [other]: "file" };
+  const metadata = (folder: string, commit: string, path: string, expected: string) => {
+    assert.equal(folder, worktree);
+    assert.equal(path, "app/[id]/page.ts");
+    assert.equal(expected, path);
+    return entries[commit];
+  };
   const call = (value: string, protectedPaths = mine.protected, deny: string[] = []) =>
-    judge({ ...mine, allow, protected: protectedPaths, deny }, { tool_name: "Bash", tool_input: { command: value }, cwd: worktree });
+    judge({ ...mine, allow, protected: protectedPaths, deny }, { tool_name: "Bash", tool_input: { command: value }, cwd: worktree }, metadata);
   assert.equal(call(command), undefined);
+  for (const pair of [["file", "absent"], ["absent", "file"], ["unavailable", "file"], ["file", "unavailable"], ["absent", "absent"]] as const) {
+    entries = { [id]: pair[0], [other]: pair[1] };
+    assert.equal(call(command) === undefined, (pair[0] === "file" && pair[1] === "absent") || (pair[0] === "absent" && pair[1] === "file"));
+  }
+  entries = { [id]: "file", [other]: "file" };
   assert.ok(call(command, [join(worktree, "app/[id]/page.ts")]));
   assert.ok(call(command, mine.protected, [allow[0]]));
   assert.ok(call(command.replace("'app/[id]/page.ts'", "app/[id]/page.ts")));
   assert.ok(call(command.replace("app/[id]/page.ts", "../[id]/page.ts")));
   assert.ok(call(command.replace("--literal-pathspecs", "--glob-pathspecs")));
+  const envCommand = fileDiffCommand(id, other, "app/.env")!;
+  assert.ok(judge({ ...mine, allow: [`Bash(${envCommand})`] },
+    { tool_name: "Bash", tool_input: { command: envCommand }, cwd: worktree }, () => { throw new Error("unexpected lookup"); }));
+  for (const commit of [id, other]) {
+    const directory = "gone";
+    const directoryCommand = fileDiffCommand(id, other, directory)!;
+    assert.equal(existsSync(join(worktree, directory)), false);
+    const trees: Record<string, Record<string, string>> = { [id]: { gone: "file" }, [other]: { gone: "file" } };
+    trees[commit] = { "gone/.env": "file" };
+    const lookup = (_folder: string, revision: string, path: string) =>
+      Object.keys(trees[revision]).some((name) => name.startsWith(`${path}/`)) ? "unavailable" as const : "file" as const;
+    assert.ok(judge({ ...mine, allow: [`Bash(${directoryCommand})`] },
+      { tool_name: "Bash", tool_input: { command: directoryCommand }, cwd: worktree }, lookup));
+  }
 });
 
 test("Git containment and patch scope reject ambiguous paths", () => {
