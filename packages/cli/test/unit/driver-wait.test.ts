@@ -67,3 +67,40 @@ test("short polls preserve the full responses and advance the outbox cursor", as
     { reason: "hand-in", key: "hand-in:drafted:u", request: "drafted", cursor: 7 },
   ].map((line) => JSON.stringify(line)).join("\n"));
 });
+
+test("deadline bounds each read and replays an incomplete poll with its cursor and keys", async () => {
+  let time = 0;
+  const budgets: number[] = [];
+  const common = { repo: "/project", now: () => time, delay: async (ms: number) => { time += ms; },
+    poll: 50, longAttempt: 1000, grace: 100, heartbeat: 1000, deadline: 100 };
+  const timedRead = (timeout: number, ...args: string[]) => {
+    budgets.push(timeout);
+    time += 30;
+    if (args[0] === "outbox") return { cursor: 8, events: [{ name: "order.merged", data: { id: "new" } }] };
+    if (args[0] === "roster") return { repos: [{ repo: "/project", orders: [], features: [] }] };
+    throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+  };
+  const heartbeat = await wait(new Set(["merged:old"]), 5, { ...common, timedRead });
+  assert.deepEqual(heartbeat, [{ reason: "heartbeat", cursor: 5 }]);
+  assert.deepEqual(budgets, [100, 70, 40]);
+  time = 0;
+  const replay = await wait(new Set(["merged:old"]), heartbeat[0].cursor, { ...common,
+    timedRead: (_timeout: number, ...args: string[]) => args[0] === "outbox" ?
+      { cursor: 8, events: [{ name: "order.merged", data: { id: "old" } }, { name: "order.merged", data: { id: "new" } }] } :
+      args[0] === "roster" ? { repos: [{ repo: "/project", orders: [], features: [] }] } : { requests: [] } });
+  assert.deepEqual(replay, [{ reason: "merged", key: "merged:new", order: "new", cursor: 8 }]);
+});
+
+test("deadline bounds delay and preserves an unfinished initial baseline", async () => {
+  let time = 0;
+  const lines = await wait(new Set(), undefined, { repo: "/project", now: () => time,
+    delay: async (ms: number) => { assert.equal(ms, 20); time += ms; }, poll: 100, longAttempt: 1000,
+    grace: 100, heartbeat: 1000, deadline: 20,
+    timedRead: (_timeout: number, ...args: string[]) => args[0] === "outbox" ? { cursor: 3, events: [] } :
+      args[0] === "roster" ? { repos: [] } : { requests: [] } });
+  assert.deepEqual(lines, [{ reason: "heartbeat", cursor: 3 }]);
+  time = 0;
+  const initial = await wait(new Set(), undefined, { repo: "/project", now: () => time, deadline: 1,
+    timedRead: () => { throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }); } });
+  assert.deepEqual(initial, [{ reason: "heartbeat" }]);
+});

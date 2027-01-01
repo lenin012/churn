@@ -15,6 +15,7 @@ import { serveDashboard } from "./dashboard-server.ts";
 import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRows, runtimeWaits } from "./db.ts";
 import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
+import { driverHarness } from "./driver-codex.ts";
 import { driverFloor } from "./driver-floor.ts";
 import { driverMcp } from "./driver-mcp.ts";
 import { fullCheck, fullCheckRun } from "./full-check.ts";
@@ -87,7 +88,7 @@ const usage = `usage:
   churn roster --json
   churn roster --json --short
   churn roster --json --order <order id>
-  churn driver [<repo>] [-- <claude args...>]
+  churn driver [<repo>] [--harness <claude-code|codex>] [-- <claude args...>]
   churn console [<repo>] [--continue]
   churn driver-floor --repo <repo> --json [--details [--after <seq>]]
   churn driver-mcp --repo <repo>
@@ -256,6 +257,7 @@ async function main() {
       "restore-backup": { type: "boolean" },
       short: { type: "boolean" },
       request: { type: "string" },
+      ...(only === "driver" ? { harness: { type: "string" as const } } : {}),
     },
   });
   const [command, first, second] = positionals;
@@ -460,8 +462,9 @@ async function main() {
   } else if (command === "roster" && values.json) {
     await reconciled({ short: values.short, order: values.order });
     await warnHomes(await warnRefused());
-  } else if (command === "driver" && !second && !Object.keys(values).length) {
-    await driver(first, cut < 0 ? [] : argv.slice(cut + 1));
+  } else if (command === "driver" && !second && Object.keys(values).every((name) => name === "harness")) {
+    const tail = cut < 0 ? [] : argv.slice(cut + 1);
+    await driver(first, tail, driverHarness(typeof values.harness === "string" ? values.harness : undefined, tail));
   } else if (command === "driver-mcp" && !first && values.repo?.trim() && Object.keys(values).length === 1) {
     await driverMcp(values.repo);
   } else if (command === "console" && !second && Object.keys(values).every((name) => name === "continue")) {

@@ -60,7 +60,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | allowance hold | The factory's stop on new starts because the allowance is used up to `holdPercent`, or rejected an attempt. It is distinct from the owner's hold of an order. |
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
 | driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `churn`. |
-| driver session | The owner's Claude Code session that `churn driver` starts in a project's main checkout (ADR 0072). It is neither the driver nor a worker. |
+| driver session | The owner's Claude Code or Codex session that `churn driver` starts in a project's main checkout (ADRs 0072, 0136). It is neither the driver nor a worker. |
 | owner console | The owner's Pi client that `churn console` starts in a project's main checkout (ADR 0075). It is not the driver, a driver session or a worker. |
 | direct edit | One exact displayed patch that the owner applies from the owner console to the main checkout, uncommitted, with no proof, review or landing (ADR 0077). |
 | roster | The list of work orders and tasks, running and next, across repositories. |
@@ -203,7 +203,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0069](0069-project-homes-pin-declarations.md) | A factory may live in a project home, and work pins its commit | proposed |
 | [0070](0070-home-approval-and-landing-proofs.md) | The owner approves a home's commit, and landing proofs name it | proposed |
 | [0071](0071-work-installations-use-the-model-gateway.md) | A work installation starts models only through the account's gateway | proposed |
-| [0072](0072-start-a-claude-code-driver-session.md) | `churn driver` starts the owner's Claude Code session in a project | proposed |
+| [0072](0072-start-a-claude-code-driver-session.md) | `churn driver` starts the owner's Claude Code session in a project (0136 supersedes the Claude-only choice) | proposed |
 | [0073](0073-interactive-approval-of-home-patches.md) | The owner takes a home patch with one yes | proposed |
 | [0074](0074-account-mcp-servers-for-claude-code-workers.md) | An account may give its Claude Code workers MCP servers | proposed |
 | [0075](0075-a-pi-owner-console-is-a-client.md) | A Pi owner console is a client of the factory | proposed |
@@ -268,3 +268,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0135](0135-start-each-foreman-wake-with-a-fresh-session.md) | Start each foreman wake with a fresh session | proposed |
 | [0138](0138-limit-repeat-review-findings.md) | Limit what a repeat review can require | proposed |
 | [0137](0137-resume-orders-after-an-owner-reply.md) | Resume orders after a qualifying reply | proposed |
+| [0136](0136-start-a-codex-driver-session.md) | The owner may select Codex for a driver session | proposed |

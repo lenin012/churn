@@ -8,6 +8,7 @@ import { configDir } from "./admission.ts";
 import { openDb, recordDriverSession } from "./db.ts";
 import { now } from "./db/connection.ts";
 import { driverProject } from "./driver-project.ts";
+import { codexDriverPrompt, prepareCodexDriver } from "./driver-codex.ts";
 import { knownDefaultBranch } from "./onboard-preflight.ts";
 import { quoted } from "./project-home.ts";
 import { writeShim } from "./start.ts";
@@ -103,13 +104,27 @@ export function driverArguments(input: {
   ];
 }
 
-export async function driver(dir = process.cwd(), args: string[] = []) {
+export async function driver(dir = process.cwd(), args: string[] = [], harness: "claude-code" | "codex" = "claude-code") {
   if (["start", "stop", "status"].includes(dir)) {
     throw new Error(`\`churn driver ${dir}\` is not a command yet; for a folder of that name, run \`churn driver ./${dir}\``);
   }
-  checkArguments(args);
+  if (harness === "codex" && args.length) throw new Error("Codex driver does not take passthrough arguments");
+  if (harness === "claude-code") checkArguments(args);
 
   const { repo, config, id, account, home } = await driverProject(dir);
+  if (harness === "codex") {
+    const churn = statePaths(process.env).churn;
+    const branch = await knownDefaultBranch(repo);
+    const instructions = codexDriverPrompt({ skill: readFileSync(new URL("SKILL.md", skillDir), "utf8"), repo, id,
+      side: config.side, config: join(configDir(), "config.yaml"), churn,
+      home: home ? `${home.path}, approved commit ${home.commit}` : "none", branch,
+      node: process.execPath, helper: fileURLToPath(new URL("wait.mjs", skillDir)) });
+    const launch = prepareCodexDriver({ repo, config, account, churn, instructions, args });
+    writeShim(churn);
+    process.chdir(repo);
+    replaceProcess(launch.argv, launch.env);
+    return;
+  }
   // Also the routing check, before anything is written.
   const env = launchEnvironment(config, { account, secrets: [] }, process.env, { dir: repo, driver: true });
   env.CHURN_DRIVER = "1";

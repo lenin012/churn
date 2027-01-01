@@ -21,18 +21,19 @@ function mainCheckout() {
   throw new Error(`run this from the main checkout of the repository; ${repo} has no .git directory`);
 }
 
-function read(...args) {
+function read(churn, timeout, ...args) {
   const command = `churn ${args.join(" ")}`;
   try {
     // The roster and the outbox grow with the history, past the default limit of 1 MiB.
-    const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: Infinity };
-    return JSON.parse(execFileSync("churn", args, options));
+    const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: Infinity, ...(timeout && { timeout }) };
+    return JSON.parse(execFileSync(churn, args, options));
   } catch (error) {
+    if (timeout && error.code === "ETIMEDOUT") throw error;
     throw new Error([`${command} failed: ${error.message}`, error.stderr?.trim()].filter(Boolean).join("\n"));
   }
 }
 
-export async function wait(handled, after, { repo, read, now, delay, poll, longAttempt, grace, heartbeat }) {
+export async function wait(handled, after, { repo, read, timedRead, now, delay, poll, longAttempt, grace, heartbeat, deadline }) {
   const started = now();
   let cursor = after ?? 0;
   // With no cursor to start from, what the first poll holds is history, not news.
@@ -42,9 +43,23 @@ export async function wait(handled, after, { repo, read, now, delay, poll, longA
   let drafts = new Map();
 
   for (;;) {
-    const outbox = read("outbox", "--json", "--after", String(cursor), "--repo", repo);
-    const roster = read("roster", "--json", "--short");
-    const { requests } = read("curate", "list", "--json", "--short");
+    const expired = () => [{ reason: "heartbeat", ...(baseline ? {} : { cursor }) }];
+    const get = (...args) => {
+      if (deadline === undefined) return read(...args);
+      const remaining = deadline - (now() - started);
+      if (remaining <= 0) throw Object.assign(new Error("deadline"), { code: "ETIMEDOUT" });
+      return timedRead(Math.max(1, Math.floor(remaining)), ...args);
+    };
+    let outbox, roster, requests;
+    try {
+      outbox = get("outbox", "--json", "--after", String(cursor), "--repo", repo);
+      roster = get("roster", "--json", "--short");
+      ({ requests } = get("curate", "list", "--json", "--short"));
+      if (deadline !== undefined && now() - started >= deadline) return expired();
+    } catch (error) {
+      if (deadline !== undefined && error.code === "ETIMEDOUT") return expired();
+      throw error;
+    }
     cursor = outbox.cursor;
     // An event says only that the order changed since the last poll, so its grace starts again.
     for (const { data } of outbox.events) idle.delete(data.orderId ?? data.id);
@@ -121,7 +136,7 @@ export async function wait(handled, after, { repo, read, now, delay, poll, longA
     drafts = nextDrafts;
 
     if (found.length) return found.map((line) => ({ ...line, cursor }));
-    const left = heartbeat - (now() - started);
+    const left = Math.min(heartbeat, deadline ?? Infinity) - (now() - started);
     if (left <= 0) return [{ reason: "heartbeat", cursor }];
     // A longer delay than a timer takes would fire at once.
     await delay(Math.min(poll, left, 2 ** 31 - 1));
@@ -129,13 +144,16 @@ export async function wait(handled, after, { repo, read, now, delay, poll, longA
 }
 
 if (import.meta.main) try {
-  const { values, positionals } = parseArgs({ options: { after: { type: "string" } }, allowPositionals: true });
+  const { values, positionals } = parseArgs({ options: { after: { type: "string" }, codex: { type: "boolean" },
+    churn: { type: "string" } }, allowPositionals: true });
+  if (values.codex && (!values.churn || !values.churn.startsWith("/"))) throw new Error("Codex wait requires an absolute --churn path");
   const options = {
     poll: seconds("CHURN_DRIVER_POLL_SECONDS", 15),
     longAttempt: seconds("CHURN_DRIVER_LONG_ATTEMPT_SECONDS", 1800),
     grace: seconds("CHURN_DRIVER_IDLE_GRACE_SECONDS", 60),
     heartbeat: seconds("CHURN_DRIVER_HEARTBEAT_SECONDS", 1800),
-    repo: mainCheckout(), read, now: Date.now,
+    repo: mainCheckout(), read: (...args) => read("churn", undefined, ...args), now: Date.now,
+    ...(values.codex && { deadline: 20_000, timedRead: (timeout, ...args) => read(values.churn, timeout, ...args) }),
     delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
   for (const line of await wait(new Set(positionals), values.after, options)) console.log(JSON.stringify(line));
