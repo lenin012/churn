@@ -1,14 +1,18 @@
 // The files of a run folder that a brief names in place of pasting them (ADR 0151). They are held in memory until the
 // brief that names them is about to be written.
+import { mkdirSync, realpathSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const EXTENSIONS = { plan: "md", report: "md", patch: "patch", log: "log" };
 
 export type BriefFiles = ReturnType<typeof briefFiles>;
 
 export function briefFiles(runDir: string) {
-  const dir = join(resolve(runDir), "references");
+  // The real path, as the launch's `Read` rules name it. The run folder itself may not be made yet.
+  const attempts = dirname(runDir);
+  mkdirSync(attempts, { recursive: true, mode: 0o700 });
+  const dir = join(realpathSync(attempts), basename(runDir), "references");
   const held: { kind: keyof typeof EXTENSIONS; path: string; content: string | Buffer }[] = [];
   return {
     /** The path that the file will have. */

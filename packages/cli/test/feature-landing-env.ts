@@ -213,7 +213,7 @@ export function deliver(slug: string, verdicts: string[], repair = "") {
   ];
   // The implementer and the reviewer ask for checks and tests, and get at most the typecheck.
   const implement = (text: string) =>
-    run("implementer", `write ${slug} ${text}\nchurn check test\nchurn check\nsay Did it.\\nCOMMIT: feat: write ${slug} ${text}\\nOUTCOME: done`);
+    run("implementer", `write ${slug} ${text}\nchurn check test\nchurn check\nsay Wrote ${slug} ${text}.\\nCOMMIT: feat: write ${slug} ${text}\\nOUTCOME: done`);
   const review = () => run("reviewer", `churn check test\nsay OUTCOME: ${verdicts.shift()}`);
   return (prompt: string): Call[] => {
     if (prompt.includes("a new work order")) return implement("yes");

@@ -279,5 +279,5 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0147](0147-preserve-owner-hold-intervals.md) | Preserve owner-hold intervals and their coverage for reporting | proposed |
 | [0141](0141-skill-evaluation.md) | The owner compares a skill with paired isolated worker trials | proposed |
 | [0150](0150-install-before-measuring-skill-evaluation-checks.md) | A skill evaluation installs before it measures checks, and records why a check did not run | proposed |
-| [0152](0152-cap-implementer-resume-context.md) | A Claude Code implementer starts cold when the step before it ended at 120,000 context tokens | proposed |
 | [0151](0151-bound-review-and-tester-fixer-briefs.md) | A reviewer's or tester-fixer's brief pastes a bounded amount of patch, and gives the rest as readable run files | proposed |
+| [0152](0152-cap-implementer-resume-context.md) | A Claude Code implementer starts cold when the step before it ended at 120,000 context tokens | proposed |

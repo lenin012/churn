@@ -3,6 +3,8 @@
 import { forSeeds, piRuns, printed, project } from "./project.ts";
 import { failures, type FileChange, fixer, records, reviewer, station, worktree } from "./retries-01-12-fixtures.ts";
 import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   addInput, addReviewedTask, addTask, blockOrder, blockRejected, claimTask, copyRecords, dropRecords, finishAttempt, holdOrder, latestReview, mergeRefusal,
@@ -905,4 +907,54 @@ test("retries-12: the tester-fixer of a one-order feature, and its retry, reads 
     const { brief } = await worker(fixer, "OUTCOME: failed", { retry });
     assert.ok(wholeReport(brief).startsWith(`${findings}\n`), brief);
   }
+});
+
+test("retries-12: the tester-fixer of a standalone order reads the open findings, and the rest of the review in a file", async (t) => {
+  const { db, orderId, settleAll, mergeFails, worker } = station(t);
+  const finding = (id: string, text: string, state = "open") =>
+    ({ id, file: "a.ts", startLine: 1, endLine: 2, kind: "missing-test", required: true, text, state });
+  const review = (...records: object[]) =>
+    worker(reviewer, `${findings}\n\`\`\`json\n${JSON.stringify({ findings: records })}\n\`\`\`\nOUTCOME: changes_requested`);
+  await worker("implementer", "OUTCOME: done");
+  await review(finding("F1", "No first test."), finding("F2", "No second test."));
+  await worker("implementer", "OUTCOME: done");
+  await review(finding("F1", "No first test.", "fixed"), finding("F2", "No second test."));
+  settleAll(orderId);
+  mergeFails(failures.check);
+
+  const { brief } = await worker(fixer, "OUTCOME: failed");
+  const [report, ...others] = referencesOf(brief);
+  assert.deepEqual(others, []);
+  const open = "required [missing-test] a.ts:1-2 F2: No second test.";
+  assert.ok(brief.includes("## Findings to fix\n\nThe review asked for changes. Its open findings:\n\n" +
+    `${open}\n\nThe whole report is in the file \`${report!.path}\`.\n`), brief);
+  assert.doesNotMatch(brief, /No first test\./);
+  assert.ok(!brief.includes(findings), brief);
+  assert.equal(report!.content.toString(), `${findings}\n\nfixed [missing-test] a.ts:1-2 F1: No first test.\n${open}`);
+
+  // A review without records is its own findings, so it stays in the brief.
+  db.exec("UPDATE attempts SET findings = NULL");
+  const retry = await worker(fixer, "OUTCOME: failed", { retry: 5 });
+  assert.ok(retry.brief.includes(`The review asked for changes. Its findings:\n\n${findings}\n`), retry.brief);
+  assert.deepEqual(referencesOf(retry.brief), []);
+});
+
+test("retries-12: a tester-fixer starts without the log of a failed check that is gone, and is told so", async (t) => {
+  const { dir, mergeFails, orderId, settleAll, worker } = station(t);
+  await worker("implementer", "OUTCOME: done");
+  settleAll(orderId);
+  const logPath = join(dir, "unit.log");
+  writeFileSync(logPath, "MISSING-FILE\n");
+  mergeFails({ cause: "check", commit: "c", checks: [{ name: "unit", logPath }] });
+
+  const { brief } = await worker(fixer, "OUTCOME: failed");
+  assert.deepEqual(referencesOf(brief).map(({ content }) => content.toString()), ["MISSING-FILE\n"]);
+  rmSync(logPath);
+  // `worker` checks that the attempt got its terminal.
+  const retry = await worker(fixer, "OUTCOME: failed", { retry: 2 });
+  assert.ok(retry.brief.includes(
+    "### The merge failed the check `unit` on the commit `c` rebased onto main. Its log no longer exists.\n"), retry.brief);
+  assert.doesNotMatch(retry.brief, /Whole log:|MISSING-FILE/);
+  assert.ok(!retry.brief.includes(logPath), retry.brief);
+  assert.deepEqual(referencesOf(retry.brief), []);
 });

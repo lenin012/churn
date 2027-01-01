@@ -139,5 +139,6 @@ export function linkedPlan(plan: string | undefined, reviewing: boolean, files: 
   const rows = steps.map(({ n, goal, first, last, change, read }) =>
     `- Step ${n}, lines ${first}-${last} of that file: ${goal}\n  - Files to change: ${fileSet(change)}\n` +
     `  - Files only to read: ${fileSet(read)}`);
-  return `${link} Its steps, each with its lines in that file:\n\n${rows.join("\n")}`;
+  return `${link} Its steps, each with its lines in that file. A file set leaves out a name that has no slash and no ` +
+    `common file extension, such as \`Makefile\`, so open the step for the exact set:\n\n${rows.join("\n")}`;
 }

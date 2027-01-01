@@ -42,6 +42,13 @@ test("slices land on the feature branch, and the proved whole feature lands on m
       assert.ok(brief.includes(part), `${title}: ${part}`);
     }
   }
+  // Each slice's section links the newest report of its own implementer.
+  const sliceTexts = sectionOf(brief, "Slices").split(/^### /m).slice(1);
+  assert.deepEqual(sliceTexts.map((text) => [text.split("\n")[0], referencesOf(text).map(({ content }) => content.toString().trim())]), [
+    ["s1: proof-one", ["Wrote proof-one fixed."]],
+    ["s2: proof-two", ["Wrote proof-two yes."]],
+  ]);
+  assert.doesNotMatch(brief, /Wrote proof-/);
   assertLayout(brief, [
     "Assignment", "Outcomes", "Report", "The feature's need", "Settled decisions", "Draft decisions", "Draft assumptions",
     "Slices", "Changed files",
