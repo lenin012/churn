@@ -37,7 +37,7 @@ function passes(...call: Parameters<typeof run>) {
   return result.stdout;
 }
 
-const first = (top: string) => passes(top, ["update"], { cwd: source, main: mainOf(source) });
+const first = (top: string) => passes(top, ["update", "--commit", "refs/heads/main"], { cwd: source, main: mainOf(source) });
 const taken = (top: string) => readSelection(top)!.current.commit;
 const text = (top: string) => readFileSync(selectionFile(top), "utf8");
 
@@ -55,9 +55,9 @@ test("each installation takes its own commit, and nothing else moves it", { time
   assert.deepEqual([taken(a), taken(b)], [one, two]);
   const other = text(b);
   // From a folder that is in no repository.
-  assert.match(passes(a, ["update"]), new RegExp(`left ${one}, took ${three}`));
+  assert.match(passes(a, ["update", "--commit", three]), new RegExp(`left ${one}, took ${three}`));
   assert.equal(text(b), other);
-  assert.match(passes(a, ["update"]), /already on/);
+  assert.match(passes(a, ["update", "--commit", three]), /already on/);
   assert.match(passes(a, ["update", "--commit", two]), new RegExp(`left ${three}, took ${two}`));
 });
 
@@ -93,13 +93,13 @@ test("a refused update leaves the selection as it was", { timeout: TEST_LIMIT_MS
   };
 
   commit(source, factory("false"));
-  refused(["update"], /check fixed failed[\s\S]*runtime release is unchanged/);
+  refused(["update", "--commit", "refs/heads/main"], /check fixed failed[\s\S]*runtime release is unchanged/);
   commit(source, factory());
 
   const busy = spawn("sleep", ["60"]);
   try {
     noteStart(top, busy.pid!, "wake-run", "a");
-    refused(["update"], /wake-run process .* of project a is active/);
+    refused(["update", "--commit", "refs/heads/main"], /wake-run process .* of project a is active/);
   } finally {
     busy.kill("SIGKILL");
     await once(busy, "exit");
@@ -137,7 +137,7 @@ test("work that starts during the checks refuses the update, which leaves no can
     const aside = join(root, "marker.json");
     renameSync(marker, aside);
     const candidate = commit(source, factory(`cp ${aside} ${marker}`));
-    const result = run(top, ["update"]);
+    const result = run(top, ["update", "--commit", candidate]);
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stdout, /running fixed/);
     assert.match(result.stderr, /wake-run process .* of project a is active[\s\S]*runtime release is unchanged/);
@@ -171,7 +171,7 @@ test("a rollback over a migration restores the backup only when told to", { time
   const later = commit(source, {
     "packages/cli/src/db/migrations.ts": `${db}\nmigrations.push("CREATE TABLE later (x TEXT)");\n`,
   });
-  assert.match(passes(top, ["update"]), new RegExp(`left ${old}, took ${later}`));
+  assert.match(passes(top, ["update", "--commit", later]), new RegExp(`left ${old}, took ${later}`));
   passes(top, ["reconcile"]);
   assert.equal(version(), migrations.length + 1);
 
