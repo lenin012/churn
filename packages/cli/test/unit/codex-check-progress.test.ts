@@ -66,13 +66,14 @@ test("bounded progress, arbitration, output tail and eventual verdict share one 
   assert.match(s.text(3)!, /old-end/);
   assert.doesNotMatch(s.text(3)!, /files completed/);
   child.emit("message", { type: "check-current", name: "rules" });
-  child.emit("message", { type: "check-files-completed", count: 2 });
+  child.emit("message", { type: "check-output", name: "unit", data: Buffer.from("delayed-old-output").toString("base64") });
   child.emit("message", { type: "check-output", name: "rules", data: Buffer.from("...new-end").toString("base64") });
   s.call(4);
   s.advance(RESPONSE_MS);
-  assert.match(s.text(4)!, /rules: preparing or waiting.*2 files completed/s);
+  assert.match(s.text(4)!, /rules: preparing or waiting/);
   assert.match(s.text(4)!, /\.\.\.new-end/);
   assert.doesNotMatch(s.text(4)!, /xxxx/);
+  assert.doesNotMatch(s.text(4)!, /old-end|delayed-old-output/);
   child.stdout.emit("data", Buffer.from("passed"));
   s.finish();
   s.call(5);

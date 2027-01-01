@@ -213,7 +213,6 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
       }
       if (message?.type === "check-current" && typeof message.name === "string") invocation.progress.current(message.name);
       if (message?.type === "check-executing") invocation.progress.phase = "executing";
-      if (message?.type === "check-files-completed" && Number.isSafeInteger(message.count) && message.count >= 0) invocation.progress.completed = message.count;
     });
     child.on("close", (code) => {
       const waiting = key ? [...invocation.timers.keys()] : [id].filter((request) => running.get(request) === invocation);
