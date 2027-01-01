@@ -6,9 +6,12 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { scriptedFindings } from "@churn/agents";
 import {
-  blockFacts, claimAttempt, type Db, earlierFindings, finishAttempt, openDb, orderHistory, recordResult, reportRecords,
-  reviewReport, rosterRows,
+  blockFacts, blockRejected, claimAttempt, type Db, earlierFindings, finishAttempt, latestReview, openDb, orderHistory,
+  recordResult, reportRecords, reviewReport, rosterRows, setMerged,
 } from "../../src/db.ts";
+import { reviewState } from "../../src/db/attempts.ts";
+import { settlementReport } from "../../src/attempt.ts";
+import { roster, rosterView } from "../../src/roster.ts";
 import { requiredKinds } from "../../src/report.ts";
 import {
   checkFindings, type Finding, findingLines, findingsSection, readFindings, reviewText,
@@ -29,17 +32,19 @@ function reviewed(name: string) {
     factory: "t", repo: "/repo", slug: "one", title: "one", goal: "g", definitionHash: "h", role: "implementer",
     checks: [], minutes: 1, lastRunDir: 0, runDir: (id) => join(root, id),
   });
+  db.prepare("UPDATE tasks SET role = 'reviewer' WHERE task_id = 't/one#1'").run();
   let k = 0;
-  const review = (summary: string, findings?: Finding[]) => {
+  const review = (summary: string, findings?: Finding[], outcome: string | null = "changes_requested") => {
     const id = `one/reviewer/${++k}`;
     db.prepare(
       `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at)
        VALUES (?, 't/one', 't/one#1', 1, '/nowhere', 'running', 1, 'at')`,
     ).run(id);
     recordResult(db, id, {
-      result: "reported", outcome: "changes_requested", summary, findings, changedLines: 0, endedAt: "end",
+      result: outcome ? "reported" : "no_report", outcome: outcome ?? undefined, summary, findings, changedLines: 0, endedAt: "end",
     });
-    finishAttempt(db, id, true, undefined, `change-${k}`);
+    finishAttempt(db, id, Boolean(outcome), undefined, outcome ? `change-${k}` : undefined);
+    return id;
   };
   return { db, review };
 }
@@ -55,6 +60,65 @@ test("valid records are stored and read back, apart from the summary", () => {
   assert.deepEqual(checkFindings(findings, [], "changes_requested"), { findings });
   review("Two things.", findings);
   assert.deepEqual(report(db), { summary: "Two things.", findings });
+  db.close();
+});
+
+test("notes do not add rejections and the third valid rejection still blocks", () => {
+  const { db, review } = reviewed("rejections");
+  const orderId = "t/one";
+  review("First.", [finding("F1")]);
+  const format = { outcomes: { approve: "Approve", changes_requested: "Changes" }, change: "c",
+    findings: { version: 1 as const, earlier: earlierFindings(db, orderId) } };
+  const message = (findings: Finding[], outcome: string) =>
+    `Review.\n\`\`\`json\n${JSON.stringify({ findings })}\n\`\`\`\nOUTCOME: ${outcome}`;
+  const approved = settlementReport(message([finding("F1", { state: "fixed" }),
+    finding("N1", { required: false, text: "Follow up" })], "approve"), format).report!;
+  assert.equal(approved.outcome, "approve");
+  review(approved.summary, approved.findings, approved.outcome);
+  assert.equal(latestReview(db, orderId)!.outcome, "approve");
+  assert.equal(reviewState(db, orderId).rejections, 1);
+
+  const invalid = settlementReport(message([finding("N2", { required: false })], "changes_requested"),
+    { ...format, findings: { version: 1, earlier: earlierFindings(db, orderId) } }).report!;
+  assert.equal(invalid.outcome, undefined);
+  assert.match(invalid.summary, /changes_requested needs at least one open required finding/);
+  const invalidId = review(invalid.summary, invalid.findings, null);
+  assert.equal(reviewState(db, orderId).rejections, 1);
+  assert.equal(blockRejected(db, orderId, `ended:${invalidId}`), undefined);
+
+  const validRejection = (id: string) => {
+    const checked = settlementReport(message([finding(id)], "changes_requested"),
+      { ...format, findings: { version: 1, earlier: [] } }).report!;
+    assert.equal(checked.outcome, "changes_requested");
+    return review(checked.summary, checked.findings, checked.outcome);
+  };
+  const second = validRejection("F2");
+  assert.equal(blockRejected(db, orderId, `ended:${second}`), undefined);
+  const third = validRejection("F3");
+  assert.equal(reviewState(db, orderId).rejections, 3);
+  assert.match(blockRejected(db, orderId, `ended:${third}`)!, /asked for changes 3 times/);
+  db.close();
+});
+
+test("a targeted merged roster retains notes in their review attempt summaries", () => {
+  const { db, review } = reviewed("merged-notes");
+  review("First.", [finding("F1"), finding("N1", { required: false, text: "Earlier observation" })]);
+  review("Second.", [finding("N2", { required: false, text: "Later observation" })], "approve");
+  setMerged(db, "t/one", "commit");
+  const order = JSON.parse(JSON.stringify(rosterView(roster(rosterRows(db)), { order: "t/one" })));
+  assert.equal(order.state, "merged");
+  assert.equal(order.tasks[0].role, "reviewer");
+  const attempts = order.tasks.flatMap((task: { attempts: { attempt: string; summary: string }[] }) => task.attempts);
+  const first = attempts.find((a: { attempt: string }) => a.attempt === "one/reviewer/1");
+  const second = attempts.find((a: { attempt: string }) => a.attempt === "one/reviewer/2");
+  assert.match(first.summary, /note a\.ts:1-2 N1: Earlier observation/);
+  assert.doesNotMatch(first.summary, /Later observation/);
+  assert.match(second.summary, /note a\.ts:1-2 N2: Later observation/);
+  assert.doesNotMatch(second.summary, /Earlier observation/);
+  for (const attempt of [first, second]) {
+    assert.ok(!("findings" in attempt));
+    assert.ok(!("notes" in attempt));
+  }
   db.close();
 });
 
