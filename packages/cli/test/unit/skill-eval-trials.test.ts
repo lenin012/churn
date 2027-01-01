@@ -4,11 +4,53 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import type { UserConfig } from "@churn/contracts";
+import type { Role, UserConfig } from "@churn/contracts";
 import { observeChecks, observeReviewFindings, observeRun, observeSkillUse, prepareReviewInput } from "../../src/skill-eval-observations.ts";
 import type { observeRoleSettlement } from "../../src/attempt.ts";
 import { parseScenarios } from "../../src/skill-eval-input.ts";
 import type { guardedRunCheck } from "../../src/checks.ts";
+import { planSkillTrials } from "../../src/skill-eval-trials.ts";
+
+test("paired plans snapshot scenarios and roles with only the candidate differing", () => {
+  const candidateSkill = { name: "candidate", files: { "SKILL.md": "candidate contents" } };
+  const other = { name: "other", files: { "SKILL.md": "other contents" } };
+  const role: Role = { name: "implementer", kind: "implement", instructions: "instructions",
+    harness: { type: "codex", model: "model", effort: "high" }, guidance: [], secrets: [],
+    permissions: { access: "write", unlisted: "deny", allow: [], deny: [] }, limits: { minutes: 5 },
+    mcpServers: {}, skills: [candidateSkill, other], setupCommands: [], hooks: [] };
+  const placement = { candidate: candidateSkill, placement: "shared" as const, recipients: [role.name], role };
+  const scenarios = parseScenarios({ one: { title: "One", brief: "first", kind: "fits", checks: ["unit"] },
+    two: { title: "Two", brief: "second", kind: "control", checks: [] } },
+  { unit: { run: "original", timeoutMinutes: 1, required: true } }, () => "base", (id) => id);
+  const plan = planSkillTrials(scenarios, placement, 3);
+  assert.equal(plan.trials.length, 12);
+  assert.equal(plan.reviewOpportunities, 12);
+  for (let i = 0; i < plan.trials.length; i += 2) {
+    const withSkill = plan.trials[i]!;
+    const without = plan.trials[i + 1]!;
+    assert.equal(withSkill.arm, "with");
+    assert.equal(without.arm, "without");
+    assert.deepEqual(withSkill.scenario, without.scenario);
+    assert.equal(withSkill.repeat, without.repeat);
+    assert.deepEqual(withSkill.role.skills, [candidateSkill, other]);
+    assert.deepEqual(without.role.skills, [other]);
+    assert.deepEqual({ ...withSkill.role, skills: without.role.skills }, without.role);
+    assert.equal(withSkill.review, true);
+  }
+  role.harness.model = "changed";
+  other.files["SKILL.md"] = "changed";
+  scenarios[0]!.checks.unit!.run = "changed";
+  assert.equal(plan.trials[0]!.role.harness.model, "model");
+  assert.equal(plan.trials[0]!.role.skills[1]!.files["SKILL.md"], "other contents");
+  assert.equal(plan.trials[0]!.scenario.checks.unit!.run, "original");
+  plan.trials[0]!.role.skills[0]!.files["SKILL.md"] = "trial change";
+  assert.equal(plan.trials[2]!.role.skills[0]!.files["SKILL.md"], "candidate contents");
+  assert.equal(candidateSkill.files["SKILL.md"], "candidate contents");
+  role.permissions.access = "read";
+  assert.equal(planSkillTrials(scenarios, placement, 1).reviewOpportunities, 0);
+  assert.throws(() => planSkillTrials(scenarios, placement, 0), /positive integer/);
+  assert.throws(() => planSkillTrials(scenarios, { ...placement, recipients: [] }, 1), /cannot receive/);
+});
 
 test("cold review finding counts require an available diff and a valid settled report", () => {
   const review: Awaited<ReturnType<typeof observeRoleSettlement>> = {
