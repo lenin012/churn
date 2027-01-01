@@ -16,6 +16,7 @@ import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRow
 import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
 import { driverFloor } from "./driver-floor.ts";
+import { driverMcp } from "./driver-mcp.ts";
 import { fullCheck, fullCheckRun } from "./full-check.ts";
 import { grantRun } from "./grant-run.ts";
 import { leadRun } from "./lead-run.ts";
@@ -87,6 +88,7 @@ const usage = `usage:
   churn driver [<repo>] [-- <claude args...>]
   churn console [<repo>] [--continue]
   churn driver-floor --repo <repo> --json [--details [--after <seq>]]
+  churn driver-mcp --repo <repo>
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]
@@ -209,6 +211,10 @@ async function main() {
   }
   // What follows the `--` of `churn driver` is claude's, and the parser would mix it with the positionals.
   const argv = process.argv.slice(2);
+  if (only === "driver-mcp" && !(
+    (argv.length === 3 && argv[1] === "--repo" && argv[2]?.trim()) ||
+    (argv.length === 2 && argv[1]?.startsWith("--repo=") && argv[1].slice(7).trim())
+  )) throw new Error(usage);
   const cut = only === "driver" ? argv.indexOf("--") : -1;
   const { values, positionals } = parseArgs({
     args: cut < 0 ? argv : argv.slice(0, cut),
@@ -444,6 +450,8 @@ async function main() {
     await warnHomes(await warnRefused());
   } else if (command === "driver" && !second && !Object.keys(values).length) {
     await driver(first, cut < 0 ? [] : argv.slice(cut + 1));
+  } else if (command === "driver-mcp" && !first && values.repo?.trim() && Object.keys(values).length === 1) {
+    await driverMcp(values.repo);
   } else if (command === "console" && !second && Object.keys(values).every((name) => name === "continue")) {
     await ownerConsole(first, { continue: values.continue });
   } else if (
@@ -473,7 +481,7 @@ async function main() {
     throw new Error(usage);
   }
   // Not for what a worker or the factory runs by itself, nor for the dashboard, which shows its own.
-  const quiet = ["attempt", "check", "rm", "dashboard", "driver-floor", "release-info", "definition-info", "validate-definition"];
+  const quiet = ["attempt", "check", "rm", "dashboard", "driver-floor", "driver-mcp", "release-info", "definition-info", "validate-definition"];
   const own = !quiet.includes(command!) && !command!.endsWith("-run");
   if (own && !process.exitCode) await warnNoSide();
 }

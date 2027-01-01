@@ -1,0 +1,84 @@
+import { createInterface } from "node:readline";
+import { driverProject } from "./driver-project.ts";
+
+type Project = Awaited<ReturnType<typeof driverProject>>;
+type Name = "floor" | "order" | "request" | "diff" | "relay";
+type Arguments = Record<string, string | boolean>;
+export type DriverTools = Partial<Record<Name, (project: Project, args: Arguments) => unknown | Promise<unknown>>>;
+
+const schemas = {
+  floor: { properties: {}, required: [] },
+  order: { properties: { id: "string", full: "boolean" }, required: ["id"] },
+  request: { properties: { id: "string", full: "boolean" }, required: ["id"] },
+  diff: { properties: { id: "string", file: "string" }, required: ["id"] },
+  relay: { properties: { operation: "string", key: "string", id: "string", text: "string", revision: "string", until: "string", confirm: "boolean" }, required: ["operation", "key"] },
+} as const;
+
+const descriptions: Record<Name, string> = {
+  floor: "Read the project's recorded work and requests.",
+  order: "Read an order in this project.",
+  request: "Read a request in this project.",
+  diff: "Read an order's changed files or one file's patch.",
+  relay: "Relay an operation only when the owner explicitly directs it.",
+};
+
+const names = Object.keys(schemas) as Name[];
+const tools = names.map((name) => ({
+  name, description: descriptions[name],
+  inputSchema: {
+    type: "object", properties: Object.fromEntries(Object.entries(schemas[name].properties).map(([key, type]) => [key, { type }])),
+    required: schemas[name].required, additionalProperties: false,
+  },
+}));
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Handles one line without reading or writing process streams. */
+export function createDriverMcpHandler(project: Project, implementations: DriverTools = {}) {
+  return async (line: string): Promise<string | undefined> => {
+    const answer = (body: object) => JSON.stringify({ jsonrpc: "2.0", ...body });
+    const error = (id: unknown, code: number, message: string) => answer({ id, error: { code, message } });
+    let message: unknown;
+    try { message = JSON.parse(line); } catch { return error(null, -32700, "Parse error"); }
+    if (!object(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string" ||
+      ("id" in message && message.id !== null && typeof message.id !== "string" &&
+        !(typeof message.id === "number" && Number.isFinite(message.id)))) return error(null, -32600, "Invalid Request");
+    if (!("id" in message)) return undefined;
+    const { id, method, params } = message;
+    if (params !== undefined && !object(params)) return error(id, -32602, "Invalid params");
+    if (method === "initialize") {
+      if (!object(params) || typeof params.protocolVersion !== "string") return error(id, -32602, "Invalid params");
+      return answer({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "churn", version: "1" } } });
+    }
+    if (method === "ping") return answer({ id, result: {} });
+    if (method === "tools/list") return answer({ id, result: { tools } });
+    if (method !== "tools/call") return error(id, -32601, "Method not found");
+    if (!object(params) || typeof params.name !== "string" || !names.includes(params.name as Name) ||
+      Object.keys(params).some((key) => key !== "name" && key !== "arguments")) return error(id, -32602, "Invalid params");
+    const name = params.name as Name;
+    const args = params.arguments === undefined ? {} : params.arguments;
+    if (!object(args)) return error(id, -32602, "Invalid params");
+    const schema: { properties: Record<string, string>; required: readonly string[] } = schemas[name];
+    if (schema.required.some((key) => !(key in args)) || Object.entries(args).some(([key, value]) =>
+      !(key in schema.properties) || typeof value !== schema.properties[key] || (typeof value === "string" && !value.trim()))) {
+      return error(id, -32602, "Invalid params");
+    }
+    try {
+      const implementation = implementations[name];
+      if (!implementation) throw new Error("This tool is not available yet");
+      const value = await implementation(project, args as Arguments);
+      return answer({ id, result: { content: [{ type: "text", text: JSON.stringify(value) ?? "null" }] } });
+    } catch (cause) {
+      return answer({ id, result: { content: [{ type: "text", text: cause instanceof Error ? cause.message : String(cause) }], isError: true } });
+    }
+  };
+}
+
+export async function driverMcp(repo: string): Promise<void> {
+  const handle = createDriverMcpHandler(await driverProject(repo));
+  process.stdout.on("error", () => {});
+  const lines = createInterface({ input: process.stdin });
+  for await (const line of lines) {
+    const response = await handle(line);
+    if (response !== undefined) process.stdout.write(`${response}\n`);
+  }
+}
