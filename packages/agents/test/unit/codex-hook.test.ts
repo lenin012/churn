@@ -186,7 +186,8 @@ const refused: [string, string][] = [
   ["git --no-pager diff src ~/.codex", "holds a protected path"],
 ];
 
-test("Git grammar cannot be granted by a role allow before its boundary is verified", () => {
+test("Git grammar is enforced with and without a role allow", () => {
+  const { worktree, mine } = linked();
   const id = "a".repeat(40);
   const recognized = [
     "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv HEAD -- src",
@@ -198,12 +199,14 @@ test("Git grammar cannot be granted by a role allow before its boundary is verif
     "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
     "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^",
     "git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- src",
+    "git --no-pager -c core.fsmonitor=false ls-files -- src",
     "git --no-pager -c core.fsmonitor=false branch --list",
     "git --no-pager -c core.fsmonitor=false branch --show-current",
     "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD",
     "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD..main",
     "git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src",
     "git --no-pager show --no-textconv main:docs/rules-catalogue.md",
+    "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options HEAD",
     `git --no-pager --literal-pathspecs -c core.fsmonitor=false diff --no-ext-diff --no-textconv --no-color --find-renames ${id} ${id} -- src/a.ts`,
   ];
   const invalid = [
@@ -217,11 +220,40 @@ test("Git grammar cannot be granted by a role allow before its boundary is verif
     "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD other",
   ];
   for (const allow of [[], ["Bash(git *)", "Bash(/usr/bin/git *)", "Bash(GIT *)"]]) {
-    for (const command of [...recognized, ...invalid]) {
-      const reason = judge({ ...rules, allow }, { tool_name: "Bash", tool_input: { command }, cwd: "/work/tree" });
-      assert.ok(reason, command);
-      if (recognized.includes(command)) assert.ok(reason.includes("not verified"), `${command}: ${reason}`);
-    }
+    for (const command of recognized) assert.equal(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), undefined, command);
+    for (const command of invalid) assert.ok(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), command);
+  }
+});
+
+test("bare Git reads suggest safe commands", () => {
+  const { mine, worktree } = linked();
+  for (const sub of ["diff", "status", "log", "show", "rev-parse", "merge-base", "ls-files", "branch"]) {
+    const call = (command: string) => judge({ ...mine, allow: [] }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
+    const reason = call(`git ${sub} unsafe-operand`);
+    assert.ok(reason, sub);
+    assert.ok(reason?.includes("not listed; try "), sub);
+    const suggestion = reason.split("; try ")[1];
+    assert.ok(!suggestion.includes("unsafe-operand"));
+    assert.equal(call(suggestion), undefined, suggestion);
+  }
+});
+
+test("Git checks its effective directory and path operands", () => {
+  const { root, worktree, mine } = linked();
+  symlinkSync(join(root, "outside"), join(worktree, "out"));
+  const prefix = "git -C src --no-pager --no-optional-locks -c core.fsmonitor=false ls-files --";
+  for (const allow of [[], ["Bash(git *)"]]) {
+    const call = (command: string, cwd = worktree, extra: Partial<HookRules> = {}) =>
+      judge({ ...mine, allow, ...extra }, { tool_name: "Bash", tool_input: { command }, cwd });
+    assert.equal(call(`${prefix} a.ts`), undefined);
+    for (const command of [`${prefix} ../../outside/secret.txt`, `${prefix} ../out/secret.txt`, `${prefix} ':../x'`, `${prefix} *.ts`,
+      "git -C ../outside --no-pager -c core.fsmonitor=false branch --list",
+      "git -C out --no-pager -c core.fsmonitor=false branch --list"]) assert.ok(call(command), command);
+    assert.ok(call(`${prefix} a.ts`, join(root, "outside")));
+    assert.ok(call(`${prefix} a.ts`, worktree, { protected: [join(worktree, "src/a.ts")] }));
+    assert.ok(call(`${prefix} a.ts`, worktree, { deny: ["Bash(git ls-files *)"] }));
+    assert.ok(call("git --no-pager show --no-textconv main:docs/rules-catalogue.md", join(worktree, "src"),
+      { protected: [join(worktree, "docs/rules-catalogue.md")] }));
   }
 });
 

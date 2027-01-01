@@ -322,7 +322,7 @@ const readers = new Set([
 ]);
 const gitValueOptions = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
 
-/** Recognized Git reads remain blocked until their repository and configuration can be verified. */
+/** Recognized Git reads and the existing explicit role forms. */
 function gitRead(args: string[]): boolean {
   const exact = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
   const ref = (s: string | undefined) => s !== undefined && /^(?!-)[A-Za-z0-9_./@+^~-]+$/.test(s) && !s.includes("..");
@@ -335,6 +335,7 @@ function gitRead(args: string[]): boolean {
   const compat = head.join(" ");
   if (/^--no-pager -c core\.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat)) return true;
   if (/^--no-pager -c core\.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD\.\.[A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
+  if (/^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
   if (exact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0) return true;
   if (exact(head, ["--no-pager", "show", "--no-textconv", "main:docs/rules-catalogue.md"]) && separator < 0) return true;
   if (head.length === 11 && exact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1) return true;
@@ -356,9 +357,35 @@ function gitRead(args: string[]): boolean {
   if (sub === "show") return separator < 0 && rest.length === 4 && exact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && ref(rest[3]);
   if (sub === "rev-parse") return separator < 0 && rest.length === 2 && rest[0] === "--verify" && ref(rest[1]);
   if (sub === "merge-base") return separator < 0 && rest.length === 2 && rest.every(ref);
-  if (sub === "ls-files") return noLocks && rest.length === 0 && separator >= 0;
+  if (sub === "ls-files") return rest.length === 0 && separator >= 0;
   if (sub === "branch") return separator < 0 && (exact(rest, ["--list"]) || exact(rest, ["--show-current"]));
   return false;
+}
+
+const gitSuggestions: Record<string, string> = {
+  diff: "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv",
+  status: "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short",
+  log: "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline",
+  show: "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
+  "rev-parse": "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
+  "merge-base": "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^",
+  "ls-files": "git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files --",
+  branch: "git --no-pager -c core.fsmonitor=false branch --list",
+};
+
+function gitDirectory(rules: HookRules, cwd: string, word?: Word): string | undefined {
+  try {
+    const base = realpathSync(cwd);
+    if (!statSync(base).isDirectory() || !holds(rules.worktree, base)) return undefined;
+    if (!word) return base;
+    if (word.glob || word.unclear) return undefined;
+    const paths = named(base, word.value);
+    if (paths.some((path) => !holds(rules.worktree, path) || isProtected(rules, path))) return undefined;
+    const folder = realpathSync(paths[1]);
+    return statSync(folder).isDirectory() && holds(rules.worktree, folder) ? folder : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function reads(name: string, args: string[]): boolean {
@@ -440,6 +467,32 @@ function judgeSimple(
   if (patterns(rules.deny, "Bash").some((rule) => rule.test(typed) || rule.test(plain.join(" ")))) {
     return "a deny rule of the role matches";
   }
+  if (name === "git" && first === "git") {
+    const c = args.indexOf("-C");
+    if (c >= 0 && (args.indexOf("-C", c + 1) >= 0 || c >= args.indexOf(plain[1]))) return "the command is not listed";
+    const gitArgs = c < 0 ? args : [...args.slice(0, c), ...args.slice(c + 2)];
+    if (gitRead(gitArgs)) {
+      const folder = gitDirectory(rules, cwd, c < 0 ? undefined : words[c + 2]);
+      if (!folder) return "the git folder is outside the worktree or is not a directory";
+      const separator = args.indexOf("--");
+      const operands = separator < 0 ? [] : words.slice(separator + 2);
+      if (gitArgs.includes("main:docs/rules-catalogue.md")) {
+        operands.push({ value: join(rules.worktree, "docs/rules-catalogue.md"), at: 0, glob: false, unclear: false });
+      }
+      for (const word of operands) {
+        if (word.glob || word.unclear || word.value.startsWith(":")) return "the git path is uncertain";
+        if (named(folder, word.value).some((path) => !holds(rules.worktree, path))) return "the git path is outside the worktree";
+        const problem = pathProblem(rules, folder, word);
+        if (problem) return problem;
+      }
+      const folders = [...(plain[1] === "diff" || (plain[1] === "ls-files" && !operands.length) ? [folder] : []),
+        ...operands.flatMap((word) => named(folder, word.value))];
+      if (folders.some(
+        (path) => rules.protected.some((entry) => holds(path, entry)),
+      )) return "it reads a folder that holds a protected path";
+      return undefined;
+    }
+  }
   for (const word of words) {
     const problem = pathProblem(rules, cwd, word);
     if (problem) return problem;
@@ -455,7 +508,10 @@ function judgeSimple(
       return "it reads a folder that holds a protected path";
     }
   }
-  if (name === "git") return gitRead(args) ? "git repository and configuration are not verified" : "the command is not listed";
+  if (name === "git") {
+    const suggestion = first === "git" && args[0] && gitSuggestions[args[0]];
+    return suggestion ? `the command is not listed; try ${suggestion}` : "the command is not listed";
+  }
   if (patterns(rules.allow, "Bash").some((rule) => rule.test(typed))) return undefined;
   return reads(first, args) ? undefined : "the command is not listed";
 }
