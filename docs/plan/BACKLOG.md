@@ -20,46 +20,43 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
 
 ### Two to six hours each
 
-2. **A Codex driver.** Estimate: 3 to 4 h. Sent on 2027-01-01 with no live Codex session; the first live trial is the owner's, after an update. `churn driver` starts only a Claude Code session. Its cost is in `churn report` since `97814eb`, as a line of its own. To find out: how a Codex driver learns that the factory needs it, and whether a filter on command output, such as rtk, lowers a driver's cost.
-   - Why: The owner asked for it on 2026-12-31. On a work installation every token of the driver is billed, and the owner has a Codex subscription that a Claude Code driver does not use.
-   - Why this estimate: A Codex driver needs a way to be woken and a live trial.
-3. **The curator drafts a wide mechanical change.** Estimate: 2 to 3 h. It names every file, at most ten for a slice. A change that one command makes and the checks prove needs a route that names a pattern and a proof.
+2. **The curator drafts a wide mechanical change.** Estimate: 2 to 3 h. It names every file, at most ten for a slice. A change that one command makes and the checks prove needs a route that names a pattern and a proof.
    - Why: The rename to Churn on 2026-12-27 touched 98 files and could not be drafted, so the owner made it outside the factory. Work repositories have renames and migrations of this kind.
    - Why this estimate: A new route in the curator and an ADR.
-4. **The driver acts under a recorded delegation.** Estimate: 2 to 4 h. Decision: which stops it covers. The owner console already has grants with a scope and a bound on spending (ADRs 0078 to 0080), and `churn driver-floor` shows them as `delegation.grants`. The driver session uses none of it: the owner hands it delegation in words, and the floor does not know. To find out: whether the driver takes the same grants; which stops a grant covers and which stay the owner's alone (`churn home approve`, `churn update`, a push, spending API credit); and how the record shows that the driver acted.
+3. **The driver acts under a recorded delegation.** Estimate: 2 to 4 h. Decision: which stops it covers. The owner console already has grants with a scope and a bound on spending (ADRs 0078 to 0080), and `churn driver-floor` shows them as `delegation.grants`. The driver session uses none of it: the owner hands it delegation in words, and the floor does not know. To find out: whether the driver takes the same grants; which stops a grant covers and which stay the owner's alone (`churn home approve`, `churn update`, a push, spending API credit); and how the record shows that the driver acted.
    - Why: The owner asked for it on 2026-12-31 and delegated in words three times since. The record cannot tell the driver's Hand in, reply or merge from the owner's.
    - Why this estimate: The grants, their records and their checks exist for the console. The work is to let the driver's commands run under one, which is less than the 3 to 4 h first guessed.
-5. **Work leaves as a push or a pull request.** Estimate: 3 to 5 h. Decision: the remote, and a review of the history first. One command pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. A work repository needs the pull request route. Before the first push of this repository, the owner reviews its history for text that must not be published.
+4. **Work leaves as a push or a pull request.** Estimate: 3 to 5 h. Decision: the remote, and a review of the history first. One command pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. A work repository needs the pull request route. Before the first push of this repository, the owner reviews its history for text that must not be published.
    - Why: A work repository lands changes through pull requests, so without this route Churn cannot be used there. This repository is 92 commits ahead of its remote.
    - Why this estimate: About 2 h for the push command and the roster's field, and 2 to 3 h for the pull request route.
-6. **A benchmark for each role, from a repository's own landed orders.** Estimate: 4 to 6 h, after a spike. A landed order holds its request, plan, diff and review findings. A replay gives the cost, the quality and the reliability of a model on a harness for that role, and the role moves to the best of them.
+5. **A benchmark for each role, from a repository's own landed orders.** Estimate: 4 to 6 h, after a spike. A landed order holds its request, plan, diff and review findings. A replay gives the cost, the quality and the reliability of a model on a harness for that role, and the role moves to the best of them.
    - Why: Each role's model is chosen by judgement. The lean reviewer spike changed the model and the harness together, so its saving belonged to neither. On 2027-01-01 the implementer stopped nine times and nothing says whether the model or the brief was the cause. Uber builds such a benchmark for every agent and checks it again when models change.
    - Why this estimate: A spike first, on the replay script of `spikes/lean-reviewer`, then a command. Each run spends model tokens.
-7. **Onboarding that the driver leads.** Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.
+6. **Onboarding that the driver leads.** Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.
    - Why: The owner found onboarding slow and opaque on two repositories (2026-12-31). `churn onboard` prints a summary and one order ID, and nothing more while the factory is adapted. It is the first thing that the owner of a work repository sees.
    - Why this estimate: Changes to the driver's skill and to what `churn onboard` prints, after the questions are designed.
-8. **Other sources of work.** Estimate: 3 to 5 h for each source. GitHub issues and Jira. A backlog file in the repository is read since `bab5022` (`churn curate backlog`, ADR 0131).
+7. **Other sources of work.** Estimate: 3 to 5 h for each source. GitHub issues and Jira. A backlog file in the repository is read since `bab5022` (`churn curate backlog`, ADR 0131).
    - Why: The owner's goal is to automate day-job work, and that work arrives as issues and tickets. A request is typed by hand today.
    - Why this estimate: One reader for each source, which enters as external text and waits for Hand in.
-9. **One `.churn` folder for an installation.** Estimate: 4 to 8 h. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; and how order ids stay apart across projects.
+8. **One `.churn` folder for an installation.** Estimate: 4 to 8 h. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; and how order ids stay apart across projects.
    - Why: The owner asked for it on 2026-12-31. These are in three places now: the config folder, the state directory, and `.factory/` in each repository.
    - Why this estimate: Every floor starts fresh at the first update, so no existing state or config has to move. That removes the migration, which was most of the earlier estimate of 1 to 2 days.
 
 ### More than a day
 
-10. **An owner's client outside the terminal.** Estimate: weeks, and a design first. A client of Churn's own, not tied to herdr-app, on a core API with thin adapters. The owner moved it to evaluation on 2027-01-01: the MCP server for the driver comes first, and the local dashboard, `churn console` and the driver session do this work until then.
+9. **An owner's client outside the terminal.** Estimate: weeks, and a design first. A client of Churn's own, not tied to herdr-app, on a core API with thin adapters. The owner moved it to evaluation on 2027-01-01: the MCP server for the driver comes first, and the local dashboard, `churn console` and the driver session do this work until then.
    - Why: The owner's goal is to run day-job and freelance work from an app, not from terminals (2026-12-30). What the client needs from Churn is clearer once the driver's MCP server exists, because both use the same calls.
    - Why this estimate: Nothing can be estimated before a design.
 
 ### No estimate
 
-11. **A worker is held to the files its order names.** Estimate: none. The review is what catches a stray edit.
+10. **A worker is held to the files its order names.** Estimate: none. The review is what catches a stray edit.
    - Why: On the fastify trial a worker changed a file outside its order's scope and the change merged. `docs/ONBOARDING.md` names this limit.
    - Why this estimate: No design is chosen.
-12. **The factory says which declared settings it does not act on.** Estimate: none. A `.factory/` may declare settings that this runtime does not act on. `churn validate-definition` prints the loader's warnings, and `churn onboard` prints them when it registers a home. Every other load drops them.
+11. **The factory says which declared settings it does not act on.** Estimate: none. A `.factory/` may declare settings that this runtime does not act on. `churn validate-definition` prints the loader's warnings, and `churn onboard` prints them when it registers a home. Every other load drops them.
    - Why: From the Open Factory Spec spike of 2026-12-26. `docs/ONBOARDING.md` names this limit.
    - Why this estimate: No design is chosen for where else a warning belongs.
-13. **Whether the ai-memory tool stays.** Estimate: none. Decision: whether it stays. No worker has asked the memory anything (ADR 0029), and Churn's own factory uses none.
+12. **Whether the ai-memory tool stays.** Estimate: none. Decision: whether it stays. No worker has asked the memory anything (ADR 0029), and Churn's own factory uses none.
    - Why: A part that no worker uses is one more thing to install, secure and explain on a work machine.
    - Why this estimate: It is a decision, not work.
 
@@ -90,4 +87,5 @@ These paths have run only in tests. They are not a test plan: real work reaches 
 
 - pi with a real model error or a used-up allowance.
 - A Codex session that the provider ends at the limit of the allowance (ADR 0121).
+- A live Codex driver session (`churn driver --harness codex`, ADR 0136, landed in `75e28b2`). The first live trial is the owner's, after an update. It must show which provider route the session takes, since the Codex home's configuration and `.env` can change it; that interactive Codex accepts the `-c` overrides for the project's MCP server and the instructions; and whether the foreground wait ends within one command.
 - A wrapper killed during a check, and a check that starts its own session and so escapes the group kill.

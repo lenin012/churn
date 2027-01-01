@@ -84,23 +84,6 @@
       ]
     },
     {
-      "id": "codex-driver-cost",
-      "title": "A Codex driver",
-      "stage": "running",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "3 to 4 h",
-      "summary": "Estimate: 3 to 4 h. `churn driver` starts only a Claude Code session. Its cost is in `churn report` since `97814eb`, as a line of its own. To find out: how a Codex driver learns that the factory needs it, and whether a filter on command output, such as rtk, lowers a driver's cost.",
-      "detail": "Why it is here: The owner asked for it on 2026-12-31. On a work installation every token of the driver is billed, and the owner has a Codex subscription that a Claude Code driver does not use. Why this estimate: A Codex driver needs a way to be woken and a live trial. Sent on 2027-01-01 with no live Codex session; the first live trial is the owner's, after an update.",
-      "needsOwner": true,
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "wide-mechanical-change",
       "title": "The curator drafts a wide mechanical change",
       "stage": "later",
