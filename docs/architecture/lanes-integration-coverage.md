@@ -15,13 +15,13 @@ This ledger inventories the original registrations in `packages/cli/test/integra
 | integration-worker | 4 / 67 | 4 / 66.9 | 3 / 46.2 |
 | lane-owner-gate | 16 / 122 | 16 / 121.7 | 3 / approximately 59.2 |
 | lanes | 1 / 23 | 1 / 22.9 | 1 / 22.9 |
-| studio-layout-lane | 8 / 111 | 8 / 110.7 | 5 / 76.7 |
-| s2 actual subtotal | 32 / 361 | 32 / 360.1 | 13 / approximately 223.4 |
-| All nine actual | 66 / 727 | 70 / 770.7 | 47 / approximately 616.4 |
+| studio-layout-lane | 8 / 111 | 8 / 110.7 | 7 / approximately 110.7 |
+| s2 actual subtotal | 32 / 361 | 32 / 360.1 | 15 / approximately 257.4 |
+| All nine actual | 66 / 727 | 70 / 770.7 | 49 / approximately 650.4 |
 
-The assessment estimates approximately 59.2, 223.4 and 616.4 seconds for owner-gate, s2 and all nine respectively; the eight moved record cases have negligible estimated time. The retained Studio case now also runs a planner; its added cost is unmeasured and not in these prior-run estimates. The rounded s2 rows sum to 223.3; totals are assessment estimates and include rounding. The archive was unavailable in this checkout.
+The assessment estimates approximately 59.2 seconds for owner-gate; the eight moved record cases have negligible estimated time. Restoring the two Studio cases adds approximately 23.4 and 10.6 case seconds to the previous estimates, giving approximately 257.4 for s2 and 650.4 for all nine. The retained evidence-removal case now also runs a planner; its added cost is unmeasured and not in these prior-run estimates. The rounded s2 rows sum to 257.3; totals are estimates and include rounding. The archive was unavailable in this checkout.
 
-Against the logged original, the projected reduction is approximately 136.7 aggregate case seconds in s2 and 154.3 across both slices; the projected total is approximately 110.6 seconds below the historical baseline. The original exceeded that baseline by four cases and approximately 43.7 seconds, all in s1; the cause is unestablished. The 66 registrations after s1 have a different composition from the historical 66. These figures are from the archived parallel run of release `7932b5c` on another commit. They do not measure wall-clock savings or the cost of added unit and rules tests.
+Against the logged original, the projected reduction is approximately 102.7 aggregate case seconds in s2 and 120.3 across both slices; the projected total is approximately 76.6 seconds below the historical baseline. The original exceeded that baseline by four cases and approximately 43.7 seconds, all in s1; the cause is unestablished. The 66 registrations after s1 have a different composition from the historical 66. These figures are from the archived parallel run of release `7932b5c` on another commit. They do not measure wall-clock savings or the cost of added unit and rules tests.
 
 Four whole intake cases were removed, accounting for approximately 17.6 prior-run case seconds. The retained intake estimate adds the four restored cases' rounded 3.1, 5.2, 4.7 and 1.3 seconds to the earlier 75.9 seconds; the total adds those and the restored routing case's approximately 1.7 seconds to the earlier 377.0 seconds. Rounding prevents an exact reconciliation from these figures. The final count exceeds the original 21-case projection by thirteen because those cases lacked equivalent evidence. The changed integration files await their landing checks. The independent home-approval setup has an unknown cost.
 
@@ -42,11 +42,11 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 The s1 verdicts above and below remain in force. The s2 inventory records the current tree. Mixed cases retain every variant in this slice.
 
 1. **Owner-gate duplicates:** five live cases were removed after direct owner-gate prompt and record coverage was added in `packages/cli/test/unit/lane-gate-coverage.test.ts`; rules and retained live flows provide the additional evidence identified in the inventory.
-2. **Studio environments:** the station and landing rules now assert shared and lane environments with and without a plan, and absence for an order without a lane. The real process reading both variables remains in `evidence removed after a pass on the same commit fails the next run, and other passes are reused`.
+2. **Studio environments:** retain `a lane's own check sees its own order's evidence, at the station and at the landing` for two orders landing in one factory, and `an order without a lane sees neither variable` for the real shared check after rebase. Both prove lanes-10; the process-free station and landing rules cover related environments but not these boundaries. `evidence removed after a pass on the same commit fails the next run, and other passes are reused` also retains real process evidence.
 3. **Integration worker at merge level:** the inventory maps line turn, selected files, station proof and whole-check landing to the surviving rules; real process waiting and a real layered merge remain.
 4. **Architecture shared-check failure:** the inventory maps check selection, proof reuse, failure event, unchanged target and blocked state to surviving rules. The unchanged target excludes the order's report; real Studio failed landings remain.
 5. **Process-free records and declarations:** eight owner-gate record cases and the two shipped blueprint declarations moved to `packages/cli/test/unit/lane-gate-coverage.test.ts`. Studio fixture route parity remains in its live flow.
-6. **Catalogue and ledger:** the original titles reconcile to the surviving registrations and replacement assertions, and affected catalogue citations and counts reflect those assertions. The owner-gate link in `prune-cli-integration-tests.md` points to the retained rebase case; its Studio sibling-check link already points to the surviving case. The 32 s2 registrations became 13; approximately 136.7 aggregate case seconds saved is an estimate from a parallel run of release `7932b5c` on another commit, not measured wall time. The cost of replacement tests is unmeasured.
+6. **Catalogue and ledger:** the original titles reconcile to the surviving registrations and replacement assertions, and affected catalogue citations and counts reflect those assertions. The owner-gate link in `prune-cli-integration-tests.md` points to the retained rebase case; its Studio sibling-check link already points to the surviving case. The 32 s2 registrations became 15; approximately 102.7 aggregate case seconds saved is an estimate from a parallel run of release `7932b5c` on another commit, not measured wall time. The cost of replacement tests is unmeasured.
 
 7. **Mixed variants — follow-up, not submitted:** map every evidence-file and extra-commit assertion in `packages/cli/test/integration/lane-owner-gate.test.ts`, `changed evidence, mockup or commits stop the landing, and a clean rebase does not`, to lanes-15; map reviewer and ordinary-implementer variants in `packages/cli/test/integration/integration-worker.test.ts`, `the role in another lane, an ordinary implementer and a reviewer keep their limits`, to orders-15/16. Trim only after equivalent proof, preserving real Git rebases and the other-named-lane variant.
 8. **Remaining gaps — follow-up requests, not submitted:**
@@ -58,7 +58,7 @@ The ordinary landing includes the four changed integration files (`architecture-
 
 ### s2 base inventory
 
-The 32 registrations below are the original s2 base. Paths `I/`, `R/` and `U/` mean `packages/cli/test/integration/`, `packages/cli/test/rules/` and `packages/cli/test/unit/` respectively. The original totals reconcile as architecture 1 retained + 2 removed, integration worker 3 + 1, owner gate 3 + 13, lanes 1 + 0, and Studio 5 + 3. The Studio declaration was split: repository assertions moved to unit while fixture route parity remains in the live hand-in case.
+The 32 registrations below are the original s2 base. Paths `I/`, `R/` and `U/` mean `packages/cli/test/integration/`, `packages/cli/test/rules/` and `packages/cli/test/unit/` respectively. The original totals reconcile as architecture 1 retained + 2 removed, integration worker 3 + 1, owner gate 3 + 13, lanes 1 + 0, and Studio 7 + 1. The Studio declaration was split: repository assertions moved to unit while fixture route parity remains in the live hand-in case.
 
 #### architecture-lane.test.ts (3)
 
@@ -108,8 +108,8 @@ The 32 registrations below are the original s2 base. Paths `I/`, `R/` and `U/` m
 
 | Exact title | Assessment |
 |---|---|
-| a lane's own check sees its own order's evidence, at the station and at the landing | Covered: shared and own environments with and without a plan in `R/lanes-01-13.test.ts` `lanes-10 at the station only the lane's own checks see them` and `lanes-10 at a landing only the lane's own checks see the order's evidence directory and plan`; `lanes-10 a sibling lane's changed check sees neither, beside the lane's own that do` corroborates. The real process case below remains. |
-| an order without a lane sees neither variable | Covered: station and landing in `R/lanes-01-13.test.ts` `lanes-10 no check of an order in no lane sees them`. |
+| a lane's own check sees its own order's evidence, at the station and at the landing | Gap: lanes-10; this proving integration case lands two distinct orders in one factory and observes each exact evidence path and plan state in real checks. `R/lanes-01-13.test.ts` `lanes-10 at a landing only the lane's own checks see the order's evidence directory and plan` uses separate fixtures and does not prove the same-factory boundary. |
+| an order without a lane sees neither variable | Gap: lanes-10; this proving integration case advances main after station and observes both inherited variables stripped from the real shared check at the rebased landing. `R/lanes-01-13.test.ts` `lanes-10 no check of an order in no lane sees them` does not exercise that rebase. |
 | evidence removed after a pass on the same commit fails the next run, and other passes are reused | Kept: real process reads evidence outside the commit and both variables, including the exact populated planner result path at station and landing. |
 | a stage's brief names the evidence directory | Gap: exact brief line and order-specific path; nearest lanes-10. |
 | a sibling lane's changed check sees neither variable | Kept: committed sibling check change and real execution. |

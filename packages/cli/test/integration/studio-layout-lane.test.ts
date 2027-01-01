@@ -207,6 +207,36 @@ function ran(slug: string): string[][] {
 
 const unset = ["unset", "unset"];
 
+test("a lane's own check sees its own order's evidence, at the station and at the landing", options, async () => {
+  for (const slug of ["first", "second"]) {
+    order(slug, "ui");
+    approve(slug);
+  }
+  const plan = join(await work("first", "planner"), "attempt-result.json");
+  rmSync(ledger, { force: true });
+  await work("first", "writer");
+  assert.deepEqual(ran("first"), [["fixed", ...unset], ["design", evidence("first"), plan]]);
+  await work("second", "writer");
+  assert.deepEqual(ran("second"), [["fixed", ...unset], ["design", evidence("second"), "unset"]]);
+
+  assert.equal(await merge("first"), "merged");
+  assert.deepEqual(ran("first"), [["fixed", ...unset], ["design", evidence("first"), plan]]);
+  assert.equal(await merge("second"), "merged");
+  assert.deepEqual(ran("second"), [["fixed", ...unset], ["design", evidence("second"), "unset"]]);
+});
+
+test("an order without a lane sees neither variable", options, async () => {
+  order("plain");
+  await work("plain", "implementer");
+  assert.deepEqual(ran("plain"), [["fixed", ...unset]]);
+  // The rebase makes a new commit, so the station's pass does not count at the landing.
+  writeFileSync(join(repo, "moved.txt"), "moved\n");
+  git(repo, "add", "moved.txt");
+  git(repo, "commit", "-q", "-m", "main moves");
+  assert.equal(await merge("plain"), "merged");
+  assert.deepEqual(ran("plain"), [["fixed", ...unset]]);
+});
+
 test("evidence removed after a pass on the same commit fails the next run, and other passes are reused", options,
   async () => {
     order("removed", "ui");
