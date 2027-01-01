@@ -175,8 +175,21 @@ test("plain update refuses older and diverged highest tags without fallback", as
     git("checkout", "-q", "-b", "side", base); git("commit", "-q", "--allow-empty", "-m", "side");
     const side = git("rev-parse", "HEAD"); git("tag", "-f", "v9.0.0", side); git("tag", "-f", "v1.0.0", selected);
     git("checkout", "-q", "main"); git("merge", "-q", "--no-ff", "side", "-m", "merge");
+    lines.length = 0;
+    await forward(top, undefined, true, ops);
+    assert.equal(lines.join("\n"), `candidate v9.0.0 ${side}`);
+    assert.equal(readFileSync(file, "utf8"), bytes); assert.equal(calls, 0);
     await assert.rejects(forward(top, undefined, false, ops), /diverged.*--commit/);
     assert.equal(readFileSync(file, "utf8"), bytes); assert.equal(calls, 0);
+    await writeSelection(top, { version: 1, source: dir, current: { id: "old", commit: "f".repeat(40), takenAt: "now", schema: [] }, previous: null, backup: null });
+    const missingBytes = readFileSync(file, "utf8");
+    await assert.rejects(forward(top, undefined, false, ops), (error: Error & { status?: number }) => {
+      assert.equal(error.status, 128);
+      assert.match(error.message, /merge-base --is-ancestor/);
+      return true;
+    });
+    assert.equal(readFileSync(file, "utf8"), missingBytes); assert.equal(calls, 0);
+    await writeSelection(top, JSON.parse(bytes));
     await forward(top, base, false, ops); assert.equal(prepared, base);
     assert.deepEqual(taken[0], { id: "new", commit: base, schema: [] });
     git("tag", "-f", "v9.0.0", descendant);

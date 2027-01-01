@@ -61,7 +61,10 @@ function git(args: string[]): string {
   }
   if (command === "fetch" && world.failing.has("fetch")) throw new Error("the source has no such commit");
   if (command === "fetch" || command === "checkout") return "";
-  if (command === "rev-parse") return `${commit}\n`;
+  if (command === "rev-parse") {
+    if (rest[0] === "--verify") assert.deepEqual(rest, ["--verify", "--end-of-options", `${commit}^{commit}`]);
+    return `${commit}\n`;
+  }
   if (command === "for-each-ref") return "";
   if (command === "status") return world.changed ? "?? left-over\n" : "";
   if (command === "merge-base") {
