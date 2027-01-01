@@ -4,13 +4,36 @@ Churn runs software work for its owner through coding agents, and the owner deci
 
 The backlog has two parts. **Product** is what every repository with a Churn factory gets: the runtime in `packages/` and the starter factory in `packages/cli/assets/starter-factory/`. **This repository** is work on Churn's own checkout, its tests and its `.factory/`, which no other repository receives.
 
-The installation runs the release of commit `88cf03a3` since the owner's `churn update` of 2027-01-01, which passed every declared check, the whole integration layer included. A landing reaches this repository's own floor only with the next `churn update`, which needs a cut release or `--commit`. Workers write and run integration tests, a merge runs the integration files its landing changes, and a full run follows every 10 landings. On 2027-01-01 the owner trimmed the backlog to the entries below; what was removed is in the Git history.
+The installation runs the release of commit `97d76dd7` since the owner's second `churn update` of 2027-01-01, which passed every declared check, the whole integration layer included. A landing reaches this repository's own floor only with the next `churn update`, which needs a cut release or `--commit`. Workers write and run integration tests, a merge runs the integration files its landing changes, and a full run follows every 10 landings. On 2027-01-01 the owner trimmed the backlog to the entries below; what was removed is in the Git history.
 
 Each part is in the order of its estimates, shortest first. An estimate is floor time in the factory until the change lands, and is the driver's guess from the orders that landed on 2026-12-31 and 2027-01-01: 10 to 78 minutes for one order. "Decision" marks an entry that waits for the owner's answer first. Each entry says why it is here and why it has its estimate.
 
 The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` shows on the roadmap page. Change both together.
 
 ## Product
+
+### Cost per landing
+
+The owner made cost the next lever on 2027-01-01, with Uber's article as the reference (`docs/reference/uber-efficient-software-factory.md`). A saving at list price here is a real saving in a work repository.
+
+Baseline, the 7 days to 2027-01-01 at list price (`churn report`, and the workers' transcripts and attempt files): US$1,217 for 251 landings, US$4.85 each; 517 older runs have no price. Cache writes are 57% of spend, output 20%, cache reads 17%. Opus is US$778 from 409 runs. Rework is US$265 (22%) and first-pass yield 28%; 94 of 117 tester-fixer starts came from review findings, 17 from a check that failed at the merge. A landed order of up to 100 changed lines costs US$1.36 and passes first time in 15 of 22 known cases; one above 2,500 lines costs US$19.27 and passed first time in 0 of 9.
+
+Ruled out on the same evidence:
+- Cache lifetime. The default has been five minutes since 2026-12-29 (`bac8d2b0`); a replay of the week at that setting gives US$1,106 against US$1,284 paid.
+- Codex for write roles. Codex implementers failed 90 of 373 attempts and Claude Code implementers 0 of 446; Codex reviews sent 83 of 120 changes back.
+- A review of each item of a stack. An emulation on 59 landed orders above 400 lines came out 16% to 44% dearer, because a cold review costs at least US$0.37 and all rework of those orders was US$138 of US$843.
+- Development skills and a code-navigation server for workers.
+
+How the work is ordered: Churn is an engineer-to-order shop, so cut the setup of a cold worker first, then defects at their source, then give families of orders their own route, and only then make batches smaller. A specialized agent fits only work with the same steps each time and an output that code can check; work that repeats exactly gets a script or a check.
+
+1. **A step whose role names another model starts a fresh session.** Running as `churn/preserve-claude-code-worker-cache-across`. In 96 hours, 17 of 20 tester-fixers that were launched with the `next` message into an implementer's Sonnet session wrote the whole context again on Opus: a run cost US$3.28 against US$1.88 for a tester-fixer in a fresh session, with a first request of US$1.74 against US$0.14 and a context of 261,000 tokens against 106,000. `AGENTS.md` says a tester-fixer starts cold.
+2. **A reviewer's and a tester-fixer's brief carries less.** Handed in as `churn/make-reviewer-and-tester-fixer-briefs-sm`, held until entry 1 merges because both change `packages/cli/src/start.ts`. Their briefs are the two costliest things a worker reads: US$58 in 96 hours for reads above 10,000 tokens, against US$4.49 for the costliest source file. The reviewer's median brief is 61 KB and the largest 293 KB, one with 157 KB of pasted diff. Decided: at most 32 KiB of diff in a brief, the rest as a patch file in the run folder; project-home reviews unchanged.
+3. **Find out whether Claude Code's Bash sandbox can be a read-only worker's boundary.** Running as the spike `churn/measure-claude-code-reviewer-search-fric`. Workers had 1,659 tool calls refused in 7 days, over 400 of them plain searches (`grep -n`, `sed -n`, `git grep`): the role files allow `Grep` and `Glob`, which the Claude Code in use no longer offers as tools, so every search is a Bash command that the text rules refuse. A text rule cannot see paths. The spike compares the sandbox, the Codex command judge extended to Claude Code, and wider rules. The curator left out the indirect reads and writes (after `cd`, through a link, through an expansion), so the spike gives no recommendation by itself; those checks are still owed.
+4. **An implementer starts a fresh session when its context has grown.** Not sent. 46% of an implementer's cost is re-reading its own context. A step costs US$0.66 as the first of a session (75,000 tokens of context) and US$1.18 as the fourth (250,000 tokens). Nothing outside a Claude Code session can compact it, so the lever is a limit on the context at which the next step resumes. To measure first: what a fresh step re-reads.
+5. **The plan names a test for each new refusal or failure path.** Waits for the owner's merge, because it changes the planner's role file. 8 of the 21 required findings from Claude Code reviews in the window were a new failure path with no test.
+6. **A trial of `rtk` on workers' command output.** Waits for the owner's word. Shell views and searches are 29% of what a worker writes to the cache after its first request. The risk is output that the worker needed; check the licence in the repository first.
+
+Not measured yet: how many orders fall into families that repeat in form. A join of orders to commits by title matched only 52 of 178.
 
 ### Two to six hours each
 
@@ -29,7 +52,7 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
 5. **Onboarding that the driver leads.** Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.
    - Why: The owner found onboarding slow and opaque on two repositories (2026-12-31). `churn onboard` prints a summary and one order ID, and nothing more while the factory is adapted. It is the first thing that the owner of a work repository sees.
    - Why this estimate: Changes to the driver's skill and to what `churn onboard` prints, after the questions are designed.
-   - State: The owner decided on 2027-01-01 to start it fresh. The old order `churn/lead-onboarding-through-the-driver` is blocked and held, and is cancelled before the new request is sent.
+   - State: Not sent. The owner decided on 2027-01-01 to start it fresh, and cancelled the old order `churn/lead-onboarding-through-the-driver` the same day; its second task had failed all three attempts. That order was one feature of four slices (answers carried into the adaptation with `--answers`, stages on the floor, a summary of the adapted definition before approval, and `--watch`). Its record and branch are kept. A new request comes after the cost work, and in smaller pieces.
 6. **Remove the ai-memory tool.** Estimate: 1 h. The owner's decision of 2027-01-01. No worker has asked the memory anything (ADR 0029), and Churn's own factory uses none. To remove: `packages/cli/src/memory.ts` and what calls it, `packages/cli/test/integration/memory.test.ts`, the mentions in three other integration tests, and the section in `docs/ONBOARDING.md`. A new ADR supersedes ADR 0029.
    - Why: Unused code in the launch path of every worker, and one more thing a new repository is asked about at onboarding.
    - Why this estimate: One module, its test file and a few mentions; no behavior that anything depends on.
