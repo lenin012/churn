@@ -24,6 +24,22 @@ export class CheckedTree {
   value() { return this.uncertain ? undefined : this.tree; }
 }
 
+export async function selectCheckedTree<T>(look: () => Promise<{ tree: string; picked: T }>, wait: () => Promise<void>, waits: (picked: T) => boolean) {
+  let selection = await look();
+  if (waits(selection.picked)) {
+    await wait();
+    selection = await look();
+  }
+  return selection;
+}
+
+export async function runWithCheckedTree<T>(checked: CheckedTree, tree: string, observe: () => string | undefined, run: () => Promise<T>): Promise<T> {
+  const before = observe();
+  const result = await run();
+  checked.add(tree, before, observe());
+  return result;
+}
+
 export async function check(name?: string, files: string[] = []): Promise<void> {
   const { CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: checkEnv } = process.env;
   if (!runDir || !checkEnv) throw new Error("`churn check` works only inside an attempt");
@@ -77,14 +93,11 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       };
       // Before the tree, which may change during the wait, and before the check's time limit starts.
       if (!record.layered && record.testLine && check.name !== "typecheck") await wait();
-      let { tree, picked } = await look();
       // With layered checks only a `full` check waits, and the `integration` of an implementer, and not one without a
       // file to run.
       const waits = check.level === "full" || changedOnly || (record.integrating && check.name !== "typecheck");
-      if (record.layered && waits && (!picked || picked.length)) {
-        await wait();
-        ({ tree, picked } = await look());
-      }
+      const { tree, picked } = await selectCheckedTree(look, wait,
+        (picked) => !!record.layered && !!waits && (!picked || picked.length > 0));
       // By tree, so that a run on other files leaves the log of a recorded pass.
       const logDir = join(runDir, "checks", tree.slice(0, 7));
       const checkIn = record.harness === "codex" && record.commandCheckInMinutes !== undefined
@@ -128,15 +141,11 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
             }
           },
         } : undefined;
-      const before = record.harness === "codex" ? observe() : undefined;
-      const results = await passOrRun(db, record.id, check, {
+      const run = () => passOrRun(db, record.id, check, {
         worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: true,
         onStart: turn?.onStart, checkIn,
       });
-      if (record.harness === "codex") {
-        const after = observe();
-        checkedTree.add(tree, before, after);
-      }
+      const results = record.harness === "codex" ? await runWithCheckedTree(checkedTree, tree, observe, run) : await run();
       if (record.layered) {
         await turn?.release();
         turn = undefined;

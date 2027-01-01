@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { attachRunning, CheckVerdicts } from "../../src/codex-worker-actions.ts";
-import { CheckedTree } from "../../src/check.ts";
+import { attachRunning, CheckVerdicts, selectCheck } from "../../src/codex-worker-actions.ts";
+import { CheckedTree, runWithCheckedTree, selectCheckedTree } from "../../src/check.ts";
 
 test("checked tree requires agreement across every check and observation", () => {
   const stable = new CheckedTree();
@@ -18,17 +18,49 @@ test("checked tree requires agreement across every check and observation", () =>
   assert.equal(missing.value(), undefined);
 });
 
-test("a check reports its checked tree after a wait, or unknown metadata", () => {
+test("a check reports its checked tree after a wait, or unknown metadata", async () => {
   let tree: string | undefined = "old";
   const checks = new CheckVerdicts(() => tree);
   const first = checks.attach("a", 1);
-  tree = "new";
-  const answer = checks.finish("a", first.pending, { output: "passed", isError: false, tree: "new" }, [1], false).get(1)!;
+  const checked = new CheckedTree();
+  const selection = await selectCheckedTree(async () => ({ tree: tree!, picked: ["file"] }), async () => { tree = "new"; }, () => true);
+  let used: string | undefined;
+  await runWithCheckedTree(checked, selection.tree, () => tree, async () => { used = selection.tree; });
+  assert.equal(used, "new");
+  const answer = checks.finish("a", first.pending, { output: "passed", isError: false, tree: checked.value() }, [1], false).get(1)!;
   assert.match(answer.output, /Checked tree: new.*current/);
   const second = checks.attach("a", 2);
   const unknown = checks.finish("a", second.pending, { output: "failed", isError: true }, [2], false).get(2)!;
   assert.match(unknown.output, /unknown or mixed.*unknown/);
   assert.equal(unknown.isError, true);
+});
+
+test("failed startup rolls back the pending request", () => {
+  const checks = new CheckVerdicts(() => "tree");
+  assert.throws(() => selectCheck(checks, "a", 1, () => { throw new Error("startup"); }, () => {}), /startup/);
+  assert.equal(selectCheck(checks, "a", 2, () => "started", () => {}).selected.kind, "start");
+});
+
+test("attachment survives another notice and an edit followed by a revert", () => {
+  let tree = "old";
+  let starts = 0;
+  let cancellations = 0;
+  const checks = new CheckVerdicts(() => tree);
+  const invocation = { waiting: new Set<unknown>(), ids: new Set<unknown>(), child: { kill: () => { cancellations++; } } };
+  const running = new Map<unknown, typeof invocation>();
+  const call = (id: number) => selectCheck(checks, "a", id, () => { starts++; return invocation; }, () => attachRunning(invocation, id, running));
+  const first = call(1);
+  tree = "new";
+  assert.equal(call(2).selected.kind, "wait");
+  invocation.waiting.delete(2); // another running notice
+  tree = "old";
+  checks.finish("a", first.selected.pending, { output: "original", isError: false, tree: "old" }, [], true);
+  const answer = call(3).selected.verdict!;
+  assert.match(answer.output, /original[\s\S]*stale.*Call `churn_check` again/);
+  assert.equal(starts, 1);
+  assert.equal(cancellations, 0);
+  assert.equal(call(4).selected.kind, "start");
+  assert.equal(starts, 2);
 });
 
 test("a completed stale verdict starts one replacement and retains its explanation across a notice", () => {

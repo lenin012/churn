@@ -9,7 +9,7 @@ import { actionTools, codexCheckEnvFile, type HookRules } from "@churn/agents";
 import { filesTree } from "./checks.ts";
 
 type Verdict = { output: string; isError: boolean; tree?: string };
-type Pending = { verdict?: Verdict; dropped: boolean; attachments: Map<unknown, string | undefined> };
+type Pending = { verdict?: Verdict; dropped: boolean; attachments: Map<unknown, string | undefined>; observations: (string | undefined)[] };
 
 export function attachRunning<T extends { waiting: Set<unknown>; ids: Set<unknown> }>(
   invocation: T, id: unknown, running: Map<unknown, T>,
@@ -30,7 +30,10 @@ export class CheckVerdicts {
     let dropped = false;
     if (pending?.verdict) {
       const current = this.tree();
-      if (pending.verdict.tree && current && pending.verdict.tree !== current) {
+      if (pending.observations.length) {
+        this.pending.delete(key);
+        return { kind: "result", pending, verdict: this.describe(pending, pending.verdict, current) };
+      } else if (pending.verdict.tree && current && pending.verdict.tree !== current) {
         this.pending.delete(key);
         pending = undefined;
         dropped = true;
@@ -40,10 +43,12 @@ export class CheckVerdicts {
       }
     }
     if (pending) {
-      pending.attachments.set(id, this.tree());
+      const observed = this.tree();
+      pending.attachments.set(id, observed);
+      pending.observations.push(observed);
       return { kind: "wait", pending };
     }
-    pending = { dropped, attachments: new Map() };
+    pending = { dropped, attachments: new Map(), observations: [] };
     this.pending.set(key, pending);
     return { kind: "start", pending };
   }
@@ -60,14 +65,24 @@ export class CheckVerdicts {
   private describe(pending: Pending, verdict: Verdict, current?: string, attached?: string, repeat = false): Verdict {
     const { tree } = verdict;
     let freshness = "Freshness unknown.";
-    if (tree && current && (!repeat || attached !== undefined)) {
-      if (current === tree && (!repeat || attached === tree)) freshness = "Verdict is current.";
+    if (tree && current && (!repeat || attached !== undefined) && pending.observations.every((value) => value !== undefined)) {
+      if (current === tree && (!repeat || attached === tree) && pending.observations.every((value) => value === tree)) freshness = "Verdict is current.";
       else {
         freshness = "This verdict is stale because the check ran on the files before the edit. Call `churn_check` again for a fresh run.";
       }
     }
     return { ...verdict, output: `${pending.dropped ? "The earlier verdict was dropped because the files changed.\n" : ""}${verdict.output}\nChecked tree: ${tree ?? "unknown or mixed"}. ${freshness}` };
   }
+}
+
+export function selectCheck<T>(verdicts: CheckVerdicts, key: string, id: unknown, start: () => T, wait: () => void) {
+  const selected = verdicts.attach(key, id);
+  if (selected.kind === "wait") wait();
+  if (selected.kind === "start") {
+    try { return { selected, invocation: start() }; }
+    catch (error) { verdicts.remove(key, selected.pending); throw error; }
+  }
+  return { selected };
 }
 
 function serve() {
@@ -144,26 +159,29 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
     const { worktree } = read("attempt.json");
     const args = commandOf(params.name, params.arguments, worktree);
     const key = params.name === "churn_check" ? JSON.stringify(args) : undefined;
-    const selected = key === undefined ? undefined : verdicts.attach(key, id);
+    const start = () => {
+      const env = {
+        ...process.env,
+        CHURN_WORKER: "1",
+        CHURN_ATTEMPT: runDir,
+        CHURN_CHECK_ENV: readFileSync(codexCheckEnvFile(runDir), "utf8"),
+      };
+      return spawn(churn, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe", ...(key ? ["ipc" as const] : [])] });
+    };
+    const decision = key === undefined ? undefined : selectCheck(verdicts, key, id, start, () => {
+      const existing = checks.get(key);
+      if (existing) attachRunning(existing, id, running);
+    });
+    const selected = decision?.selected;
     if (selected?.kind === "result") {
       checks.delete(key!);
       result(id, selected.verdict!.output, selected.verdict!.isError);
       return;
     }
     if (selected?.kind === "wait") {
-      const existing = checks.get(key!);
-      if (existing) {
-        attachRunning(existing, id, running);
-      }
       return;
     }
-    const env = {
-      ...process.env,
-      CHURN_WORKER: "1",
-      CHURN_ATTEMPT: runDir,
-      CHURN_CHECK_ENV: readFileSync(codexCheckEnvFile(runDir), "utf8"),
-    };
-    const child = spawn(churn, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe", ...(key ? ["ipc" as const] : [])] });
+    const child = decision?.invocation ?? start();
     const invocation: Invocation = { child, waiting: new Set([id]), ids: new Set([id]), chunks: [], owed: false, pending: selected?.pending };
     if (key) checks.set(key, invocation);
     running.set(id, invocation);
