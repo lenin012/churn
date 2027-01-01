@@ -70,12 +70,12 @@
     {
       "id": "incomplete-steps",
       "title": "The next attempt is told that the earlier work is in the worktree",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 1 h",
       "summary": "Estimate: about 1 h. A step that does not end `done` is not committed, but its work stays in the order's worktree and the next attempt starts from it. The brief says so only after an allowance ending or a switch of harness, and each try counts against the limit of three.",
-      "detail": "Why it is here: On 2027-01-01 four orders blocked this way: the first conversion order (nine implementer attempts, cancelled), the driver's MCP server twice (six attempts) and the Git reads order once (three). In each, the plan's step was larger than one attempt, and each block cost an owner's reply. Why this estimate: A section of the brief in `start.ts` and, if the owner wants it, the count in `claimTask`. Checked against the code on 2027-01-01: the work is not lost. Waits for a decision: whether a try that added work counts against the limit.",
+      "detail": "Why it is here: On 2027-01-01 four orders blocked this way: the first conversion order (nine implementer attempts, cancelled), the driver's MCP server twice (six attempts) and the Git reads order once (three). In each, the plan's step was larger than one attempt, and each block cost an owner's reply. Why this estimate: A section of the brief in `start.ts` and, if the owner wants it, the count in `claimTask`. Checked against the code on 2027-01-01: the work is not lost. Decided: whether a try that added work counts against the limit. Decided by the owner on 2027-01-01: a try that added work still counts against the limit.",
       "sources": [
         {
           "label": "Backlog",
@@ -87,12 +87,12 @@
     {
       "id": "review-convergence",
       "title": "A repeat review keeps to its findings",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 1 h",
       "summary": "Estimate: about 1 h. A review that reads a fix may raise new findings in parts that it read before. The third `changes_requested` then blocks the order, though every earlier finding was fixed.",
-      "detail": "Why it is here: On 2027-01-01 five orders blocked at the third round, one of them twice. Each round fixed what the round before had found and met new, rarer cases: a nested bare repository, a directory named like a subcommand, a rounding difference of $0.0001. The driver's direction that closed them: a repeat review requires only what fails a case that the order names or breaks behavior that existed before; anything else is a note for a later order. Why this estimate: Text of the reviewer's brief for a repeat review, and the rule for what counts toward the block. The owner decides the rule. Waits for a decision: what a repeat review may still require. Later the same day the Git reads order took 10 review runs and 15 implementer runs for 362 lines, and the MCP server order reached finding F16 over six reviews.",
+      "detail": "Why it is here: On 2027-01-01 five orders blocked at the third round, one of them twice. Each round fixed what the round before had found and met new, rarer cases: a nested bare repository, a directory named like a subcommand, a rounding difference of $0.0001. The driver's direction that closed them: a repeat review requires only what fails a case that the order names or breaks behavior that existed before; anything else is a note for a later order. Why this estimate: Text of the reviewer's brief for a repeat review, and the rule for what counts toward the block. The owner decides the rule. Decided: what a repeat review may still require. Later the same day the Git reads order took 10 review runs and 15 implementer runs for 362 lines, and the MCP server order reached finding F16 over six reviews. Decided by the owner on 2027-01-01: a repeat review requires only what fails a case the order names, breaks earlier behavior or was not fixed.",
       "needsOwner": true,
       "sources": [
         {
@@ -104,12 +104,12 @@
     {
       "id": "tester-fixer-dead-end",
       "title": "An order goes on after a task fails for good or is replaced",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "1 to 2 h",
       "summary": "Estimate: 1 to 2 h. After a task's third failure the task cannot start again, and the owner's reply does not reset its attempts. When the owner's reply makes the foreman plan the rest again, the tasks of the old plan stay: a failed one refuses the review until the owner runs `churn retire-task`, and a waiting one cannot be retired at all, so it must be run as an empty check.",
-      "detail": "Why it is here: On the commit-subjects order the owner changed the database by hand to go on. On 2027-01-01 the driver retired superseded tasks on two orders, three times, and one order had to run two replaced tasks to reach its review. No owner of a work repository can be asked to do that. Why this estimate: The foreman replaces tasks when it plans again, or a retirement that takes a waiting task, and a new ADR. Checked against the code on 2027-01-01. Waits for a decision: it changes ADR 0063. On the release order of 2027-01-01 the one tester-fixer task of a one-order feature used its three attempts: it could not start again, a second one was refused, and `churn retire-task` refused because no later task had passed.",
+      "detail": "Why it is here: On the commit-subjects order the owner changed the database by hand to go on. On 2027-01-01 the driver retired superseded tasks on two orders, three times, and one order had to run two replaced tasks to reach its review. No owner of a work repository can be asked to do that. Why this estimate: The foreman replaces tasks when it plans again, or a retirement that takes a waiting task, and a new ADR. Checked against the code on 2027-01-01. Decided: it changes ADR 0063. On the release order of 2027-01-01 the one tester-fixer task of a one-order feature used its three attempts: it could not start again, a second one was refused, and `churn retire-task` refused because no later task had passed. Decided by the owner on 2027-01-01: the owner's reply gives a failed task fresh attempts, and the foreman retires the tasks it replaces. It changes ADR 0063.",
       "sources": [
         {
           "label": "Backlog",
@@ -121,7 +121,7 @@
     {
       "id": "foreman-fresh-session",
       "title": "The foreman starts each wake with a fresh session",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "about 1 h",
@@ -137,12 +137,12 @@
     {
       "id": "codex-driver-cost",
       "title": "A Codex driver",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "feature",
       "estimate": "3 to 4 h",
       "summary": "Estimate: 3 to 4 h. `churn driver` starts only a Claude Code session. Its cost is in `churn report` since `97814eb`, as a line of its own. To find out: how a Codex driver learns that the factory needs it, and whether a filter on command output, such as rtk, lowers a driver's cost.",
-      "detail": "Why it is here: The owner asked for it on 2026-12-31. On a work installation every token of the driver is billed, and the owner has a Codex subscription that a Claude Code driver does not use. Why this estimate: A Codex driver needs a way to be woken and a live trial. Waits for a decision: a live Codex trial needs the owner's word.",
+      "detail": "Why it is here: The owner asked for it on 2026-12-31. On a work installation every token of the driver is billed, and the owner has a Codex subscription that a Claude Code driver does not use. Why this estimate: A Codex driver needs a way to be woken and a live trial. Decided: a live Codex trial needs the owner's word. Sent on 2027-01-01 with no live Codex session; the first live trial is the owner's, after an update.",
       "needsOwner": true,
       "sources": [
         {
@@ -201,22 +201,6 @@
       ]
     },
     {
-      "id": "driver-mcp",
-      "title": "An MCP server for the driver",
-      "stage": "running",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "3 to 5 h",
-      "summary": "Estimate: 3 to 5 h. The driver talks to Churn through a server with a few typed tools, in place of shell commands and a skill that explains their JSON. One call answers a whole question, such as why an order is blocked and what the owner can do about it, so the driver does not take several turns of roster, request list and logs to get there. A tool returns a digest, and the full record only when asked.",
-      "detail": "Why it is here: The owner asked for it on 2027-01-01, in place of the owner's client for now. On that day each event of the factory cost the driver two to four commands and a filter written by hand. Uber found that a tool which runs the whole loop and returns a summary saves 55 % to 100 % of the tokens, and that tool schemas are paid for on every turn, so the tools must be few. Any later client can use the same server. Why this estimate: Churn already serves two MCP tools to Codex workers, and `churn driver-floor` is the digest of one project. A server with about six tools over commands that exist. The owner decided on 2027-01-01: it reads and relays, with the actions that the skill allows today, and never `churn home approve`, `churn update` or a push.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "role-benchmark",
       "title": "A benchmark for each role, from a repository's own landed orders",
       "stage": "evaluate",
@@ -235,7 +219,7 @@
     {
       "id": "driver-onboarding",
       "title": "Onboarding that the driver leads",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "feature",
       "estimate": "4 to 6 h",
@@ -277,26 +261,6 @@
         {
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "db-schema",
-      "title": "One typed schema for the database, with generated migrations",
-      "stage": "later",
-      "theme": "product",
-      "kind": "feature",
-      "estimate": "eight work orders; waits for a decision",
-      "summary": "Estimate: eight work orders, 2,000 to 3,500 changed lines. Decision: adopt now on a release candidate, or wait. The spike landed on 2027-01-01 (`spikes/db-schema/REPORT.md`). Drizzle 1.0.0-rc.6 gives one schema file, generated SQL and typed queries on Churn's own `node:sqlite` handle with no build step, but the stable release has no `node:sqlite` driver. Prisma is excluded: its transactions are async and it owns the connection.",
-      "detail": "Why it is here: The owner asked for it on 2027-01-01. `packages/cli/src/db/migrations.ts` is 71 statements appended by hand, and the 26 modules of `packages/cli/src/db/` hold 458 `prepare` and `exec` calls that cast each row field by field. Why this estimate: The spike's own count: one order for the schema file, the dependency and its ADR, then seven independent orders by module group; low confidence, from two sampled modules. The driver's recommendation: wait for Drizzle 1.0. A release candidate would be a dependency of every release, and the move rewrites every database module while the integration tests are parked.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        },
-        {
-          "label": "Spike report",
-          "path": "../../spikes/db-schema/REPORT.md"
         }
       ]
     },
@@ -357,23 +321,6 @@
       "estimate": "none",
       "summary": "Estimate: none. No worker has asked the memory anything (ADR 0029), and Churn's own factory uses none.",
       "detail": "Why it is here: A part that no worker uses is one more thing to install, secure and explain on a work machine. Why this estimate: It is a decision, not work. Waits for a decision: whether it stays.",
-      "needsOwner": true,
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "plan-md",
-      "title": "Delete `docs/plan/PLAN.md`",
-      "stage": "later",
-      "theme": "repository",
-      "kind": "fix",
-      "estimate": "minutes",
-      "summary": "Estimate: minutes. It is the v0.1 design, which ADR 0025 replaced, and `AGENTS.md` points agents to it.",
-      "detail": "Why it is here: It is 1,358 lines that an agent may read as current. Its own first line says it is history. Why this estimate: One deleted file and one line of `AGENTS.md`, by hand. Waits for a decision: the owner's word.",
       "needsOwner": true,
       "sources": [
         {

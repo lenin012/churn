@@ -102,7 +102,6 @@ These rules say how the runtime behaves now. ADRs 0049, 0050, 0052, 0053 and 006
 ## Decisions
 
 - `docs/adr/README.md`: the ADR index and the vocabulary. Use its words in code, docs, UI, and commits.
-- `docs/plan/PLAN.md`: the v0.1 plan. If it and an accepted ADR disagree, the ADR wins.
 - `packages/contracts` holds the types the packages share.
 
 A change that alters an ADR's decision needs a new ADR that supersedes it. Do not edit the decision of an accepted ADR.
