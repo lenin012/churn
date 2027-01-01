@@ -41,7 +41,9 @@ function recordsIn(path: string, repo: string) {
     const asIs = openAsIs(path);
     try {
       const table = asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'driver_sessions'").get();
-      if (!hasRecords(asIs, repo) && !(table && driverSessionsOf(asIs, repo).length)) {
+      if (!hasRecords(asIs, repo) && !(table && asIs.prepare("SELECT 1 FROM driver_sessions WHERE repo = ? LIMIT 1").get(repo)) &&
+          !(asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_driver_sessions'").get() &&
+            asIs.prepare("SELECT 1 FROM codex_driver_sessions WHERE repo = ? LIMIT 1").get(repo))) {
         return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [], resumeEvidence: [] };
       }
     } finally {
@@ -325,7 +327,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
       const row = evidence.find((item) => item.attemptId === attempt.attemptId);
       return { ...attempt, startedAt: row ? recordedLaunch(row.runDir, row.attemptId) ?? "" : "" };
     }), histories.flatMap((group) => group.gates), from, to)];
-  const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.sessionId]));
+  const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.harness ?? "claude-code", session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
   const groups = histories.map((group) => closureOf(group, from, to));

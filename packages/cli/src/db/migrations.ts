@@ -749,4 +749,12 @@ export const migrations = [
   // Optional worker feedback, separate from summaries and artifacts (ADR 0128); no backfill.
   `ALTER TABLE attempts ADD COLUMN feedback TEXT;`,
   `ALTER TABLE requests ADD COLUMN backlog_source TEXT;`,
+  // Legacy driver rows remain Claude Code; Codex observations have their own identity and optional locator.
+  `CREATE TABLE codex_driver_sessions (
+     repo TEXT NOT NULL,
+     session_id TEXT NOT NULL,
+     started_at TEXT NOT NULL,
+     transcript_path TEXT,
+     PRIMARY KEY (repo, session_id)
+   );`,
 ];

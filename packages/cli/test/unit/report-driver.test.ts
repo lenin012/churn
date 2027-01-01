@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addPiRun, createOrder, openDb, recordDriverSession } from "../../src/db.ts";
+import { addPiRun, createOrder, driverSessionsOf, openDb, recordDriverSession } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
 import { driverSection } from "../../src/report-driver.ts";
 
@@ -25,6 +25,54 @@ test("older usage is reported before first observation and pricing is per entry"
     assert.equal(section.byModel.known!.partial, true);
     assert.deepEqual(section.unpricedSessions, ["resumed"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("legacy driver-only databases migrate and Codex observations retain their identity", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-driver-codex-"));
+  const env = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  Object.assign(process.env, { CHURN_STATE_DIR: join(root, "state"), CHURN_CONFIG_DIR: join(root, "config"), HC_SESSION: "driver-codex-test" });
+  try {
+    const repo = join(root, "repo");
+    const path = join(root, "state/projects/a/churn.sqlite");
+    const transcript = join(root, "claude.jsonl");
+    const codex = join(root, "codex.jsonl");
+    const at = (day: number) => new Date(Date.UTC(2026, 0, day)).toISOString();
+    writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: at(2),
+      message: { id: "a", model: "known", usage: { input_tokens: 10, output_tokens: 2 } } }) + "\n");
+    const old = openDb(path);
+    recordDriverSession(old, { repo, sessionId: "same", startedAt: at(1), transcriptPath: transcript });
+    old.exec("DROP TABLE codex_driver_sessions; UPDATE schema_version SET version = version - 1");
+    old.close();
+    const card = { path: "test", models: { known: { input_cost_per_token: 1, output_cost_per_token: 2 } } };
+    assert.throws(() => reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card), /schema version/);
+    openDb(path).close();
+    const baseline = reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card, true);
+    assert.equal(baseline.driver!.tokens.input, 10);
+    const db = openDb(path);
+    recordDriverSession(db, { repo, harness: "codex", sessionId: "same", startedAt: at(2) });
+    recordDriverSession(db, { repo, harness: "codex", sessionId: "same", startedAt: at(3), transcriptPath: codex });
+    recordDriverSession(db, { repo, harness: "codex", sessionId: "same", startedAt: at(4) });
+    assert.deepEqual(driverSessionsOf(db, repo).find((row) => row.harness === "codex"),
+      { repo, harness: "codex", sessionId: "same", startedAt: at(2), transcriptPath: codex });
+    db.close();
+    writeFileSync(codex, [at(1), at(2), at(2), at(4)].map((timestamp) => JSON.stringify({ timestamp,
+      type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100, cached_input_tokens: 50 } } } })).join("\n"));
+    const report = reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card, true);
+    assert.equal(report.driver!.sessions, 2);
+    assert.equal(report.driver!.tokens.input, 10);
+    assert.equal(report.driver!.listPriceUsd, 14);
+    assert.deepEqual(report.driver!.codexNotCounted, ["same"]);
+    assert.match(reportText(report), /Codex sessions not counted/);
+    assert.deepEqual(report.usage, baseline.usage);
+    assert.deepEqual(report.previous, baseline.previous);
+    assert.equal(reportOf(repo, Date.parse(at(3)), Date.parse(at(4)), card).driver, undefined);
+    assert.deepEqual(reportOf(repo, Date.parse(at(4)), Date.parse(at(5)), card).driver!.codexNotCounted, ["same"]);
+    writeFileSync(codex, "malformed\n");
+    assert.deepEqual(reportOf(repo, Date.parse(at(2)), Date.parse(at(3)), card).driver!.codexNotCounted, ["same"]);
+  } finally {
+    for (const [key, value] of Object.entries(env)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a large transcript does not exceed the function argument limit", () => {

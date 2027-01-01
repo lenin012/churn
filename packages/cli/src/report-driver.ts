@@ -1,12 +1,31 @@
 import { readTimedUsage, type TimedUsage } from "@churn/agents";
+import { readFileSync } from "node:fs";
 import type { DriverSession } from "./db.ts";
 import { priceOf, type PriceCard } from "./list-price.ts";
 
 export function driverSection(sessions: DriverSession[], from: number, to: number, card: PriceCard) {
   const entries: { sessionId: string; usage: TimedUsage }[] = [];
   const unreadableSessions: string[] = [];
+  const codexNotCounted: string[] = [];
   for (const session of sessions) {
-    const usage = readTimedUsage(session.transcriptPath);
+    if (session.harness === "codex") {
+      let timestamps: number[] = [];
+      try {
+        timestamps = readFileSync(session.transcriptPath!, "utf8").split("\n").flatMap((line) => {
+          try {
+            const entry = JSON.parse(line);
+            const at = Date.parse(entry.timestamp);
+            return entry.type === "event_msg" && entry.payload?.type === "token_count" && Number.isFinite(at) ? [at] : [];
+          } catch { return []; }
+        });
+      } catch { /* The observation still discloses an unavailable transcript. */ }
+      if (timestamps.some((at) => at >= from && at < to) ||
+          (!timestamps.length && Date.parse(session.startedAt) >= from && Date.parse(session.startedAt) < to)) {
+        codexNotCounted.push(session.sessionId);
+      }
+      continue;
+    }
+    const usage = session.transcriptPath ? readTimedUsage(session.transcriptPath) : undefined;
     if (!usage) {
       if (Date.parse(session.startedAt) >= from && Date.parse(session.startedAt) < to) unreadableSessions.push(session.sessionId);
       continue;
@@ -15,7 +34,7 @@ export function driverSection(sessions: DriverSession[], from: number, to: numbe
       if (Date.parse(entry.timestamp) >= from && Date.parse(entry.timestamp) < to) entries.push({ sessionId: session.sessionId, usage: entry });
     }
   }
-  if (!entries.length && !unreadableSessions.length) return undefined;
+  if (!entries.length && !unreadableSessions.length && !codexNotCounted.length) return undefined;
   const summarize = (rows: typeof entries, missing: number) => {
     const tokens = { input: 0, cacheRead: 0, cacheCreation: 0, cacheCreation5m: 0, cacheCreation1h: 0, output: 0 };
     let listPriceUsd: number | null = null;
@@ -43,9 +62,11 @@ export function driverSection(sessions: DriverSession[], from: number, to: numbe
   const models = [...new Set(entries.map(({ usage }) => usage.model).filter((model): model is string => model !== null))].sort();
   return {
     basis: "API list-price equivalents, not a bill. Unsplit Claude Code cache writes that were priced use the 1-hour rate.",
-    ...summarize(entries, unreadableSessions.length), unreadableSessions: unreadableSessions.sort(),
+    ...summarize(entries, unreadableSessions.length + codexNotCounted.length), unreadableSessions: unreadableSessions.sort(),
     byModel: Object.fromEntries(models.map((model) => [model, summarize(entries.filter((entry) => entry.usage.model === model), 0)])),
     withoutModel: summarize(entries.filter((entry) => entry.usage.model === null), 0),
+    ...(codexNotCounted.length && { codexNotCounted: codexNotCounted.sort(),
+      codexDisclosure: "Codex sessions not counted: interactive timestamp, baseline and model attribution are not established." }),
   };
 }
 
