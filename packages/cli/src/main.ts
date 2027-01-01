@@ -17,7 +17,7 @@ import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
 import { dispatchDriver } from "./driver-codex.ts";
 import { driverFloor } from "./driver-floor.ts";
-import { driverMcp, enterDriverMcp } from "./driver-mcp.ts";
+import { cliOptions, driverMcp, enterDriverMcp } from "./driver-mcp.ts";
 import { driverGrantCommand } from "./driver-grant.ts";
 import { fullCheck, fullCheckRun } from "./full-check.ts";
 import { grantRun } from "./grant-run.ts";
@@ -229,45 +229,7 @@ async function main() {
     args: cut < 0 ? argv : argv.slice(0, cut),
     allowPositionals: true,
     options: {
-      brief: { type: "string" },
-      order: { type: "string" },
-      repo: { type: "string" },
-      event: { type: "string" },
-      json: { type: "boolean" },
-      title: { type: "string" },
-      "goal-file": { type: "string" },
-      "text-file": { type: "string" },
-      file: { type: "string" },
-      slug: { type: "string" },
-      direct: { type: "boolean" },
-      foreman: { type: "boolean" },
-      driver: { type: "boolean" },
-      again: { type: "boolean" },
-      external: { type: "boolean" },
-      "assume-defaults": { type: "boolean" },
-      after: { type: "string" },
-      key: { type: "string" },
-      "if-current": { type: "string" },
-      until: { type: "string" },
-      reason: { type: "string" },
-      lane: { type: "string" },
-      id: { type: "string" },
-      account: { type: "string" },
-      side: { type: "string" },
-      yes: { type: "boolean" },
-      commit: { type: "string" },
-      home: { type: "string" },
-      from: { type: "string" },
-      port: { type: "string" },
-      days: { type: "string" },
-      previous: { type: "boolean" },
-      continue: { type: "boolean" },
-      details: { type: "boolean" },
-      rollback: { type: "boolean" },
-      preview: { type: "boolean" },
-      "restore-backup": { type: "boolean" },
-      short: { type: "boolean" },
-      request: { type: "string" },
+      ...cliOptions,
       ...(only === "driver" ? { harness: { type: "string" as const } } : {}),
     },
   });

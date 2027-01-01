@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tmpdir } from "node:os";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
@@ -105,6 +105,17 @@ test("driver MCP initializes a guard for options before the command on fresh sta
       return { repo: top } as Parameters<typeof createDriverMcpHandler>[0];
     });
     exclusive();
+  } finally {
+    leave();
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test("update preview with driver-mcp as a commit does not initialize releases", () => {
+  const top = mkdtempSync(join(tmpdir(), "driver-mcp-preview-"));
+  try {
+    enterDriverMcp(top, ["update", "--preview", "--commit", "driver-mcp"]);
+    assert.equal(existsSync(releasesDir(top)), false);
   } finally {
     leave();
     rmSync(top, { recursive: true, force: true });

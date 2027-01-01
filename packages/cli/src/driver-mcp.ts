@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename } from "node:path";
+import { parseArgs } from "node:util";
 import { statePaths } from "@churn/journal";
 import { execFileSync } from "node:child_process";
 import { driverProject } from "./driver-project.ts";
@@ -21,8 +22,29 @@ import { orderGit } from "./order-git.ts";
 import { enter, leave, share } from "./release-guard.ts";
 import { readSelection, releasesDir } from "./release-state.ts";
 
+export const cliOptions = {
+  brief: { type: "string" }, order: { type: "string" }, repo: { type: "string" }, event: { type: "string" },
+  json: { type: "boolean" }, title: { type: "string" }, "goal-file": { type: "string" },
+  "text-file": { type: "string" }, file: { type: "string" }, slug: { type: "string" },
+  direct: { type: "boolean" }, foreman: { type: "boolean" }, driver: { type: "boolean" },
+  again: { type: "boolean" }, external: { type: "boolean" }, "assume-defaults": { type: "boolean" },
+  after: { type: "string" }, key: { type: "string" }, "if-current": { type: "string" },
+  until: { type: "string" }, reason: { type: "string" }, lane: { type: "string" }, id: { type: "string" },
+  account: { type: "string" }, side: { type: "string" }, yes: { type: "boolean" }, commit: { type: "string" },
+  home: { type: "string" }, from: { type: "string" }, port: { type: "string" }, days: { type: "string" },
+  previous: { type: "boolean" }, continue: { type: "boolean" }, details: { type: "boolean" },
+  rollback: { type: "boolean" }, preview: { type: "boolean" }, "restore-backup": { type: "boolean" },
+  short: { type: "boolean" }, request: { type: "string" },
+} as const;
+
 export function enterDriverMcp(top: string, args: string[]): void {
-  if (args.includes("driver-mcp")) mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
+  let command: string | undefined;
+  try {
+    command = parseArgs({ args, options: cliOptions, allowPositionals: true, strict: false }).positionals[0];
+  } catch {
+    // The selected release handles argument errors after dispatch.
+  }
+  if (command === "driver-mcp") mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
   enter(top);
 }
 
