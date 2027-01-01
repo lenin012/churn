@@ -16,10 +16,11 @@ export {
   boundGrants, confirmationById, countRetries, delegatedLandings, delegatedRepos, delegatedSubjects, type DelegatedWork,
   grantById, grantOperations, grantRows, grantWork, insertConfirmation, insertGrant, insertOperation, insertReservation,
   landedFacts, linkWork, operationById, releaseWork, reservationById, reservedBy, settleReservation,
-  type StoredOperation, unfinishedWork, updateGrant, useConfirmation, workOf, targetOf,
+  type StoredOperation, unfinishedWork, updateGrant, useConfirmation, workOf, targetOf, type FollowUp, pendingFollowUp,
+  settleFollowUp,
 } from "./db/delegation.ts";
 export {
-  type Event, type GateInput, insertInput, isQualifyingReply, latestQualifyingReply, qualifyingReply, nextEvent, originEvent, recordDecision, settleEvent, wasDecided,
+  type Event, type GateInput, insertInput, isUnsettled, isQualifyingReply, latestQualifyingReply, qualifyingReply, nextEvent, originEvent, recordDecision, settleEvent, wasDecided,
 } from "./db/events.ts";
 export {
   adrNumbersOf, type DraftFeature, type DraftOrder, type FeatureBrief, featureOf, isLanding, landingOf, oneOrderFeature,
@@ -75,7 +76,7 @@ export {
 export {
   addAnswer, createRequest, type DelegatedAnswer, failRequest, finishRequest, hasRequest, laneDefinitionOf, refreshDraft,
   type Request, requestById, requestEntries, requestRevision, type RequestRow, requestRows, setRunner,
-  storeTakenDefaults, takenDefaults, discardRequest,
+  storeTakenDefaults, takenDefaults, discardRequest, clearRunner,
 } from "./db/requests.ts";
 export {
   addPendingLanding, addRuntimeWait, dropPendingLanding, dropRuntimeWait, pendingLandings, pendingRuntimeWaits,

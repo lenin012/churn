@@ -32,6 +32,8 @@ export function locked(path: string): boolean {
 }
 
 export function alive(pid: number): boolean {
+  // 0 records that nothing runs; signalled, it would reach the caller's own process group.
+  if (pid === 0) return false;
   try {
     process.kill(pid, 0);
     return true;

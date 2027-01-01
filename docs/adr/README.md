@@ -63,6 +63,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | driver session | The owner's Claude Code or Codex session that `churn driver` starts in a project's main checkout (ADRs 0072, 0136). It is neither the driver nor a worker. |
 | owner console | The owner's Pi client that `churn console` starts in a project's main checkout (ADR 0075). It is not the driver, a driver session or a worker. |
 | direct edit | One exact displayed patch that the owner applies from the owner console to the main checkout, uncommitted, with no proof, review or landing (ADR 0077). |
+| relay follow-up | What a committed driver action still has to start or end (ADR 0145). |
 | roster | The list of work orders and tasks, running and next, across repositories. |
 | mod | A herdr-app panel kept in this repository. |
 | memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
@@ -273,5 +274,6 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0136](0136-start-a-codex-driver-session.md) | The owner may select Codex for a driver session | proposed |
 | [0142](0142-guard-driver-mcp-relays.md) | Guard driver MCP relays against runtime switches | proposed |
 | [0143](0143-record-task-replacement-replays.md) | Record successful task replacement replays | proposed |
+| [0145](0145-recover-driver-relay-follow-up.md) | A replay of a driver relay starts or ends what its committed action left, from a follow-up stored with the audit row | proposed |
 | [0147](0147-preserve-owner-hold-intervals.md) | Preserve owner-hold intervals and their coverage for reporting | proposed |
 | [0141](0141-skill-evaluation.md) | The owner compares a skill with paired isolated worker trials | proposed |

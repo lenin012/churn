@@ -14,7 +14,9 @@ import { eligibleStarts } from "./worker-allowance.ts";
 type DetachedOrder = { orderId: string; slug: string };
 
 /** Starts `churn <command>` as its own process, which outlives this one and its terminal. It logs into `dir`. */
-function detach(paths: StatePaths, dir: string, command: string[], logName: string, extra: Record<string, string> = {}) {
+function detach(
+  paths: StatePaths, dir: string, command: string[], logName: string, extra: Record<string, string> = {},
+): number | undefined {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const log = openSync(join(dir, logName), "a", 0o600);
   // The new process is not the program of this terminal, and is an automatic wake only if `extra` says so.
@@ -33,6 +35,11 @@ function detach(paths: StatePaths, dir: string, command: string[], logName: stri
   }
   child.unref();
   closeSync(log);
+  if (child.pid === undefined) {
+    // Node reports why later, and an `error` event that nothing hears ends the process.
+    child.on("error", (error) => console.error(error.message));
+    throw new Error(`could not start churn ${command[0]}`);
+  }
   return child.pid;
 }
 

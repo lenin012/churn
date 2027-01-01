@@ -141,6 +141,14 @@ export function setRunner(db: Db, requestId: string, pid: number, started?: stri
     .run(pid, started ?? null, requestId);
 }
 
+/** Records that nothing runs a request whose run `pid` could not start. A runner with a start time is a real one. */
+export function clearRunner(db: Db, requestId: string, pid: number) {
+  db.prepare(
+    `UPDATE requests SET runner_pid = 0
+     WHERE request_id = ? AND state = 'running' AND runner_pid = ? AND runner_started IS NULL`,
+  ).run(requestId, pid);
+}
+
 /** With `runnerPid`, only while that process is still the runner: one found dead may have handed the request on. */
 export function failRequest(db: Db, requestId: string, reason: string, runnerPid?: number) {
   transaction(db, () => {
@@ -186,7 +194,8 @@ export function discardRequest(db: Db, requestId: string): Pick<Ticket, "group" 
     dropSupervised(db, requestId);
     staleIntents(db, requestId, null);
     stalePackets(db, requestId, null);
-    if (pid === process.pid || (started === null && state !== "running")) return;
+    // Runner 0 is nothing running, and no group 0 may be signalled: it is the caller's own.
+    if (pid === 0 || pid === process.pid || (started === null && state !== "running")) return;
     return { group: pid, groupStarted: started };
   });
 }

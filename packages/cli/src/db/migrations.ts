@@ -813,4 +813,6 @@ export const migrations = [
      launch_state TEXT NOT NULL CHECK (launch_state IN ('never', 'pending', 'exited')),
      diagnostic TEXT
    );`,
+  // What a committed driver action still has to start or end; NULL once nothing is left (ADR 0145).
+  `ALTER TABLE operations ADD COLUMN follow_up TEXT;`,
 ];

@@ -137,15 +137,32 @@ export function operationById(db: Db, repo: string, id: string): StoredOperation
   };
 }
 
-export function insertOperation(db: Db, operation: StoredOperation): void {
+/** What a committed operation still has to start or end (ADR 0145). */
+export type FollowUp =
+  | { kind: "curate" }
+  | { kind: "wake"; orders: { orderId: string; slug: string; event: string }[] }
+  | { kind: "lead"; orders: string[] }
+  | { kind: "release"; slug: string }
+  | { kind: "stop"; attempts: string[] };
+
+export function insertOperation(db: Db, operation: StoredOperation, followUp?: FollowUp): void {
   const { id, repo, grantId, confirmationId, actor, model, action, target, revision, inputHash, outcome, result } = operation;
   db.prepare(
     `INSERT INTO operations (operation_id, repo, grant_id, confirmation_id, actor, model, action, target, revision,
-       input_hash, outcome, result, at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       input_hash, outcome, result, at, follow_up)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id, repo, grantId, confirmationId, actor, model, action, target, revision, inputHash, outcome,
-    JSON.stringify(result ?? null), now());
+    JSON.stringify(result ?? null), now(), followUp ? JSON.stringify(followUp) : null);
+}
+
+export function pendingFollowUp(db: Db, repo: string, id: string): FollowUp | undefined {
+  const row = db.prepare("SELECT follow_up FROM operations WHERE repo = ? AND operation_id = ?").get(repo, id);
+  return row?.follow_up ? JSON.parse(row.follow_up as string) : undefined;
+}
+
+export function settleFollowUp(db: Db, repo: string, id: string): void {
+  db.prepare("UPDATE operations SET follow_up = NULL WHERE repo = ? AND operation_id = ?").run(repo, id);
 }
 
 export function insertConfirmation(db: Db, confirmation: Confirmation): void {

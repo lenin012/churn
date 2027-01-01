@@ -74,6 +74,9 @@ export function settleEvent(db: Db, eventId: string) {
   db.prepare("UPDATE events SET settled_at = ? WHERE event_id = ?").run(now(), eventId);
 }
 
+export const isUnsettled = (db: Db, eventId: string) =>
+  Boolean(db.prepare("SELECT 1 FROM events WHERE event_id = ? AND settled_at IS NULL").get(eventId));
+
 /**
  * Whether a tool has already acted on this event. A call that failed acted on nothing: such is every call of a pi
  * that outlived its wake.

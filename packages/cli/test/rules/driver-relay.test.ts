@@ -3,11 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision, storeTakenDefaults } from "../../src/db.ts";
+import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision, storeTakenDefaults, discardRequest, migrations, pendingFollowUp, settleEvent } from "../../src/db.ts";
 import { driverAuthority, issueDriverGrant, revokeDriverGrant } from "../../src/driver-grant.ts";
 import { answerDriver, handInDriver, holdDriver, releaseDriver, replyDriver, retireTaskDriver } from "../../src/driver-relay.ts";
 import { eventPrompt } from "../../src/prompt.ts";
 import { fitting, granted } from "./orders-31-45-fixtures.ts";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { isKilled, startRun } from "../../src/curate.ts";
 
 test("driver retires a superseded task and audits before wake without the reason", () => {
   const root = mkdtempSync(join(tmpdir(), "driver-retire-"));
@@ -370,4 +373,133 @@ test("driver Hand in leaves a stale lane removal preview and audit unchanged", a
   assert.deepEqual(requestRows(l.db).find((row) => row.requestId === id), before);
   assert.equal(l.db.prepare("SELECT count(*) AS n FROM orders").get()!.n, orders);
   assert.deepEqual(grantOperations(l.db, grant.grantId), audit);
+});
+
+/** A database with a driver grant, and what the follow-up cases act on. */
+function followUps() {
+  const root = mkdtempSync(join(tmpdir(), "driver-follow-up-"));
+  const path = join(root, "db");
+  const authority = driverAuthority({ repo: root, side: "work", account: "account", route: "route" });
+  let db = openDb(path);
+  const grant = issueDriverGrant(db, authority, "2099-01-01T00:00:00Z");
+  return {
+    root, authority, grant,
+    get db() { return db; },
+    reopen() { db.close(); db = openDb(path); },
+    close() { db.close(); rmSync(root, { recursive: true, force: true }); },
+    order(slug: string) {
+      return createOrder(db, { factory: "test", repo: root, slug, title: slug, goal: "goal", direct: true, definitionHash: "hash" }).orderId;
+    },
+    asked() {
+      const id = createRequest(db, { repo: root, text: "request" });
+      finishRequest(db, id, { kind: "questions", questions: [{ question: "Behavior?", kind: "behavior" }] } as never);
+      return { id, key: `answer-${id}`, text: "answer", revision: requestRevision(requestRows(db).find((row) => row.requestId === id)!)! };
+    },
+    blocked(slug: string) {
+      const id = this.order(slug);
+      blockOrder(db, id, "waiting");
+      return { id, key: `reply-${slug}`, text: "direction", revision: orderRevision(db, id)! };
+    },
+    retiring(slug: string, { input = true } = {}) {
+      const id = this.order(slug);
+      addTask(db, id, { role: "implementer", brief: "b", checks: [] });
+      db.prepare("UPDATE tasks SET state = 'failed' WHERE order_id = ?").run(id);
+      // A retirement makes an event only for an order with an input, which a new order has.
+      if (!input) db.prepare("DELETE FROM events WHERE order_id = ?").run(id);
+      return { id, key: `retire-${slug}`, task: 1, reason: "superseded", revision: orderRevision(db, id)! };
+    },
+    count: (table: "events" | "request_entries") => db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n,
+  };
+}
+
+const failing = () => { throw new Error("no process"); };
+const unexpected = () => { throw new Error("unexpected dispatch"); };
+
+test("a replay starts what a committed answer, reply or retirement left unstarted, once", async () => {
+  const f = followUps();
+  try {
+    const answer = f.asked();
+    const reply = f.blocked("replied");
+    const retire = f.retiring("retired");
+    const acts = [
+      async (wake: () => void) => answerDriver(f.db, f.authority, answer, wake),
+      (wake: () => void) => replyDriver(f.db, f.authority, reply, wake),
+      async (wake: () => void) => retireTaskDriver(f.db, f.authority, retire, [], wake),
+    ];
+    for (const act of acts) {
+      await assert.rejects(act(failing), /recorded, but no process\. The same call with the same key/);
+      const done = [f.count("events"), f.count("request_entries"), grantOperations(f.db, f.grant.grantId)];
+      f.reopen();
+      let wakes = 0;
+      const wake = () => { wakes++; };
+      const result = await act(wake);
+      assert.deepEqual(await act(wake), result);
+      assert.equal(wakes, 1);
+      assert.deepEqual([f.count("events"), f.count("request_entries"), grantOperations(f.db, f.grant.grantId)], done);
+    }
+    assert.equal(grantOperations(f.db, f.grant.grantId).filter((op) => op.action !== "driver_grant.issue").length, 3);
+  } finally { f.close(); }
+});
+
+test("a replay starts nothing that is obsolete, refused, from before the change, or never owed", async () => {
+  const f = followUps();
+  try {
+    const pending = (key: string) => pendingFollowUp(f.db, f.root, key);
+
+    const settled = f.blocked("settled");
+    await assert.rejects(replyDriver(f.db, f.authority, settled, failing), /recorded/);
+    settleEvent(f.db, latestQualifyingReply(f.db, settled.id)!.event_id as string);
+    await replyDriver(f.db, f.authority, settled, unexpected);
+    assert.equal(pending(settled.key), undefined);
+
+    const legacy = f.blocked("legacy");
+    await assert.rejects(replyDriver(f.db, f.authority, legacy, failing), /recorded/);
+    await assert.rejects(replyDriver(f.db, f.authority, { ...legacy, text: "changed" }, unexpected), /key/);
+    f.db.exec("ALTER TABLE operations DROP COLUMN follow_up");
+    f.db.exec(migrations.find((migration) => migration.includes("follow_up"))!);
+    await replyDriver(f.db, f.authority, legacy, unexpected);
+
+    const eventless = f.retiring("eventless", { input: false });
+    retireTaskDriver(f.db, f.authority, eventless, [], unexpected);
+    retireTaskDriver(f.db, f.authority, eventless, [], unexpected);
+    assert.equal(pending(eventless.key), undefined);
+
+    const revoked = f.blocked("revoked");
+    await assert.rejects(replyDriver(f.db, f.authority, revoked, failing), /recorded/);
+    revokeDriverGrant(f.db, f.root);
+    await assert.rejects(replyDriver(f.db, f.authority, revoked, unexpected), /live driver grant/);
+    assert.equal(pending(revoked.key)?.kind, "wake");
+  } finally { f.close(); }
+});
+
+test("an answer whose curator cannot start names no runner, and a replay starts one", async (t) => {
+  const l = await granted(t);
+  const authority = driverAuthority(l.authority);
+  issueDriverGrant(l.db, authority, "2099-01-01T00:00:00Z");
+  const row = (id: string) => requestRows(l.db).find((request) => request.requestId === id)!;
+  const ask = () => {
+    const id = createRequest(l.db, { repo: l.repo, text: "Name the error." });
+    finishRequest(l.db, id, { kind: "questions", questions: [{ question: "Behavior?", kind: "behavior" }] } as never);
+    return { id, key: `answer-${id}`, text: "answer", revision: requestRevision(row(id))! };
+  };
+  const [replayed, discarded] = [ask(), ask()];
+  const wake = (id: string) => () => startRun(l.paths, l.db, id);
+  const { spawn } = childProcess;
+  Object.assign(childProcess, { spawn: () => ({ pid: undefined, unref() {}, on() {} }) });
+  syncBuiltinESMExports();
+  try {
+    for (const input of [replayed, discarded]) {
+      assert.throws(() => answerDriver(l.db, authority, input, wake(input.id)), /could not start churn curate-run/);
+      assert.equal(isKilled(row(input.id)), true);
+      assert.notEqual(row(input.id).runnerPid, process.pid);
+    }
+  } finally {
+    Object.assign(childProcess, { spawn });
+    syncBuiltinESMExports();
+  }
+  assert.equal(discardRequest(l.db, discarded.id), undefined);
+  answerDriver(l.db, authority, replayed, wake(replayed.id));
+  assert.equal(isKilled(row(replayed.id)), false);
+  assert.ok(row(replayed.id).runnerPid > 0);
+  assert.notEqual(row(replayed.id).runnerPid, process.pid);
 });

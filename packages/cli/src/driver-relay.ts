@@ -2,7 +2,11 @@ import { type Authority, digest } from "./admission.ts";
 import type { StatePaths } from "@churn/journal";
 import { assertGuard, handInDraft, type HandedIn } from "./curate.ts";
 import { assertGrantHandIn } from "./delegated-hand-in.ts";
-import { addAnswer, addInput, type Db, holdOrder, insertOperation, operationById, orderById, orderRevision, ownerHold, releaseOrder, requestRows, retireTask, transaction } from "./db.ts";
+import {
+  addAnswer, addInput, clearRunner, type Db, type DelegatedAnswer, type FollowUp, heldForLead, holdOrder, insertOperation,
+  isUnsettled, operationById, orderById, orderRevision, ownerHold, pendingFollowUp, releaseOrder, requestRows, retireTask,
+  settleFollowUp, transaction, waitsFor,
+} from "./db.ts";
 import { authorizeDriverGrant, type DriverAction, driverGrant } from "./driver-grant.ts";
 import type { wakeDetached } from "./detach.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
@@ -12,12 +16,12 @@ type OrderInput = { id: string; key: string; revision: string; grantId?: string 
 type Answer = OrderInput & { text: string };
 
 function guardedDriverEffect(
-  db: Db, authority: Authority, input: OrderInput, action: DriverAction,
-  hash: string, effect: (grant: Grant) => unknown, wake: () => void, target: "request" | "order" = "request",
-): unknown {
+  db: Db, authority: Authority, input: OrderInput, action: DriverAction, hash: string,
+  effect: (grant: Grant) => { result: unknown; followUp?: FollowUp }, target: "request" | "order" = "request",
+): { result: unknown; repeated: boolean } {
   const grant = input.grantId ? { grantId: input.grantId, state: "active" } : driverGrant(db, authority.repo);
   if (!grant || grant.state !== "active") throw new Error("No live driver grant; run the action yourself");
-  const result = transaction(db, () => {
+  return transaction(db, () => {
     const live = authorizeDriverGrant(db, grant.grantId, authority, action);
     if (target === "request") assertGuard(db, input.id, { repo: authority.repo });
     else if (canonical(orderById(db, input.id).repo) !== canonical(authority.repo)) {
@@ -31,37 +35,78 @@ function guardedDriverEffect(
     }
     if (target === "request") assertGuard(db, input.id, { ifCurrent: input.revision });
     else if (orderRevision(db, input.id) !== input.revision) throw new Error(`work order ${input.id} has changed since it was read`);
-    const result = effect(live);
+    const { result, followUp } = effect(live);
     insertOperation(db, { id: input.key, repo: authority.repo, grantId: grant.grantId, confirmationId: null,
       actor: "driver", model: null, action, target: input.id, revision: input.revision,
-      inputHash: hash, outcome: "committed", result });
+      inputHash: hash, outcome: "committed", result }, followUp);
     return { repeated: false, result };
   });
-  if (!result.repeated) wake();
-  return result.result;
+}
+
+/** What of a stored follow-up a replay still starts: the records may have moved on since the action. */
+function remaining(db: Db, input: OrderInput, followUp: FollowUp): FollowUp | undefined {
+  if (followUp.kind === "curate") {
+    const row = requestRows(db).find((request) => request.requestId === input.id);
+    const answer = row?.entries.at(-1)?.delegated as DelegatedAnswer | undefined;
+    return row?.state === "running" && answer?.operationId === input.key ? followUp : undefined;
+  }
+  if (followUp.kind === "wake") {
+    const orders = followUp.orders.filter(({ orderId, event }) => orderById(db, orderId).state === "open" &&
+      !ownerHold(db, orderId) && !waitsFor(db, orderId).length && !heldForLead(db, orderId) && isUnsettled(db, event));
+    return orders.length ? { kind: "wake", orders } : undefined;
+  }
+  return followUp;
+}
+
+/**
+ * Starts what a committed action has left to start. The write lock lets only one of two concurrent calls start it, and
+ * a start that fails rolls back, so that it stays pending.
+ */
+function startFollowUp(
+  db: Db, authority: Authority, input: OrderInput, repeated: boolean, start: () => void, failed?: () => void,
+): void {
+  try {
+    transaction(db, () => {
+      const followUp = pendingFollowUp(db, authority.repo, input.key);
+      if (!followUp) return;
+      if (!repeated || remaining(db, input, followUp)) start();
+      settleFollowUp(db, authority.repo, input.key);
+    });
+  } catch (error) {
+    failed?.();
+    throw new Error(
+      `The action is recorded, but ${(error as Error).message}. The same call with the same key finishes it.`,
+      { cause: error });
+  }
 }
 
 export async function replyDriver(db: Db, authority: Authority, input: Answer, wake: () => void): Promise<unknown> {
   const reply = await replyAuthority(db, input.id);
-  return guardedDriverEffect(db, authority, input, "reply", digest([input.text]), ({ grantId }) => {
+  const { result, repeated } = guardedDriverEffect(db, authority, input, "reply", digest([input.text]), ({ grantId }) => {
     const event = addInput(db, input.id, input.text, { blockedOnly: true, delegated: grantId });
     releaseEnded(db, input.id, reply);
-    return { order: input.id, slug: orderById(db, input.id).slug, event };
-  }, wake, "order");
+    const { slug } = orderById(db, input.id);
+    return {
+      result: { order: input.id, slug, event },
+      followUp: { kind: "wake", orders: [{ orderId: input.id, slug, event }] },
+    };
+  }, "order");
+  startFollowUp(db, authority, input, repeated, wake);
+  return result;
 }
 
 export async function holdDriver(
   db: Db, authority: Authority, input: OrderInput & { until?: string }, finish: (stopped: string[]) => Promise<void>,
 ): Promise<unknown> {
   let stopped: string[] | undefined;
-  const result = guardedDriverEffect(db, authority, input, "hold", digest([input.until ?? null]), () => {
+  const { result } = guardedDriverEffect(db, authority, input, "hold", digest([input.until ?? null]), () => {
     if (input.until !== undefined && canonical(orderById(db, input.until).repo) !== canonical(authority.repo)) {
       throw new Error(`work order ${input.until} is not of ${authority.repo}`);
     }
     const held = holdOrder(db, input.id, "driver", input.until);
     if (held.held) stopped = held.stopped;
-    return { order: input.id, slug: orderById(db, input.id).slug, held: Boolean(ownerHold(db, input.id)) };
-  }, () => {}, "order");
+    return { result: { order: input.id, slug: orderById(db, input.id).slug, held: Boolean(ownerHold(db, input.id)) } };
+  }, "order");
   if (stopped) await finish(stopped);
   return result;
 }
@@ -70,11 +115,11 @@ export async function releaseDriver(
   db: Db, authority: Authority, input: OrderInput, wake: (order: { orderId: string; slug: string }) => Promise<void>,
 ): Promise<unknown> {
   let waking: { orderId: string; slug: string } | undefined;
-  const result = guardedDriverEffect(db, authority, input, "release", digest([]), () => {
+  const { result } = guardedDriverEffect(db, authority, input, "release", digest([]), () => {
     const released = releaseOrder(db, input.id);
     if (released.wake) waking = { orderId: input.id, slug: released.slug };
-    return { order: input.id, slug: released.slug };
-  }, () => {}, "order");
+    return { result: { order: input.id, slug: released.slug } };
+  }, "order");
   if (waking) await wake(waking);
   return result;
 }
@@ -83,16 +128,20 @@ export function retireTaskDriver(
   db: Db, authority: Authority, input: OrderInput & { task: number; reason: string },
   reviewRoles: string[], wake: () => void,
 ): unknown {
-  let shouldWake = false;
-  return guardedDriverEffect(db, authority, input, "retire_task", digest([input.task, input.reason]), () => {
+  const hash = digest([input.task, input.reason]);
+  const { result, repeated } = guardedDriverEffect(db, authority, input, "retire_task", hash, () => {
     const { slug, retired, event } = retireTask(db, input.id, input.task, { by: "driver", reason: input.reason, reviewRoles });
-    shouldWake = Boolean(event);
-    return { order: input.id, slug, task: input.task, retired: { by: retired.by, at: retired.at }, event };
-  }, () => { if (shouldWake) wake(); }, "order");
+    return {
+      result: { order: input.id, slug, task: input.task, retired: { by: retired.by, at: retired.at }, event },
+      followUp: event ? { kind: "wake", orders: [{ orderId: input.id, slug, event }] } : undefined,
+    };
+  }, "order");
+  startFollowUp(db, authority, input, repeated, wake);
+  return result;
 }
 
 export function answerDriver(db: Db, authority: Authority, input: Answer, wake: () => void): unknown {
-  return guardedDriverEffect(db, authority, input, "answer", digest([input.text]), ({ grantId, choices }) => {
+  const { result, repeated } = guardedDriverEffect(db, authority, input, "answer", digest([input.text]), ({ grantId, choices }) => {
     const row = requestRows(db).find((request) => request.requestId === input.id)!;
     const latest = row.entries.at(-1);
     const questions = latest?.questions;
@@ -102,8 +151,11 @@ export function answerDriver(db: Db, authority: Authority, input: Answer, wake: 
       throw new Error(`The driver answers only a recorded batch that its grant covers: this grant covers only ${choices.join(", ")} questions`);
     }
     addAnswer(db, input.id, input.text, { grantId, operationId: input.key });
-    return { request: input.id };
-  }, wake);
+    return { result: { request: input.id }, followUp: { kind: "curate" } };
+  });
+  // A start that fails leaves this process named as the runner, which would look like a run that still goes.
+  startFollowUp(db, authority, input, repeated, wake, () => clearRunner(db, input.id, process.pid));
+  return result;
 }
 
 export async function handInDriver(
@@ -119,8 +171,8 @@ export async function handInDriver(
         if (row.state !== "drafted") throw new Error("request is not drafted");
         assertGrantHandIn(db, input.id, input.lane === undefined
           ? undefined : "The driver hands in a draft only on its own lane; the owner chooses another.");
-        return hand();
-      }, () => {}) as HandedIn;
+        return { result: hand() };
+      }).result as HandedIn;
       return result;
     },
   });
