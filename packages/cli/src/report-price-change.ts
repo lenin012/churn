@@ -58,16 +58,6 @@ export function priceChangeOf(runs: Run[], card: PriceCard, previous: Window, cu
   const roles = names.map((role, index) => {
     states[index]!.forEach((cost, state) => { cumulative[state]! += cost; });
     const rounded = cumulative.map((cost) => Math.round(cost * 10000));
-    if (index === names.length - 1) {
-      rounded[0] = Math.round(previous.listPriceUsdPerLanding! * 10000);
-      rounded[3] = Math.round(current.listPriceUsdPerLanding! * 10000);
-      for (let state = 1; state < 3; state++) {
-        if (cumulative[state] === cumulative[state - 1]) rounded[state] = rounded[state - 1]!;
-      }
-      for (let state = 2; state > 0; state--) {
-        if (cumulative[state] === cumulative[state + 1]) rounded[state] = rounded[state + 1]!;
-      }
-    }
     const allocated = rounded.map((boundary, state) => {
       const value = boundary - boundaries[state]!;
       boundaries[state] = boundary;
@@ -81,7 +71,7 @@ export function priceChangeOf(runs: Run[], card: PriceCard, previous: Window, cu
   const total = project.reduce((sum, value) => sum + value, 0);
   return { ...disclosures, roles, contributions: { runsPerLanding: project[0]! / 10000, tokensPerRun: project[1]! / 10000,
     pricePerToken: project[2]! / 10000 }, sum: total / 10000,
-    remainder: (Math.round(current.listPriceUsdPerLanding! * 10000) - Math.round(previous.listPriceUsdPerLanding! * 10000) - total) / 10000 };
+    remainder: (boundaries[3]! - boundaries[0]! - total) / 10000 };
 }
 
 export function priceChangeText(change: ReturnType<typeof priceChangeOf>): string[] {

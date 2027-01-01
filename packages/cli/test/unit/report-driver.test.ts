@@ -93,6 +93,9 @@ test("driver usage is windowed, priced by entry, and separate from factory usage
     assert.match(reportText(first), /1-hour rate/);
     assert.match(reportText(first), /25 \(partial\)/);
     assert.deepEqual(JSON.parse(JSON.stringify(first)).driver, first.driver);
+    const plain = JSON.stringify(reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card));
+    assert.ok(plain.indexOf('"usage":') < plain.indexOf('"driver":'));
+    assert.ok(plain.includes('"driver":'));
     const next = reportOf(repo, Date.parse(at(4)), Date.parse(at(5)), card, true);
     assert.equal(next.driver!.sessions, 1);
     assert.equal(next.driver!.tokens.input, 10);

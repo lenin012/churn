@@ -131,6 +131,27 @@ test("equal multi-role boundaries retain the anchored midpoint", () => {
   assert.equal(found.remainder, 0);
 });
 
+test("identical factors ignore usage total differences from run ordering", () => {
+  const large = 0.03125 - 2 ** -58;
+  const tiny = 2 ** -60;
+  const midpointCard = { path: "card", models: {
+    large: { input_cost_per_token: large }, tiny: { input_cost_per_token: tiny },
+  } };
+  const dayRuns = (day: number) => [
+    run(`${day}-a`, "a", `2026-01-0${day}T12:00:00Z`, 1, "large"),
+    run(`${day}-b1`, "b", `2026-01-0${day}T12:00:00Z`, 1, "tiny"),
+    run(`${day}-b2`, "b", `2026-01-0${day}T12:00:00Z`, 1, "tiny"),
+  ];
+  const [a, b, c] = dayRuns(2);
+  const found = priceChangeOf([...dayRuns(1), b!, c!, a!], midpointCard,
+    windowOf(1, 1, large + tiny + tiny), windowOf(2, 1, tiny + tiny + large));
+  assert.deepEqual(found.contributions, { runsPerLanding: 0, tokensPerRun: 0, pricePerToken: 0 });
+  assert.deepEqual(found.roles, ["a", "b"].map((role) =>
+    ({ role, runsPerLanding: 0, tokensPerRun: 0, pricePerToken: 0 })));
+  assert.equal(found.sum, 0);
+  assert.equal(found.remainder, 0);
+});
+
 test("fractional allocations reconcile and zero token runs remain priced", () => {
   const runs = [run("a", "a", "2026-01-01T12:00:00Z", 1), run("b", "b", "2026-01-01T12:00:00Z", 1),
     run("c", "a", "2026-01-02T12:00:00Z", 0), run("d", "b", "2026-01-02T12:00:00Z", 1)];
