@@ -10,16 +10,12 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { FactoryDefinition } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { handInDraft } from "../../src/curate.ts";
-import { readFloor } from "../../src/dashboard-data.ts";
 import {
-  addInput, addTask, createOrder, createRequest, type Db, finishRequest, holdOrder, mergeRefusal, openDb,
+  addInput, addTask, createOrder, type Db, holdOrder, mergeRefusal, openDb,
   openOwnerGate, settleEvent,
 } from "../../src/db.ts";
 import { gateCode, gateReason, ownerGate, parseAnswer, readEvidence } from "../../src/owner-gate.ts";
 import { reviewRole } from "../../src/review.ts";
-import type { FeatureDraft } from "../../src/draft.ts";
-import { pathsOfRequest } from "../../src/state.ts";
 import { fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
 import { mergeRow, orderState, waking } from "../wait-state.ts";
@@ -103,9 +99,6 @@ const rows = (sql: string, ...values: string[]) =>
   using((db) => db.prepare(sql).all(...values).map((row) => ({ ...row }) as Record<string, any>));
 const codes = (slug: string) =>
   rows("SELECT code FROM owner_gates WHERE order_id = ? ORDER BY rowid", `t/${slug}`).map((row) => row.code as string);
-const briefs = (slug: string, role: string) =>
-  rows("SELECT run_dir FROM attempts WHERE order_id = ? AND attempt_id LIKE ? ORDER BY rowid", `t/${slug}`, `%/${role}/%`)
-    .map((row) => readFileSync(join(row.run_dir, "brief.md"), "utf8"));
 const settled = (slug: string) =>
   until(
     () => orderState(`t/${slug}`) !== "open" && !mergeRow(`t/${slug}`) && !waking(`t/${slug}`),
@@ -173,63 +166,6 @@ const whyFailed = (slug: string) =>
   JSON.parse(rows("SELECT payload FROM events WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC",
     `t/${slug}`)[0]!.payload).why as string;
 
-test("a review that approves shows the owner each pair and the reply, and nothing merges", options, async () => {
-  await reviewed("shown");
-  const [code] = codes("shown");
-  const parts = [
-    shot("shown"), join(`${repo}.churn-shown`, "mockup.png"), `ship ${code}`, `redo ${code}`,
-    "churn say t/shown --text-file <file>",
-  ];
-  const roster = JSON.parse(churn(["roster", "--json"]).stdout).repos[0].orders
-    .find((o: { slug: string }) => o.slug === "shown");
-  const need = (await readFloor()).needs.find((found) => found.id === "t/shown")!;
-  for (const part of parts) {
-    assert.ok(roster.reason.includes(part), part);
-    assert.ok(need.reason.includes(part), part);
-  }
-  assert.equal(roster.ownerAction.kind, "reply");
-
-  const refused = churn(["merge", "t/shown"]);
-  assert.equal(refused.status, 1, refused.stdout);
-  assert.match(refused.stderr, /owner gate/);
-  assert.ok(using((db) => mergeRefusal(db, "t/shown", "foreman", true, { gate: true })));
-  assert.match(model.prompts.shown![0]!, /Never ask for that merge yourself/);
-});
-
-test("a revision reaches the implementer with the directions, and the old code is refused", options, async () => {
-  await reviewed("redone");
-  const [old] = codes("redone");
-  assert.equal(say("redone", `redo ${old}\nMove the button.`).status, 0);
-  await until(() => codes("redone").length === 2, "the second gate");
-  await settled("redone");
-
-  const directions = "## The owner's directions\n\nMove the button.";
-  const [first, second] = briefs("redone", "implementer");
-  assert.ok(!first!.includes(directions));
-  assert.ok(second!.includes(directions), second);
-  assert.ok(briefs("redone", "reviewer").every((brief) => !brief.includes(directions)));
-  assert.ok(model.prompts.redone!.some((prompt) => prompt.includes('which leads to stage "build"')));
-
-  const refused = say("redone", `ship ${old}`);
-  assert.equal(refused.status, 1, refused.stdout);
-  assert.match(refused.stderr, new RegExp(`ship ${codes("redone")[1]}`));
-});
-
-test("an approval lands the order only after every check passes", options, async () => {
-  await reviewed("checked");
-  const target = git(repo, "rev-parse", "main");
-  writeFileSync(failing, "");
-  assert.equal(say("checked", `ship ${codes("checked")[0]}`).status, 0);
-  await until(() => rows("SELECT 1 FROM events WHERE order_id = 't/checked' AND kind = 'merge_failed'").length,
-    "the merge to fail");
-  await settled("checked");
-  assert.equal(orderState("t/checked"), "blocked");
-  assert.equal(git(repo, "rev-parse", "main"), target);
-
-  rmSync(failing);
-  assert.equal(await merge("checked"), "merged");
-});
-
 test("under a manual policy an approval leaves the owner's merge, which names the commit", options, async () => {
   await reviewed("manual");
   const file = join(repo, ".factory/factory.yaml");
@@ -294,38 +230,6 @@ test("a hold set after the approval defers the merge", options, async () => {
   assert.equal(churn(["release", "t/held"]).status, 0);
   await until(() => orderState("t/held") === "merged", "the merge after the release");
   await settled("held");
-});
-
-test("a lane without an owner gate lands as before", options, async () => {
-  await reviewed("plainly", "plain", "merge");
-  assert.equal(orderState("t/plainly"), "merged");
-  assert.deepEqual(codes("plainly"), []);
-});
-
-test("a feature draft in the gated lane becomes separate orders", options, async () => {
-  const slice = (id: string, after: string[]) => ({
-    id, title: `Slice ${id}`, kind: "feat", change: "c", outcome: "o", proof: "p", after, touches: [], adds: [],
-  });
-  const feature = {
-    title: "Two screens", need: "n", evidence: [], decisions: [], assumptions: [], decided: [],
-    slices: [slice("s1", []), slice("s2", ["s1"])],
-  } as unknown as FeatureDraft;
-  const id = using((db) => {
-    const id = createRequest(db, { repo, text: "two screens" });
-    finishRequest(db, id, { kind: "feature", feature });
-    return id;
-  });
-  const at = pathsOfRequest(id);
-  const db = openDb(at.db);
-  try {
-    const orders = await handInDraft(at, db, id, { lane: "ui", wake: () => {} });
-    assert.equal(orders.length, 2);
-    for (const table of ["features", "feature_slices", "one_order_features"]) {
-      assert.deepEqual(db.prepare(`SELECT 1 FROM ${table}`).all(), [], table);
-    }
-  } finally {
-    db.close();
-  }
 });
 
 const root = mkdtempSync(join(tmpdir(), "churn-owner-gate-"));

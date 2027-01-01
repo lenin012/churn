@@ -180,6 +180,10 @@ test("lanes-16 the owner's hold defers an approved merge until the release", asy
 });
 
 test("lanes-17 the directions of a revision are in the brief of the worker who revises, and not in the reviewer's", async (t) => {
+  const initial = laned(t, {}, inGate);
+  const first = await initial.starts("builder");
+  assert.ok(!first.brief.includes("The owner's directions"), first.brief);
+  assert.ok(!first.brief.includes("Move the button."), first.brief);
   const l = laned(t, {}, inGate);
   await l.toGate();
   l.answer("redo", "Move the button.");

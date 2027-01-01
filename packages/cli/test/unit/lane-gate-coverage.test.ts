@@ -3,11 +3,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import type { FactoryDefinition } from "@churn/contracts";
 import {
   addInput, addMerge, addReviewedTask, addTask, createOrder, type Db, holdOrder, mergeRefusal, once, openDb,
-  openOwnerGate, orderById, pendingOwnerGate, releaseOrder, reopenDelegated, retireTask,
+  nextEvent, openOwnerGate, orderById, orderHistory, pendingOwnerGate, releaseOrder, reopenDelegated, retireTask, rosterRows,
 } from "../../src/db.ts";
-import { gateCode } from "../../src/owner-gate.ts";
+import { gateCode, gateReason } from "../../src/owner-gate.ts";
+import { needsOf, type LineRepo } from "../../src/dashboard-line.ts";
+import { eventPrompt } from "../../src/prompt.ts";
+import { roster } from "../../src/roster.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-owner-gate-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -38,11 +42,11 @@ function setup(db: Db = database(), slug = "a") {
   };
   const review = () => run("reviewer", { outcome: "approve", change: "change" });
   /** Opens the gate on a review, and returns its code. */
-  const open = (attemptId: string) => {
+  const open = (attemptId: string, reason = "Look at it.") => {
     const code = gateCode({ order: orderId, attempt: attemptId, change: "change", digest: "digest" });
     const eventId = db.prepare("SELECT event_id FROM events WHERE order_id = ?").get(orderId)!.event_id as string;
     openOwnerGate(db, {
-      attemptId, orderId, change: "change", digest: "digest", code, answers, reason: "Look at it.", eventId,
+      attemptId, orderId, change: "change", digest: "digest", code, answers, reason, eventId,
     });
     return code;
   };
@@ -52,6 +56,40 @@ function setup(db: Db = database(), slug = "a") {
 
 const records = (db: Db) =>
   ["orders", "events", "owner_gates"].map((table) => db.prepare(`SELECT * FROM ${table}`).all().map((row) => ({ ...row })));
+
+test("an open owner gate shows the exact reply reason in the roster and Needs you", () => {
+  const { db, orderId, review, open } = setup();
+  const attempt = review();
+  const code = gateCode({ order: orderId, attempt, change: "change", digest: "digest" });
+  const reason = gateReason({ prompt: "Look.", answers, order: orderId, code,
+    items: [{ name: "Home", file: "/evidence/home.png", reference: "/repo/mockup.png" }] });
+  open(attempt, reason);
+  for (const part of ["/evidence/home.png", "/repo/mockup.png", `approve ${code}`, `revise ${code}`,
+    `churn say ${orderId} --text-file <file>`]) assert.ok(reason.includes(part), part);
+  const repos = roster(rosterRows(db)).repos as LineRepo[];
+  const shown = `${reason}\n\nPut your answer or direction in a file, then run \`churn say ${orderId} --text-file <file>\``;
+  assert.equal(repos[0]!.orders[0]!.reason, shown);
+  assert.equal(repos[0]!.orders[0]!.ownerAction?.kind, "reply");
+  assert.equal(needsOf(repos, []).find((need) => need.id === orderId)!.reason, shown);
+  const definition = { start: "review", checks: {}, roles: { reviewer: { kind: "review" } }, stages: {
+    review: { name: "review", role: "reviewer", checks: [], gate: { name: "look", prompt: "Look.",
+      openOn: ["approve"], answers: ["approve", "revise"] },
+      to: [{ to: "land", outcomes: ["approve"] }, { to: "build", outcomes: ["revise"] }] },
+    land: { name: "land", role: "reviewer", checks: [], action: "merge", to: [] },
+  } } as unknown as FactoryDefinition;
+  const prompt = eventPrompt(orderHistory(db, orderId), { eventId: "e", kind: "input", payload: { text: "Start." } },
+    { roles: ["reviewer"], attempts: 2, lane: { id: "ui", goal: "Change UI.", definition } });
+  assert.ok(prompt.includes("Never ask for that merge yourself"));
+});
+
+test("an answered owner gate prompts for the build stage and gives the revision directions", () => {
+  const { db, orderId, review, open } = setup();
+  const code = open(review());
+  addInput(db, orderId, `revise ${code}\nMove the button.`);
+  const prompt = eventPrompt(orderHistory(db, orderId), nextEvent(db, orderId)!, { roles: [], attempts: 2 });
+  assert.ok(prompt.includes('the owner answered "revise" at the owner gate, which leads to stage "build".'));
+  assert.ok(prompt.includes("The owner's directions:\nMove the button."));
+});
 
 test("both merge actors wait for the affirmative answer", () => {
   const { db, orderId, run, review, open, refusals } = setup();
