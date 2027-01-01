@@ -26,6 +26,83 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 6. **Follow-up, not submitted:** add process-free line-assembly routing and refusal tests and catalogue entries for feature, spike, product-scope and direct-work refusals, product-change refusal at both merge entry points, and ordinary behavior of a name-only lane. Preserve the CLI and Git boundaries until equivalent assertions exist.
 7. **Follow-up, not submitted:** cover implicit-route execution's null task stage, omitted foreman parameter and worker-brief sections, and settlement after an unreviewed order's lane is removed. Reassess the integration cases after those assertions pass.
 
+### Slice s2 assessment
+
+These are candidates, not completed removals. The s1 verdicts above and below remain in force. Before removing any registration, map every assertion to equivalent surviving process-free proof by exact file and expanded test title, and preserve its unique real process or tool coverage. If any assertion lacks equivalent proof, retain the case and record the gap. Mixed cases retain every variant in this slice.
+
+1. **Owner-gate duplicates — fix now:** five live cases are candidates after the following proof exists in `packages/cli/test/unit/lane-gate-coverage.test.ts`: `an open owner gate shows the exact reply reason in the roster and Needs you` (gate reason, screenshot and mockup paths, coded replies, `churn say`, roster reply action, Needs you and the instruction never to ask for the merge), and `an answered owner gate prompts for the build stage and gives the revision directions`. Verify the original build lacks revision directions too. The inventory identifies additional rules proof and retained live flows. The unit tests are proposed, not yet present.
+2. **Studio environments — fix now:** the two environment cases are candidates only after `packages/cli/test/rules/lanes-01-13.test.ts`, `lanes-10 at the station only the lane's own checks see them`, asserts exact shared and lane environments for independent orders both with and without a plan, and `lanes-10 no check of an order in no lane sees them` asserts absence at the station as well as landing. Preserve the real process reading both variables in `evidence removed after a pass on the same commit fails the next run, and other passes are reused`.
+3. **Integration worker at merge level — fix now:** map line turn, selected files, station proof and whole-check landing to the exact rules titles in the inventory. Keep real process waiting and a real layered merge.
+4. **Architecture shared-check failure — fix now:** map check selection, proof reuse, failure event, unchanged target and blocked state to exact rules titles; verify that the unchanged target also excludes the order's report. Keep the real Studio failed landings.
+5. **Process-free records and declarations — fix now:** move the eight owner-gate record cases whole to `packages/cli/test/unit/lane-gate-coverage.test.ts`, retaining their titles, helpers, temporary root and assertions, including keyed replay, cross-order codes and evidence-path refusals. Move the two shipped blueprint declarations there under their existing titles. Retain Studio fixture route parity in its live flow. The destination is proposed, not yet present.
+6. **Catalogue and ledger — fix now:** reconcile every original title against the eventual diff in both directions, verify retained plus removed equals each original count, and cite exact surviving titles for every removal. Audit affected catalogue citations and counts only against actual assertions, including holds and lanes-15/16; repair the two affected links in `prune-cli-integration-tests.md`. Preserve the s1 inventories and their verdicts. The assessment projects 32 s2 registrations to 13 and approximately 136.7 aggregate case seconds saved; these are estimates from a parallel run of release `7932b5c` on another commit, not measured wall time. The cost of replacement tests is unmeasured.
+7. **Mixed variants — follow-up, not submitted:** map every evidence-file and extra-commit assertion in `packages/cli/test/integration/lane-owner-gate.test.ts`, `changed evidence, mockup or commits stop the landing, and a clean rebase does not`, to lanes-15; map reviewer and ordinary-implementer variants in `packages/cli/test/integration/integration-worker.test.ts`, `the role in another lane, an ordinary implementer and a reviewer keep their limits`, to orders-15/16. Trim only after equivalent proof, preserving real Git rebases and the other-named-lane variant.
+8. **Remaining gaps — follow-up requests, not submitted:**
+   - Add an orders-15 process-free case for role `integration` in a different named lane, proving the launch record, allowed checks, refused diagnostic and no test-line turn. The current proving integration case is `packages/cli/test/integration/integration-worker.test.ts`, `the role in another lane, an ordinary implementer and a reviewer keep their limits`.
+   - Add a landing-23/lanes-16 process-free case for the manual stop after approval, asserting the `merge` owner action and current branch head in the reason. The proving integration case is `packages/cli/test/integration/lane-owner-gate.test.ts`, `under a manual policy an approval leaves the owner's merge, which names the commit`.
+   - Add a process-free worker-brief case asserting the exact `Evidence directory:` line and order-specific path; decide whether it deserves its own catalogue entry. The nearest rule is lanes-10; the proving integration case is `packages/cli/test/integration/studio-layout-lane.test.ts`, `a stage's brief names the evidence directory`.
+
+### s2 base inventory
+
+The 32 registrations below are the original s2 base, before test edits. `Candidate` means removal is conditional on the proof above and below; no removal has happened in this step. Paths `I/`, `R/` and `U/` mean `packages/cli/test/integration/`, `packages/cli/test/rules/` and `packages/cli/test/unit/` respectively. A proposed moved or new title is not yet surviving proof.
+
+#### architecture-lane.test.ts (3)
+
+| Exact title | Assessment |
+|---|---|
+| this repository declares the architecture lane beside its own blueprint | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+| a handed in draft takes the lane's stages in turn and lands its report | Kept: live four-stage prompts, handoffs and landed report. |
+| a failing factory-wide check stops the landing | Candidate: verify `R/lanes-01-13.test.ts` titles for lanes-08 selection and lanes-09 reuse, `R/landing-01-15.test.ts` expanded landing-08 check failure titles, and `R/orders-31-45.test.ts` `orders-34 an open order with nothing under way that has a failed merge as its newest event is blocked with the reason`; preserve `I/studio-layout-lane.test.ts` failed landing flows. Exact expanded titles and assertions must be reconciled before removal. |
+
+#### integration-worker.test.ts (4)
+
+| Exact title | Assessment |
+|---|---|
+| the foreman of a handed in order gives the lane's build tasks to the integration worker | Kept: Hand in and return after changes requested. |
+| its checks wait for the line, run only selected files, and prove only the typecheck | Kept: real check processes wait in the line. |
+| the role in another lane, an ordinary implementer and a reviewer keep their limits | Gap: orders-15 other named lane; keep all variants pending the follow-ups above. |
+| with `integration` at level merge it still waits, and the merge runs the whole check | Candidate: `R/landing-16-30.test.ts` `landing-22 with layered checks, only a full check takes a turn, and an implementer's integration at any level`; `R/orders-01-15.test.ts` `orders-15: the integration worker gets the integration files instead, and its runs prove nothing`; `R/orders-16-30.test.ts` `orders-19 passes of every file of a check prove those files, and the merge still runs the whole check`; verify both expanded landing-11 titles in `R/landing-01-15.test.ts`. Keep the preceding real wait and `I/layered-merge.test.ts` `an ordinary merge runs all but the full checks, with the lane's additions`. |
+
+#### lane-owner-gate.test.ts (16)
+
+| Exact title | Assessment |
+|---|---|
+| a review that approves shows the owner each pair and the reply, and nothing merges | Candidate: proposed open-gate unit test, moved `both merge actors wait for the affirmative answer`, `R/lanes-01-13.test.ts` `lanes-12 a review that opens the owner gate blocks the order with each pair and the exact replies, and asks no model`, and expanded lanes-14 refusal titles in `R/lanes-14-25.test.ts`. |
+| a revision reaches the implementer with the directions, and the old code is refused | Candidate: proposed answered-gate unit test; `R/lanes-14-25.test.ts` `lanes-17 the directions of a revision are in the brief of the worker who revises, and not in the reviewer's`; `R/lanes-01-13.test.ts` `lanes-13 any other reply is refused, tells the exact ones, and changes nothing`. Verify the original build lacks directions. |
+| an approval lands the order only after every check passes | Candidate: `R/lanes-14-25.test.ts` `lanes-16 an approved change lands only after every declared check has passed on it`; `R/landing-16-30.test.ts` `landing-23 a finished landing order, or an approval at the owner gate, starts the merge only with policy auto`; expanded landing-08 check failure titles in `R/landing-01-15.test.ts`. Preserve real Studio failure and retry. |
+| under a manual policy an approval leaves the owner's merge, which names the commit | Gap: manual stop action and current branch head, landing-23/lanes-16. |
+| changed evidence, mockup or commits stop the landing, and a clean rebase does not | Kept: real Git rebases; all mixed variants remain. |
+| a hold set after the approval defers the merge | Kept: hold, release and automatic merge after approval. |
+| a lane without an owner gate lands as before | Candidate: `R/lanes-01-13.test.ts` `lanes-12 a review that opens no owner gate goes to the foreman` and `lanes-08 an order in a named lane passes every shared check and the lane's own, and no sibling's`; `R/landing-16-30.test.ts` `landing-23 a finished order waits for the owner's merge with policy manual, and the foreman starts it with auto`. Verify no-code assertion; preserve `I/lanes.test.ts` two-lane flow. |
+| a feature draft in the gated lane becomes separate orders | Candidate: `R/lanes-14-25.test.ts` `lanes-18 in a gated lane each slice of a feature is an order of its own, on no feature branch`, including all three feature-table zero counts. |
+| both merge actors wait for the affirmative answer | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+| anything but a valid reply is refused and writes nothing | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+| a revision's answer is no request for another reading, and does not permit a merge | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+| no other way of going on permits a merge | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+| a later attempt or review voids the approval | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+| one order's code does nothing for another, and an order without a gate is as before | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+| the digest covers the manifest, each screenshot and each mockup, all inside their roots | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+| the gate is read from the review stage, and its reason tells the exact reply | Candidate move whole to `U/lane-gate-coverage.test.ts`, same title. |
+
+#### lanes.test.ts (1)
+
+| Exact title | Assessment |
+|---|---|
+| a request of each lane waits for the owner, and lands by its lane's route and gate | Kept: required two-lane request-to-landing whole flow. |
+
+#### studio-layout-lane.test.ts (8)
+
+| Exact title | Assessment |
+|---|---|
+| a lane's own check sees its own order's evidence, at the station and at the landing | Candidate after the station assertions above; `R/lanes-01-13.test.ts` `lanes-10 at a landing only the lane's own checks see the order's evidence directory and plan` covers landing, and `lanes-10 a sibling lane's changed check sees neither, beside the lane's own that do` corroborates. Preserve the real process case below. |
+| an order without a lane sees neither variable | Candidate after extending `R/lanes-01-13.test.ts` `lanes-10 no check of an order in no lane sees them` to prove station and landing. |
+| evidence removed after a pass on the same commit fails the next run, and other passes are reused | Kept: real process reads evidence outside the commit and both variables. |
+| a stage's brief names the evidence directory | Gap: exact brief line and order-specific path; nearest lanes-10. |
+| a sibling lane's changed check sees neither variable | Kept: committed sibling check change and real execution. |
+| this repository declares its lanes beside its own blueprint | Candidate move repository assertions to `U/lane-gate-coverage.test.ts` under the same title; retain fixture route parity in the live hand-in flow. |
+| an attempt after a failed landing needs a new review and a new look | Kept: failed landing, uncommitted fix, fresh review and gate. |
+| the lane runs from a hand-in to the owner's look, and lands only what the owner approved | Kept: Hand in, revision, stale-code refusal and proofs on the landed commit. |
+
 ## lane-intake.test.ts
 
 `packages/cli/test/unit/lane-intake-coverage.test.ts` directly covers the complete ordered lane-choice diagnostics, null request and order lanes for omitted and explicit null inputs, open and blocked affected-order selection, and both grounding refusals. Each retained gap below identifies the missing equivalence.
