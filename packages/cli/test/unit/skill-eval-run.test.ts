@@ -11,7 +11,7 @@ import { createCodexAdapter, judge } from "@churn/agents";
 import type { AgentAdapter, LateSessionAdapter, Role, UserConfig } from "@churn/contracts";
 import { checkAccount } from "@churn/definition";
 import { statePaths } from "@churn/journal";
-import { executeRoleProcess, type runAgent } from "../../src/attempt.ts";
+import { executeRoleProcess, type observeRoleSettlement, type runAgent } from "../../src/attempt.ts";
 import type { runCheck } from "../../src/checks.ts";
 import { runIsolatedRole, withIsolatedCheckout } from "../../src/isolated-role-run.ts";
 import { dispatchSkillEval, type previewSkillEval, writeSkillEvalScenarios } from "../../src/skill-eval.ts";
@@ -140,7 +140,11 @@ function silentChild() {
   return child;
 }
 
-test("a trial and its reviewer each start in their own checkout at the pinned commit", async (t) => {
+/**
+ * One Codex evaluation over the real isolated runner and role process. `child` stands in for the harness's process, and
+ * `before` runs just before the role process does.
+ */
+async function codexEvaluation(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-eval-cwd-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   testEnvironment(t, root);
@@ -163,31 +167,54 @@ test("a trial and its reviewer each start in their own checkout at the pinned co
     limits: { workers: 1, attempts: 1 }, roles: { implementer: role, reviewer },
     stages: { review: { role: "reviewer", to: [{ outcomes: ["approve", "changes_requested"] }] } } } } as unknown as Factory;
 
+  const evaluate = async ({ child, before = () => {}, observe, launched }: {
+    child: (record: AttemptRecord, runDir: string, options: { cwd: string }) => ReturnType<typeof silentChild>;
+    before?: (record: AttemptRecord) => void;
+    observe?: typeof observeRoleSettlement;
+    launched?: () => void;
+  }) => {
+    const agent: typeof runAgent = (record, runDir, driver, note, grouped, setupFinished, claim, admit, late, cancellation, isolated) => {
+      before(record);
+      const spawnAgent = ((_program: string, _args: string[], options: { cwd: string }) =>
+        child(record, runDir, options)) as unknown as typeof spawn;
+      return executeRoleProcess({ record, runId: record.id, runDir, hc: driver, note, grouped, setupFinished, claim, admit, late,
+        config, env: { PATH: join(root, "bin") }, checkEnv: "{}", cancellation, isolated, spawnAgent,
+        confirmHook: async () => {}, signalForGroup: () => () => {} });
+    };
+    const run: typeof runIsolatedRole = (input) => runIsolatedRole({ ...input,
+      // The evaluation's own callback still runs, after the test's count.
+      launched: () => { launched?.(); input.launched?.(); },
+      boundaries: {
+        paths: () => paths, hc: () => hc, run: agent, admit: async () => {}, observe,
+        adapter: () => createCodexAdapter({ HOME: join(root, "home"), CHURN_CONFIG_DIR: join(root, "config") }),
+      } });
+    const scenarios = parseScenarios({ one: { title: "One", brief: "Do it", kind: "fits", checks: [] } }, {}, () => pin, (id) => id);
+    const plan = planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 1);
+    const path = createTrialLedger(join(root, "ledgers"), repo, root, plan);
+    const lines: string[] = [];
+    await executeSkillTrials({ path, factory, repo, candidate: skill.name, card: { path: "fixture", models: {} }, run,
+      checks: async () => [], report: (line) => lines.push(line) });
+    return { entries: readTrialLedger(path).entries, lines };
+  };
+  return { repo, pin, evaluate };
+}
+
+test("a trial and its reviewer each start in their own checkout at the pinned commit", async (t) => {
+  const { repo, pin, evaluate } = await codexEvaluation(t);
   const launches: { role: string; cwd: string; worktree: string; head: string; rules: Parameters<typeof judge>[0] }[] = [];
   let started = 0;
-  const agent: typeof runAgent = (record, runDir, driver, note, grouped, setupFinished, claim, admit, late, cancellation, isolated) => {
-    const spawnAgent = ((_program: string, _args: string[], options: { cwd: string }) => {
+  await evaluate({
+    launched: () => { started++; },
+    child: (record, runDir, options) => {
       launches.push({ role: record.role, cwd: options.cwd, worktree: record.worktree,
         head: execFileSync("git", ["-C", options.cwd, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
         rules: JSON.parse(readFileSync(join(runDir, "codex-rules.json"), "utf8")) });
       return silentChild();
-    }) as unknown as typeof spawn;
-    return executeRoleProcess({ record, runId: record.id, runDir, hc: driver, note, grouped, setupFinished, claim, admit, late,
-      config, env: { PATH: join(root, "bin") }, checkEnv: "{}", cancellation, isolated, spawnAgent,
-      confirmHook: async () => {}, signalForGroup: () => () => {} });
-  };
-  const run: typeof runIsolatedRole = (input) => runIsolatedRole({ ...input, launched: () => { started++; }, boundaries: {
-    paths: () => paths, hc: () => hc, run: agent, admit: async () => {},
-    adapter: () => createCodexAdapter({ HOME: join(root, "home"), CHURN_CONFIG_DIR: join(root, "config") }),
+    },
     observe: async () => ({ result: "reported", direction: undefined, feedback: undefined, commit: undefined, notStarted: undefined,
       summary: { result: "reported", outcome: "done", summary: "", denied: [], changedLines: 0, exitCode: 0,
         signal: null, startedAt: "", endedAt: "" } }),
-  } });
-  const scenarios = parseScenarios({ one: { title: "One", brief: "Do it", kind: "fits", checks: [] } }, {}, () => pin, (id) => id);
-  const plan = planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 1);
-  const path = createTrialLedger(join(root, "ledgers"), repo, root, plan);
-  await executeSkillTrials({ path, factory, repo, candidate: skill.name, card: { path: "fixture", models: {} }, run,
-    checks: async () => [] });
+  });
 
   assert.deepEqual(launches.map((launch) => launch.role), ["implementer", "reviewer", "implementer", "reviewer"]);
   assert.equal(started, 4);
@@ -201,6 +228,33 @@ test("a trial and its reviewer each start in their own checkout at the pinned co
     else assert.ok(refusal("file"));
     assert.ok(refusal(join(repo, "file")));
   }
+});
+
+test("a trial whose checkout is gone is refused with the placement failure", async (t) => {
+  const { evaluate } = await codexEvaluation(t);
+  let spawns = 0;
+  const { entries, lines } = await evaluate({
+    before: (record) => rmSync(record.worktree, { recursive: true }),
+    child: () => { spawns++; return silentChild(); },
+  });
+  assert.equal(spawns, 0);
+  assert.deepEqual(entries.map((row) => [row.trial.status, row.review?.status]),
+    [["refused", "incomplete"], ["refused", "incomplete"]]);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0]!, /refused: .*checkout placement failed/);
+});
+
+test("a Codex process that exits without announcing a session is incomplete, not refused", async (t) => {
+  const { evaluate } = await codexEvaluation(t);
+  let spawns = 0;
+  const { entries, lines } = await evaluate({ child: () => { spawns++; return silentChild(); } });
+  assert.equal(spawns, 2);
+  for (const { trial, review } of entries) {
+    assert.ok(trial.status === "incomplete");
+    assert.equal(trial.measurements?.run.result, "not_started");
+    assert.equal(review?.status, "incomplete");
+  }
+  assert.deepEqual(lines, []);
 });
 
 test("a checkout that cannot be used starts nothing", async (t) => {

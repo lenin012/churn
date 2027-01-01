@@ -217,6 +217,101 @@ test("available results receive one neutral read-only isolated review", async ()
   } finally { await rm(dir, { recursive: true, force: true }); await rm(state, { recursive: true, force: true }); }
 });
 
+test("only a trial whose worker never started is refused, and says why", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trial-outcomes-"));
+  const state = await mkdtemp(join(tmpdir(), "trial-outcome-state-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  try {
+    git("init", "-q");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.test");
+    await writeFile(join(dir, "file"), "base\n");
+    git("add", "file");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    const skill = { name: "candidate", files: { "SKILL.md": "content" } };
+    const role: Role = { name: "implementer", kind: "implement", instructions: "goal",
+      harness: { type: "codex", model: "model", effort: "high" }, guidance: [], secrets: [],
+      permissions: { access: "write", unlisted: "deny", allow: [], deny: [] }, limits: { minutes: 5 },
+      mcpServers: {}, skills: [skill], setupCommands: [], hooks: [] };
+    const reviewer: Role = { ...structuredClone(role), name: "reviewer", kind: "review", skills: [] };
+    const scenarios = parseScenarios({ one: { title: "One", brief: "brief", kind: "fits", checks: [] } },
+      {}, () => base, (id) => id);
+    const plan = planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 1);
+    const summary = { denied: [], changedLines: 3, exitCode: 0, signal: null, startedAt: "", endedAt: "" };
+    const settled = (result: string, outcome?: "needs_input" | "failed"): Awaited<ReturnType<typeof observeRoleSettlement>> => ({
+      result, feedback: undefined, commit: undefined, direction: undefined,
+      notStarted: result === "not_started" ? "the agent exited early" : undefined,
+      summary: { ...summary, result, ...(outcome && { outcome }) } });
+    const approval = { ...settled("reported"), summary: { ...summary, result: "reported", outcome: "approve" as const, findings: [] } };
+    const evaluate = async (trial: { launches: boolean; result: Awaited<ReturnType<typeof observeRoleSettlement>> | Error },
+      { reviewers = true, review = approval as typeof approval | Error } = {}) => {
+      const path = createTrialLedger(state, dir, dir, plan);
+      const lines: string[] = [];
+      let reviews = 0;
+      const run: typeof runIsolatedRole = async (input) => {
+        const checkout = { id: "fresh", worktree: dir, runDir: "/private/trial" };
+        if (input.role.name === "reviewer") {
+          reviews++;
+          if (review instanceof Error) throw review;
+          return input.consume(review, checkout);
+        }
+        if (trial.launches) input.launched!();
+        if (trial.result instanceof Error) throw trial.result;
+        return input.consume(trial.result, checkout);
+      };
+      const factory = { config: {}, definition: { account: "a", roles: reviewers ? { reviewer } : {}, stages: reviewers ? {
+        review: { role: "reviewer", gate: { openOn: ["approve", "changes_requested", "too_large"] }, to: [] },
+      } : {} } } as unknown as Factory;
+      await executeSkillTrials({ path, repo: dir, candidate: skill.name, card: { path: "fixture", models: {} },
+        factory, run, checks: async () => [], skillUse: async () => "unknown", report: (line) => lines.push(line) });
+      const { entries } = readTrialLedger(path);
+      return { entries, lines, reviews, statuses: entries.map((row) => [row.trial.status, row.review?.status]) };
+    };
+    const both = (trial: string, review: string) => [[trial, review], [trial, review]];
+    const measured = (entry: Awaited<ReturnType<typeof evaluate>>["entries"][number]) =>
+      "measurements" in entry.trial ? entry.trial.measurements?.run : undefined;
+
+    const cleanup = new AggregateError([new Error("checkout placement failed: cannot use x: gone\nfatal: no"),
+      new Error("cleanup")], "isolated checkout cleanup failed");
+    const thrown = await evaluate({ launches: false, result: cleanup });
+    assert.deepEqual(thrown.statuses, both("refused", "incomplete"));
+    assert.equal(thrown.lines.length, 2);
+    assert.match(thrown.lines[0]!, /scenario one, arm with, repeat 1 refused: .*checkout placement failed: cannot use x: gone fatal: no$/);
+    assert.match(thrown.lines[1]!, /arm without, repeat 1 refused: /);
+
+    const unstarted = await evaluate({ launches: false, result: settled("not_started") });
+    assert.deepEqual(unstarted.statuses, both("refused", "incomplete"));
+    assert.match(unstarted.lines[0]!, /refused: the agent exited early$/);
+
+    const unseen = await evaluate({ launches: true, result: settled("not_started") });
+    assert.deepEqual(unseen.statuses, both("incomplete", "incomplete"));
+    assert.equal(measured(unseen.entries[0]!)?.result, "not_started");
+    assert.equal(unseen.reviews, 0);
+    assert.deepEqual(unseen.lines, []);
+
+    const silent = await evaluate({ launches: true, result: settled("no_report") });
+    assert.deepEqual(silent.statuses, both("incomplete", "complete"));
+    assert.equal(measured(silent.entries[0]!)?.changedLines, 3);
+    assert.equal(silent.reviews, 2);
+
+    const crashed = await evaluate({ launches: true, result: new Error("lost") });
+    assert.deepEqual(crashed.statuses, both("incomplete", "incomplete"));
+    assert.deepEqual(crashed.lines, []);
+
+    for (const outcome of ["needs_input", "failed"] as const) {
+      const reported = await evaluate({ launches: true, result: settled("reported", outcome) }, { reviewers: false });
+      assert.deepEqual(reported.statuses, both("complete", "incomplete"));
+      assert.equal(measured(reported.entries[0]!)?.outcome, outcome);
+      assert.equal(measured(reported.entries[0]!)?.changedLines, 3);
+    }
+
+    const unreviewed = await evaluate({ launches: true, result: settled("no_report") }, { review: new Error("no reviewer slot") });
+    assert.deepEqual(unreviewed.statuses, both("incomplete", "incomplete"));
+    assert.match(unreviewed.lines[0]!, /review incomplete: .*no reviewer slot/);
+  } finally { await rm(dir, { recursive: true, force: true }); await rm(state, { recursive: true, force: true }); }
+});
+
 test("cold review finding counts require an available diff and a valid settled report", () => {
   const review: Awaited<ReturnType<typeof observeRoleSettlement>> = {
     result: "reported", feedback: undefined, commit: undefined, notStarted: undefined, direction: undefined,
