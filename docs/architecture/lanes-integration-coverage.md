@@ -14,6 +14,8 @@ This ledger inventories the original registrations in `packages/cli/test/integra
 
 After this step, intake has 12 cases and approximately 75.9 logged case seconds; the four suites together have 30 cases and approximately 378.7 logged case seconds. The eight removed cases total 31,881.019664 ms in the original log. The changed intake file's integration check is pending at landing.
 
+The execution step removes no whole case; the two narrowed cases have no per-variant timings. The changed execution integration file's check is pending at landing because this role cannot run it.
+
 Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823–833. All 38 titles match the original source. Case durations in milliseconds were summed before rounding to seconds; their sum is about 410.6 seconds. This is one run under parallel load on another commit, not a wall-time measurement. The proposed removal of 17 cases and 90.3 case seconds is conditional on proving equivalent coverage; it is not a result. Variant cuts have no separate timings, and the cost of making home approval independent is unknown.
 
 ## Ranked findings
@@ -57,9 +59,9 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 
 | Exact expanded title | Verdict and evidence or gap |
 |---|---|
-| each lane's foreman sees only its own stages, roles and checks | Gap: complete prompt formatting and task/refusal mapping, lanes-05 and orders-39; direct `eventPrompt` assertion pending. |
-| a start takes only the lane's roles, and a new one needs a lane | Gap: unknown role refusal and no attempt, none; nearest lanes-05. Variants: lane mismatch maps provisionally to lanes-02; missing and unknown lanes to lanes-01 plus direct `resolveLane` assertions. |
-| a direct start gives a shared role the checks of the order's lane | Kept, needs a process or a tool: real CLI start, task row and launch artifact, lanes-02, lanes-04 and orders-41. Variant: narrowing to one lane needs direct `laneDefinition` assertions for both lanes' checks and commands. |
+| each lane's foreman sees only its own stages, roles and checks | Gap: `unit/lane-intake-coverage.test.ts` covers complete prompt formatting; lanes-05 checks both lane contexts and one lane's foreign-role refusal and persisted stage checks, while orders-39 checks accepted entry and later tasks. Neither establishes both lanes' exact refusal and accepted task/check rows with equal strength; 317 corroborates a different shared-role flow. |
+| a start takes only the lane's roles, and a new one needs a lane | Gap: unknown role refusal and no attempt, none; nearest lanes-05. Removed variants: lanes-02 checks mismatch and unchanged rows; lanes-01 checks missing and unknown lane refusals and unchanged rows, with complete diagnostics in `unit/lane-intake-coverage.test.ts`. |
+| a direct start gives a shared role the checks of the order's lane | Kept, needs a process or a tool: real CLI docs start, task row and launch artifact, lanes-02, lanes-04 and orders-41. Removed variant: hotfix uses the same direct start path; `unit/lane-intake-coverage.test.ts` checks both lane projections and the shared role's check names and commands. The original duration covers the whole case, not this variant. |
 | a queued start and its retry keep the lane and the pinned home | Kept, whole flow: busy worker, queue, retry and changed approved home; orders-10, orders-41 and lanes-06. |
 | stages that share a role give their workers their own pinned instructions and checks | Kept, whole flow: pinned stage instructions, checks, refusal, inputs, outputs and earlier reports; lanes-05, lanes-06 and orders-39. |
 | an order without a lane has no stage | Gap: null stage, absent foreman parameter and worker-brief section, none; nearest lanes-05. |

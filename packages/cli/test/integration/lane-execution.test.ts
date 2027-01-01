@@ -224,37 +224,20 @@ test("a start takes only the lane's roles, and a new one needs a lane", options,
   const brief = briefFile("refused", "say Did it.\\nOUTCOME: done");
   order("in-docs", "docs");
   await assert.rejects(start({ role: "fixer", brief, order: "in-docs", repo }), /unknown role "fixer"/);
-  await assert.rejects(
-    start({ role: "writer", brief, order: "in-docs", repo, lane: "hotfix" }),
-    /is in lane "docs", not in lane "hotfix"/,
-  );
   assert.deepEqual(rows("SELECT 1 FROM attempts WHERE order_id = 't/in-docs'"), []);
-
-  const choices = /docs: Change the documents\.\n {2}hotfix: Fix an urgent bug\./;
-  for (const [named, problem] of [[undefined, /a lane is required/], ["nope", /there is no lane "nope"/]] as const) {
-    await assert.rejects(start({ role: "writer", brief, order: "unmade", repo, lane: named }), (error: Error) => {
-      assert.match(error.message, problem);
-      assert.match(error.message, choices);
-      return true;
-    });
-  }
-  assert.deepEqual(rows("SELECT 1 FROM orders WHERE slug = 'unmade'"), []);
 });
 
 test("a direct start gives a shared role the checks of the order's lane", options, async () => {
-  for (const [id, check] of [["docs", "links"], ["hotfix", "smoke"]] as const) {
-    const slug = `shared-${id}`;
-    const brief = briefFile(slug, "say Did it.\\nOUTCOME: done");
-    const result = churn(["start", "helper", "--brief", brief, "--order", slug, "--lane", id]);
-    assert.equal(result.status, 0, result.stderr);
-    const record = JSON.parse(readFileSync(join(JSON.parse(result.stdout).runDir, "attempt.json"), "utf8"));
-    assert.deepEqual(record.checks.map((c: { name: string; run: string }) => [c.name, c.run]), [[check, `echo old-${check}`]]);
-    assert.deepEqual(rows("SELECT role, checks FROM tasks WHERE order_id = ?", `t/${slug}`), [
-      { role: "helper", checks: `["${check}"]` },
-    ]);
-    // Only one worker may run at a time.
-    await until(() => rows("SELECT ended_at FROM attempts WHERE order_id = ?", `t/${slug}`)[0]!.ended_at, `${slug} to end`);
-  }
+  const slug = "shared-docs";
+  const brief = briefFile(slug, "say Did it.\\nOUTCOME: done");
+  const result = churn(["start", "helper", "--brief", brief, "--order", slug, "--lane", "docs"]);
+  assert.equal(result.status, 0, result.stderr);
+  const record = JSON.parse(readFileSync(join(JSON.parse(result.stdout).runDir, "attempt.json"), "utf8"));
+  assert.deepEqual(record.checks.map((c: { name: string; run: string }) => [c.name, c.run]), [["links", "echo old-links"]]);
+  assert.deepEqual(rows("SELECT role, checks FROM tasks WHERE order_id = ?", `t/${slug}`), [
+    { role: "helper", checks: '["links"]' },
+  ]);
+  await until(() => rows("SELECT ended_at FROM attempts WHERE order_id = ?", `t/${slug}`)[0]!.ended_at, `${slug} to end`);
 });
 
 test("a queued start and its retry keep the lane and the pinned home", options, async () => {
