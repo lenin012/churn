@@ -86,15 +86,15 @@ test("notes do not add rejections and the third valid rejection still blocks", (
   assert.equal(reviewState(db, orderId).rejections, 1);
   assert.equal(blockRejected(db, orderId, `ended:${invalidId}`), undefined);
 
-  const validRejection = (id: string) => {
-    const checked = settlementReport(message([finding(id)], "changes_requested"),
-      { ...format, findings: { version: 1, earlier: [] } }).report!;
+  const validRejection = (findings: Finding[]) => {
+    const checked = settlementReport(message(findings, "changes_requested"),
+      { ...format, findings: { version: 1, earlier: earlierFindings(db, orderId) } }).report!;
     assert.equal(checked.outcome, "changes_requested");
     return review(checked.summary, checked.findings, checked.outcome);
   };
-  const second = validRejection("F2");
+  const second = validRejection([finding("F2")]);
   assert.equal(blockRejected(db, orderId, `ended:${second}`), undefined);
-  const third = validRejection("F3");
+  const third = validRejection([finding("F2", { state: "fixed" }), finding("F3")]);
   assert.equal(reviewState(db, orderId).rejections, 3);
   assert.match(blockRejected(db, orderId, `ended:${third}`)!, /asked for changes 3 times/);
   db.close();
