@@ -11,7 +11,7 @@ import {
   failRequest, finishAttempt, finishRequest, handIn, holdOrder, openDb, type OwnerAction, recordMergeFailure,
   recordResult, rosterRows, runtimeWaits, setLanding, setLeadWaits, setMerged, setRuntimeWaitLanded, setWorkerHarness,
 } from "../../src/db.ts";
-import { roster as shownRoster } from "../../src/roster.ts";
+import { rosterView, roster as shownRoster } from "../../src/roster.ts";
 import { cli, configure, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, CHURN_STATE_DIR, until } from "../env.ts";
 import { fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
@@ -93,15 +93,22 @@ const roster = (...orders: object[]) => ({ repos: [{ repo, orders }] });
 const curate = (...requests: object[]) => ({ requests });
 
 const order = (id: string, extra: object = {}) => ({
-  order: id, state: "open", ownerAction: null, hold: null, merge: null, waitsFor: [], queued: null, foreman: null,
-  linePlace: null, mergeable: true, updatedAt: "u1", tasks: [], ...extra,
+  order: id, slug: id, title: id, state: "open", lane: null, reason: null, ownerAction: null, hold: null,
+  allowanceHold: null, branch: `churn/${id}`, mergeable: true, queued: false, waitsFor: [], merge: null, linePlace: null,
+  mergeFailure: null, unreadReply: false, foreman: null, mergedCommit: null, updatedAt: "u1", tasks: [], ...extra,
 });
+const dependency = { order: "x", slug: "x", title: "x", state: "open", reason: null };
 const running = (startedAt: number) => [
   { state: "running", attempts: [{ attempt: "a1", startedAt: new Date(startedAt).toISOString() }] },
 ];
-const request = (id: string, state: string, entries: object[] = [], requestRepo = repo) => ({
-  request: id, repo: requestRepo, state, updatedAt: "u1", entries,
-});
+/** As `curate list --json --short` shows it: a finished request says little more. */
+const request = (id: string, state: string, entries: object[] = [], requestRepo = repo) =>
+  state === "handed_in" || state === "discarded"
+    ? { request: id, repo: requestRepo, state, origin: "owner", createdAt: "c1", orderIds: ["o"] }
+    : {
+      request: id, repo: requestRepo, name: basename(requestRepo), text: "t", state, origin: "owner",
+      assumeDefaults: false, reason: null, lane: null, createdAt: "c1", updatedAt: "u1", entries,
+    };
 const draft = (...assumptions: string[]) => ({ kind: "order", order: { assumptions } });
 
 const launch = (env: Record<string, string>, args: string[] = [], cwd = repo, preload: string[] = ["--import", clock]) =>
@@ -118,7 +125,8 @@ function run(responses: Responses = {}, { args = [] as string[], env = {} as Rec
       const file = join(dir, `${name}.${i + 1}`);
       if (typeof response === "string") writeFileSync(file, response);
       else if ("fail" in response) writeFileSync(`${file}.fail`, response.fail as string);
-      else writeFileSync(file, JSON.stringify(response));
+      // A roster is answered in the short form that the helper asks for.
+      else writeFileSync(file, JSON.stringify(name === "roster" ? rosterView(response as any, { short: true }) : response));
     });
   }
   const path = `${bin}${delimiter}${process.env.PATH}`;
@@ -135,7 +143,8 @@ function run(responses: Responses = {}, { args = [] as string[], env = {} as Rec
   const cursor = (poll: number) =>
     poll === 0 ? initial : (all.outbox[Math.min(poll, all.outbox.length) - 1] as { cursor: number }).cursor;
   assert.deepEqual(calls, calls.map((_, i) => [
-    `outbox --json --after ${cursor(Math.floor(i / 3))} --repo ${repo}`, "roster --json", "curate list --json",
+    `outbox --json --after ${cursor(Math.floor(i / 3))} --repo ${repo}`, "roster --json --short",
+    "curate list --json --short",
   ][i % 3]));
   return { ...result, calls, delays: read("delays").map(Number), lastCursor: () => cursor(calls.length / 3) };
 }
@@ -160,7 +169,7 @@ const short = { CHURN_DRIVER_HEARTBEAT_SECONDS: "120" };
 test("the first poll prints each reason in full, for this project only", () => {
   const blocked = (id: string, ownerAction: object, extra: object = {}) =>
     order(id, { state: "blocked", ownerAction, ...extra });
-  const merge = { askedAt: "m1", doing: "checks", by: "ann" };
+  const merge = { askedAt: "m1", doing: "checking", by: "owner" };
   const protect = { kind: "merge", protectedPaths: [".factory/factory.yaml"] };
   const elsewhere = { repo: "/elsewhere", orders: [blocked("x", { kind: "reply" })] };
   const { lines, delays } = reported({
@@ -181,7 +190,7 @@ test("the first poll prints each reason in full, for this project only", () => {
   });
   const block = (id: string, ownerAction: object) => ({ reason: "blocked", key: `blocked:${id}:u1`, order: id, ownerAction });
   assert.deepEqual(lines, [
-    { reason: "merging", key: "merging:merging:m1", order: "merging", doing: "checks", by: "ann" },
+    { reason: "merging", key: "merging:merging:m1", order: "merging", doing: "checking", by: "owner" },
     { reason: "held", key: "held:held:h1", order: "held", until: "other" },
     block("reply", { kind: "reply" }),
     block("fix", { kind: "fix" }),
@@ -209,9 +218,9 @@ test("an order idle for the default grace is reported, and what is not this proj
 test("an order that waits for something is not idle", () => {
   const { lines } = reported({
     roster: [roster(
-      order("waits", { waitsFor: ["x"] }),
-      order("queued", { queued: { role: "implementer" } }),
-      order("foreman", { foreman: "working" }),
+      order("waits", { waitsFor: [dependency] }),
+      order("queued", { queued: true }),
+      order("foreman", { foreman: { askedAt: "f1" } }),
       order("line", { linePlace: 1 }),
       order("running", { tasks: running(T0) }),
     )],
@@ -238,7 +247,8 @@ test("a draft that rests on no guess is reported only if it stays drafted", () =
 });
 
 test("a waiting home patch of this project is reported, and not again once its key is passed", () => {
-  const patched = (id: string) => order(id, { state: "merged", homePatch: { patch: "/home.patch" } });
+  const homePatch = { patch: "/home.patch", base: "b", command: "git -C /home apply /home.patch" };
+  const patched = (id: string) => order(id, { state: "merged", homePatch });
   const elsewhere = { repo: "/elsewhere", orders: [patched("x")] };
   const both = { repos: [elsewhere, ...roster(patched("p"), order("m", { state: "merged" })).repos] };
   assert.deepEqual(reported({ roster: [both] }).lines, [{ reason: "home-patch", key: "home-patch:p", order: "p" }]);
@@ -275,7 +285,7 @@ const limit = (extra: object = {}) => ({
   role: "implementer", provider: "claude", window: "session", model: null, usedPercent: 99, readAt: "t1", until: null, ...extra,
 });
 const limited = (id: string, hold: object = {}, extra: object = {}) =>
-  order(id, { queued: { role: "implementer" }, allowanceHold: limit(hold), ...extra });
+  order(id, { queued: true, allowanceHold: limit(hold), ...extra });
 const allowance = (key: string, until: string | null, ...orders: string[]) =>
   ({ reason: "allowance-hold", key, until, orders });
 
@@ -392,7 +402,7 @@ test("each duration can be set", () => {
     ["CHURN_DRIVER_POLL_SECONDS", "5", order("o"), "idle", times(12, 5000)],
     ["CHURN_DRIVER_LONG_ATTEMPT_SECONDS", "30", order("o", { tasks: running(T0) }), "long-attempt", times(2)],
     ["CHURN_DRIVER_IDLE_GRACE_SECONDS", "30", order("o"), "idle", times(2)],
-    ["CHURN_DRIVER_HEARTBEAT_SECONDS", "30", order("o", { waitsFor: ["x"] }), "heartbeat", times(2)],
+    ["CHURN_DRIVER_HEARTBEAT_SECONDS", "30", order("o", { waitsFor: [dependency] }), "heartbeat", times(2)],
   ];
   for (const [name, value, waiting, reason, expected] of cases) {
     const { lines, delays } = reported({ roster: [roster(waiting)] }, { env: { [name]: value } });
