@@ -439,8 +439,18 @@ test("a mixed project shows each task's harness and the Codex meter, and calls n
   });
   assert.match(shown, /300-minute10 % used/);
 
-  for (const [percent, reset, level] of [[10, hour, "slow"], [10, -1000, "slow"], [96, hour, "hold"]] as const) {
-    const row = record(percent, reset, -hour);
+  record(10, hour, -hour);
+  const boundary = await read();
+  assert.equal(boundary.card.windows[0]!.usedPercent, 10);
+  assert.deepEqual(boundary.card.verdicts, [{ level: "open" }]);
+  assert.match(boundary.shown, /300-minute10 % used/);
+
+  for (const [percent, reset, observed, level] of [
+    [10, hour, -hour - 1, "slow"],
+    [10, -1000, -60_000, "slow"],
+    [96, hour, -hour - 1, "hold"],
+  ] as const) {
+    const row = record(percent, reset, observed);
     const { card, shown } = await read();
     assert.equal(card.windows[0]!.usedPercent, null);
     assert.deepEqual(card.verdicts,
