@@ -4,9 +4,33 @@ import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, driverComparison, driverDiff, driverFloorDigest, driverOrder, driverRequest, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverComparison, driverDiff, driverFloorDigest, driverOrder, driverOrderOwnership, driverRequest, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
+
+test("order reads use the selected store, expose the recorded next step and filter foreign links", () => {
+  const root = mkdtempSync(join(tmpdir(), "driver-order-"));
+  try {
+    const path = join(root, "state.sqlite");
+    const db = openDb(path);
+    const make = (slug: string, repo: string) => createOrder(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h",
+    }).orderId;
+    const own = make("own", root);
+    const foreign = make("foreign", tmpdir());
+    db.prepare("UPDATE orders SET state = 'blocked', reason = ?, owner_action = ? WHERE order_id = ?")
+      .run("waiting", JSON.stringify({ action: { kind: "reply" }, next: "recorded next" }), own);
+    db.prepare("INSERT INTO order_dependencies (order_id, depends_on, reason) VALUES (?, ?, ?)").run(own, foreign, "foreign");
+    db.close();
+    const selected = () => path;
+    assert.throws(() => driverOrderOwnership(root, foreign, selected), /outside/);
+    assert.throws(() => readDriverOrder(root, foreign, false, selected), /outside/);
+    const digest = readDriverOrder(root, own, false, selected).order;
+    assert.equal(digest.next, "recorded next");
+    assert.deepEqual(digest.waitsFor, []);
+    assert.deepEqual(readDriverOrder(root, own, true, selected).order.waitsFor, []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("comparison resolves ordinary, feature slice and feature landing targets from records", async () => {
   const root = mkdtempSync(join(tmpdir(), "driver-comparison-"));
