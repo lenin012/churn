@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { driverProject } from "./driver-project.ts";
 import { requestRevision, type RequestRow } from "./db.ts";
 import { curateRequest, fullRequest, curateNew, curateAnswer, curateHandIn } from "./curate.ts";
-import { mergeComparison } from "./merge.ts";
+import { merge, mergeComparison } from "./merge.ts";
+import { say } from "./order.ts";
 import { orderGit } from "./order-git.ts";
 
 type Project = Awaited<ReturnType<typeof driverProject>>;
@@ -68,6 +69,30 @@ export function driverRelayReplay<T>() {
     pending.set(identity, result);
     void result.catch(() => { if (pending.get(identity) === result) pending.delete(identity); });
     return result;
+  };
+}
+
+export function driverOrderRelay(deps: {
+  lookup: () => Promise<Roster>;
+  reply: (id: string, file: string, key: string) => Promise<unknown>;
+  merge: (id: string) => Promise<unknown>;
+  stateDir: string;
+}) {
+  const replay = driverRelayReplay<unknown>();
+  return async (project: Project, args: Arguments) => {
+    const id = args.id as string;
+    driverOrder(project.repo, await deps.lookup(), id, false);
+    if (args.operation === "merge") return replay("merge", args.key as string, () => deps.merge(id));
+    if (args.operation !== "reply") throw new Error("This operation is not available yet");
+    mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
+    const dir = mkdtempSync(join(deps.stateDir, "driver-relay-"));
+    try {
+      const file = join(dir, "text");
+      writeFileSync(file, args.text as string, { mode: 0o600 });
+      return await deps.reply(id, file, args.key as string);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   };
 }
 
@@ -274,8 +299,12 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
 export async function driverMcp(repo: string): Promise<void> {
   const relay = driverRequestRelay({ lookup: curateRequest, newRequest: curateNew, answer: curateAnswer,
     handIn: curateHandIn, stateDir: statePaths(process.env).root });
+  const orderRelay = driverOrderRelay({ lookup: readDriverRoster,
+    reply: (id, file, key) => captureRelay(() => say(id, file, key)),
+    merge: (id) => captureRelay(() => merge(id)), stateDir: statePaths(process.env).root });
   const handle = createDriverMcpHandler(await driverProject(repo), {
-    relay: (project, args) => captureRelay(() => relay(project, args)),
+    relay: (project, args) => args.operation === "reply" || args.operation === "merge"
+      ? orderRelay(project, args) : captureRelay(() => relay(project, args)),
     floor: async (project, args) => driverFloorDigest(await readDriverFloor(project.repo), args.full === true),
     order: async (project, args) => driverOrder(project.repo, await readDriverRoster(), args.id as string, args.full === true),
     request: (project, args) => driverRequest(project.repo, curateRequest(args.id as string), args.full === true),

@@ -3,8 +3,44 @@ import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDriverMcpHandler, driverRelayReplay, driverRequestRelay } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverOrderRelay, driverRelayReplay, driverRequestRelay } from "../../src/driver-mcp.ts";
 import type { RequestRow } from "../../src/db.ts";
+
+test("order relay checks ownership, passes reply text and key, and replays merge results", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "driver-order-relay-"));
+  const repo = process.cwd();
+  const project = { repo } as Parameters<ReturnType<typeof driverOrderRelay>>[0];
+  const order = { order: "o", title: "title", state: "waiting", reason: null, ownerAction: null,
+    hold: null, allowanceHold: null, waitsFor: null, mergeFailure: null, tasks: [] };
+  let owner = repo;
+  let refuse = false;
+  const calls: unknown[] = [];
+  const relay = driverOrderRelay({
+    stateDir: dir, lookup: async () => ({ repos: [{ repo: owner, orders: [order] }] }),
+    reply: async (id, file, key) => { calls.push([id, readFileSync(file, "utf8"), key, file]); if (refuse) throw new Error("reply refused"); return "replied"; },
+    merge: async (id) => { calls.push(id); if (refuse) throw new Error("merge refused"); return "merged"; },
+  });
+  try {
+    assert.equal(await relay(project, { operation: "reply", id: "o", key: " key ", text: "hello" }), "replied");
+    const reply = calls[0] as string[];
+    assert.deepEqual(reply.slice(0, 3), ["o", "hello", " key "]);
+    assert.equal(existsSync(reply[3]!), false);
+    const args = { operation: "merge", id: "o", key: "merge-key" };
+    assert.deepEqual(await Promise.all([relay(project, args), relay(project, args)]), ["merged", "merged"]);
+    assert.equal(await relay(project, args), "merged");
+    assert.deepEqual(calls.slice(1), ["o"]);
+    refuse = true;
+    await assert.rejects(relay(project, { operation: "reply", id: "o", key: "k", text: "x" }), /reply refused/);
+    await assert.rejects(relay(project, { ...args, key: "retry" }), /merge refused/);
+    refuse = false;
+    assert.equal(await relay(project, { ...args, key: "retry" }), "merged");
+    owner = dir;
+    const before = calls.length;
+    await assert.rejects(relay(project, { operation: "reply", id: "o", key: "k", text: "x" }), /outside the bound project/);
+    await assert.rejects(relay(project, args), /outside the bound project/);
+    assert.equal(calls.length, before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("request relay passes command arguments, isolates text, and propagates refusals", async () => {
   const dir = mkdtempSync(join(tmpdir(), "driver-relay-test-"));
