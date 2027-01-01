@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import type { Role } from "@churn/contracts";
@@ -77,12 +77,14 @@ test("a later step, a continue and a report keep the cache inputs of the fresh l
         message: argv.at(-1),
         settings: JSON.parse(withoutRun(read("settings.json"))),
         files: ["mcp.json", "instructions.md", "plugin/skills/style/SKILL.md"].map(read),
+        plugin: readdirSync(join(given.runDir, "plugin"), { recursive: true }).sort(),
       };
     };
 
     const fresh = await launch(request);
+    assert.equal(fresh.message, `Read the brief at ${request.briefPath} and do what it says.`);
     const unstarted = await launch({ ...request, message: "next" });
-    assert.ok(unstarted.argv.includes("--session-id"));
+    assert.deepEqual(unstarted.shape, fresh.shape);
     assert.equal(unstarted.message, fresh.message);
 
     mkdirSync(dirname(fresh.transcriptPath!), { recursive: true });
@@ -101,6 +103,7 @@ test("a later step, a continue and a report keep the cache inputs of the fresh l
       const resumed = await launch(given);
 
       assert.deepEqual(resumed.files, fresh.files);
+      assert.deepEqual(resumed.plugin, fresh.plugin);
       assert.deepEqual(resumed.settings, fresh.settings);
       assert.deepEqual(resumed.env, fresh.env);
       assert.deepEqual(resumed.shape, fresh.shape.map((arg) => (arg === "--session-id" ? "--resume" : arg)));
