@@ -100,14 +100,14 @@
       ]
     },
     {
-      "id": "delegation-toggle",
-      "title": "The driver acts under a recorded delegation",
-      "stage": "running",
+      "id": "driver-merge-under-grant",
+      "title": "The driver lands a merge under its grant",
+      "stage": "later",
       "theme": "product",
       "kind": "feature",
-      "estimate": "2 to 4 h",
-      "summary": "Estimate: 2 to 4 h. The owner console already has grants with a scope and a bound on spending (ADRs 0078 to 0080), and `churn driver-floor` shows them as `delegation.grants`. The driver session uses none of it: the owner hands it delegation in words, and the floor does not know. To find out: whether the driver takes the same grants; which stops a grant covers and which stay the owner's alone (`churn home approve`, `churn update`, a push, spending API credit); and how the record shows that the driver acted.",
-      "detail": "Why it is here: The owner asked for it on 2026-12-31 and delegated in words three times since. The record cannot tell the driver's Hand in, reply or merge from the owner's. Why this estimate: The grants, their records and their checks exist for the console. The work is to let the driver's commands run under one, which is less than the 3 to 4 h first guessed. Waits for a decision: which stops it covers.",
+      "estimate": "2 to 3 h",
+      "summary": "Estimate: 2 to 3 h, after the integration cleanup. The driver's grant landed on 2027-01-01 (`b03c513`, ADR 0132): `churn driver-grant issue` and `revoke`, and six recorded actions through the driver's MCP server: a behavior answer, Hand in, a reply, hold, release and retire task. A merge is not among them. The dispatch record for a driver's merge exists and is unused. To build: the refusals for every change that only the owner may land, and a fast-forward that pins both the target and the proved commit.",
+      "detail": "Why it is here: The owner chose on 2027-01-01 that the grant covers all but protected paths. The merge step failed three attempts and the driver dropped it from the order: it changes the landing path while the integration tests are parked, and a landing is the one action where a mistake puts code on the default branch. Until then the owner merges, or the driver runs `churn merge` on the owner's word. Why this estimate: The plan of the grant order sized it as one step; it needs three or four tasks and rules tests on real Git.",
       "sources": [
         {
           "label": "Backlog",
