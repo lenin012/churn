@@ -212,6 +212,8 @@ export interface Factory {
   /** The names of the factory-wide checks, which a lane's view does not tell apart from its additions. */
   shared: string[];
   assertAccount: (dir: string) => void;
+  /** The roles that `onChosenHarness` could not switch to Codex, each with why. */
+  unswitched?: Record<string, string>;
 }
 
 /** The newest passed run of the order by a planner, whose report is the plan. */

@@ -38,9 +38,29 @@ export const recordTables: [table: string, where: string][] = [
   // Last, so that they are deleted while the orders and requests that pick them are still there.
   ...["reservations", "grants", "delegated_work", "confirmations", "operations", "supervision", "supervised", "intents",
     "packets", "milestones", "full_check_projects", "full_check_landings", "full_check_runs", "full_check_periods",
-    "pending_runtime_updates"]
+    "pending_runtime_updates", "worker_harness"]
     .map((table): [string, string] => [table, ofMovedRepos]),
 ];
+
+export type WorkerHarness = "claude-code" | "codex";
+
+/** The owner's choice for a repository, if there was a switch. */
+export function workerHarness(db: Db, repo: string): { harness: WorkerHarness; changedAt: string } | undefined {
+  const row = db.prepare("SELECT harness, changed_at FROM worker_harness WHERE repo = ?").get(repo);
+  return row && { harness: row.harness as WorkerHarness, changedAt: row.changed_at as string };
+}
+
+/** Whether this changed the choice. The same harness again keeps its time. */
+export function setWorkerHarness(db: Db, repo: string, harness: WorkerHarness): boolean {
+  const { changes } = db
+    .prepare(
+      `INSERT INTO worker_harness (repo, harness, changed_at) VALUES (?, ?, ?)
+       ON CONFLICT (repo) DO UPDATE SET harness = excluded.harness, changed_at = excluded.changed_at
+       WHERE harness != excluded.harness`,
+    )
+    .run(repo, harness, new Date().toISOString());
+  return changes > 0;
+}
 
 /** The work orders and request ids of a repository. `sharedSlug` says that another repository's order has the slug too. */
 export function recordsOf(db: Db, repo: string) {

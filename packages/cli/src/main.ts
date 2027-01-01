@@ -44,6 +44,7 @@ import { loadFactory, mainCheckout, start } from "./start.ts";
 import { dbDirs, readDbs } from "./state.ts";
 import { timing } from "./timing.ts";
 import { wake, wakeRun } from "./wake.ts";
+import { assertOwnerSwitches, chooseWorkerHarness } from "./worker-harness.ts";
 
 const usage = `usage:
   churn start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>] [--lane <id>]
@@ -56,6 +57,7 @@ const usage = `usage:
   churn wake <order id>
   churn merge <order id>
   churn factories --json
+  churn worker-harness [claude-code|codex]
   churn onboard <repo> [--id <id>] [--account <name>] [--side <work|personal>] [--home <path>] [--yes]
   churn home approve [<repo>] [--commit <rev>] [--yes]
   churn home migrate <repo> [--home <path>] [--yes]
@@ -292,6 +294,8 @@ async function main() {
   if ((command === "full-check" || command === "full-check-run") && process.env.CHURN_CHECK) {
     throw new Error("a check may not run `churn full-check`");
   }
+  // Also before the marks are deleted below. Reading the choice is no switch.
+  if (command === "worker-harness" && first) assertOwnerSwitches();
   // The dashboard serves until it is stopped, and a full check is long and takes the guard again only for each of its
   // writes: neither may keep a switch waiting. An update is the switch.
   if (command === "dashboard" || command === "update" || command === "full-check") leave();
@@ -332,6 +336,11 @@ async function main() {
     await mergeRun(first, values.foreman ? "foreman" : "owner");
   } else if (command === "factories" && values.json) {
     await factories();
+  } else if (
+    command === "worker-harness" && positionals.length <= 2 && !Object.keys(values).length &&
+    (first === undefined || first === "claude-code" || first === "codex")
+  ) {
+    await chooseWorkerHarness(first);
   } else if (command === "onboard" && first && !second && Object.keys(values).every((name) => ofOnboard.includes(name))) {
     await onboard({ repo: first, id: values.id, account: values.account, side, home: values.home, yes: values.yes });
   } else if (

@@ -3,7 +3,7 @@ export { readClaudeUsage } from "./claude-usage.ts";
 export {
   mergeCodexWindows, readCodexDirection, readCodexSettlement, readCodexTranscript, readCodexWindows,
 } from "./codex-direction.ts";
-export { actionTools, hookSettings, type HookRules, judge } from "./codex-hook.ts";
+export { actionTools, hookSettings, type HookRules, judge, unknownRules } from "./codex-hook.ts";
 export { confirmCodexHook } from "./codex-trust.ts";
 export { codexCheckEnvFile, codexProblem, createCodexAdapter } from "./codex.ts";
 export { readDirection, readSettlement, readTranscript } from "./direction.ts";

@@ -67,6 +67,7 @@ export {
 export { type Active, activeRows, rosterRows, traceRows, reportRecords, timingRecords } from "./db/reporting.ts";
 export {
   copyRecords, dropRecords, moveRefusal, openRepos, quietRefusal, recordRepos, recordsOf, recordTables, runningRefusal,
+  setWorkerHarness, type WorkerHarness, workerHarness,
 } from "./db/repository-records.ts";
 export {
   addAnswer, createRequest, type DelegatedAnswer, failRequest, finishRequest, hasRequest, laneDefinitionOf, refreshDraft,

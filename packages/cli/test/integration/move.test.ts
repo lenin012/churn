@@ -150,6 +150,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "pending_runtime_updates", {
     repo, order_id: order, target: "main", commit_sha: "c", reason: "r", recorded_at: at, landed_at: at,
   });
+  insert(db, "worker_harness", { repo, harness: "codex", changed_at: at });
 }
 
 /** Every row of every table, without the outbox numbers. */

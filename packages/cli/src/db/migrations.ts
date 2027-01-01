@@ -730,4 +730,10 @@ export const migrations = [
   // The transcript that the agent of a late-bound start announced (ADR 0119); only such a start writes it. NULL is any
   // other start, or no announcement: no backfill.
   `ALTER TABLE attempts ADD COLUMN transcript_path TEXT;`,
+  // The harness that the owner chose for a project's future starts (ADR 0122), by checkout. No row is no choice.
+  `CREATE TABLE worker_harness (
+     repo TEXT PRIMARY KEY,
+     harness TEXT NOT NULL CHECK (harness IN ('claude-code', 'codex')),
+     changed_at TEXT NOT NULL
+   );`,
 ];

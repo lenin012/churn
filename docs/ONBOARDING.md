@@ -676,6 +676,7 @@ Other commands:
 | `churn curate discard <request id>` | Ends a request that you have not handed in, and stops its curator. |
 | `churn wake <order id>` | Asks the foreman to look at an order again. |
 | `hc read <terminal>` | Shows a worker's terminal. The roster names the terminal of each running attempt. |
+| `churn worker-harness [claude-code\|codex]` | Shows, or switches, the harness of this project's future workers ([section 9](#9-the-subscriptions-allowance)). |
 
 **A refused order cannot be held or cancelled.** When a side no longer admits a repository, `hold`, `release`, `cancel`, `retire-task`, `wake`, `merge` and `say` all refuse its orders, and nothing new starts for it. Its queued work and waiting merges stay. To act on an order, first make the repository admitted again, as the refusal says, then run the command; `churn reconcile` takes up the waiting work. To stop a worker that is still running without doing that, run `hc kill <terminal>` with the terminal that the roster names.
 
@@ -1049,6 +1050,20 @@ allowance:
 ```
 
 **Codex workers have their own meter**, which the two numbers do not change. It is read only from the session files of Codex workers that have ended, into `~/.local/state/churn/codex-meter.json`, and no login is read. From 95% used, no new Codex worker starts until the reset. Without a reading of the last five minutes that is complete and before its resets, one task of the factory runs at a time, so Codex workers mostly run one by one. The `pi` roles are not held. An attempt that ends on Codex's limit is charged as any failure ([ADR 0121](adr/0121-gate-codex-workers-on-recorded-allowance.md)).
+
+**Switching a project to Codex is yours alone**, for the whole project, on a personal or unsided installation ([ADR 0122](adr/0122-switch-project-worker-harness.md)). Run `churn worker-harness codex` in the checkout, and `churn worker-harness claude-code` to switch back. Without an argument it prints the choice and each switchable role's harness, model and effort. A worker, a check, a driver session, the owner console and the runs that the factory starts cannot switch.
+
+The roles that can switch are `planner`, `reviewer`, `implementer`, `integration` and `tester-fixer`. Each declares its alternate in its own `worker.md`:
+
+```yaml
+x-churn:
+  alternateHarness:
+    type: codex
+    model: gpt-6.2-sol   # planner and reviewer; the others take gpt-6.1-terra
+    effort: high         # optional: low, medium, high, xhigh, max or ultra
+```
+
+A switch to Codex is refused while a switchable role of the factory declares no alternate or has a permission rule that Codex cannot enforce, such as a bare `Read`, and while the Codex home cannot be used. A switch changes only later starts: running work is never moved.
 
 After a reset, held work starts at the next `churn` command, such as an open roster. No timer restarts it, and neither does the dashboard, which writes nothing. The foreman, curator and lead run on a `pi` sign-in, whose allowance the factory does not read. With a side, it is the sign-in in the account's `piSignInDir`. Without one, it is the sign-in in `~/.pi/agent`.
 
