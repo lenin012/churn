@@ -19,7 +19,7 @@ This ledger inventories the original registrations in `packages/cli/test/integra
 | s2 actual subtotal | 32 / 361 | 32 / 360.1 | 13 / approximately 223.4 |
 | All nine actual | 66 / 727 | 70 / 770.7 | 47 / approximately 616.4 |
 
-The assessment estimates approximately 59.2, 223.4 and 616.4 seconds for owner-gate, s2 and all nine respectively; the eight moved record cases have negligible estimated time. The rounded s2 rows sum to 223.3; totals are assessment estimates and include rounding. The archive was unavailable in this checkout.
+The assessment estimates approximately 59.2, 223.4 and 616.4 seconds for owner-gate, s2 and all nine respectively; the eight moved record cases have negligible estimated time. The retained Studio case now also runs a planner; its added cost is unmeasured and not in these prior-run estimates. The rounded s2 rows sum to 223.3; totals are assessment estimates and include rounding. The archive was unavailable in this checkout.
 
 Against the logged original, the projected reduction is approximately 136.7 aggregate case seconds in s2 and 154.3 across both slices; the projected total is approximately 110.6 seconds below the historical baseline. The original exceeded that baseline by four cases and approximately 43.7 seconds, all in s1; the cause is unestablished. The 66 registrations after s1 have a different composition from the historical 66. These figures are from the archived parallel run of release `7932b5c` on another commit. They do not measure wall-clock savings or the cost of added unit and rules tests.
 
@@ -110,12 +110,12 @@ The 32 registrations below are the original s2 base. Paths `I/`, `R/` and `U/` m
 |---|---|
 | a lane's own check sees its own order's evidence, at the station and at the landing | Covered: shared and own environments with and without a plan in `R/lanes-01-13.test.ts` `lanes-10 at the station only the lane's own checks see them` and `lanes-10 at a landing only the lane's own checks see the order's evidence directory and plan`; `lanes-10 a sibling lane's changed check sees neither, beside the lane's own that do` corroborates. The real process case below remains. |
 | an order without a lane sees neither variable | Covered: station and landing in `R/lanes-01-13.test.ts` `lanes-10 no check of an order in no lane sees them`. |
-| evidence removed after a pass on the same commit fails the next run, and other passes are reused | Kept: real process reads evidence outside the commit and both variables. |
+| evidence removed after a pass on the same commit fails the next run, and other passes are reused | Kept: real process reads evidence outside the commit and both variables, including the exact populated planner result path at station and landing. |
 | a stage's brief names the evidence directory | Gap: exact brief line and order-specific path; nearest lanes-10. |
 | a sibling lane's changed check sees neither variable | Kept: committed sibling check change and real execution. |
 | this repository declares its lanes beside its own blueprint | Covered: repository assertions moved to `U/lane-gate-coverage.test.ts`, `this repository declares its lanes beside its own blueprint`; fixture route parity remains in `I/studio-layout-lane.test.ts`, `the lane runs from a hand-in to the owner's look, and lands only what the owner approved`. |
 | an attempt after a failed landing needs a new review and a new look | Kept: failed landing, uncommitted fix, fresh review and gate. |
-| the lane runs from a hand-in to the owner's look, and lands only what the owner approved | Kept: Hand in, revision, stale-code refusal and proofs on the landed commit. |
+| the lane runs from a hand-in to the owner's look, and lands only what the owner approved | Kept: Hand in, revision, stale-code refusal with current replies on CLI stderr and proofs on the landed commit. |
 
 ## lane-intake.test.ts
 

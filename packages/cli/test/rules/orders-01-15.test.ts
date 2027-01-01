@@ -872,16 +872,19 @@ test("orders-15: with layered checks an implementer also proves the unit files t
 });
 
 test("orders-15: the integration worker gets the integration files instead, and its runs prove nothing", async (t) => {
-  const l = layered(t, { lane: "integration" });
-  const station = await l.station("integration", all);
-  assert.deepEqual(given(l), ["typecheck", "integration"]);
-  await station.check();
-  await station.check("integration", [old]);
-  assert.deepEqual(station.turns.map(([check]) => check), ["typecheck", `integration-files ${mine}`, `integration-files ${old}`]);
-  // Not even a failure of them counts at its end.
-  l.git.failing.add("integration-files");
-  const ended = await wrapper(l, { transcript: said(passed) });
-  assert.deepEqual([ended.task, ended.proofs, ended.ran], ["passed", ["typecheck"], []]);
+  for (const level of ["full", "merge"] as const) {
+    const l = layered(t, { lane: "integration" }, { ...layers, integration: { ...layers.integration, level } });
+    const station = await l.station("integration", all);
+    assert.deepEqual(given(l), ["typecheck", "integration"]);
+    await station.check();
+    await station.check("integration", [old]);
+    assert.deepEqual(station.turns.map(([check]) => check), ["typecheck", `integration-files ${mine}`, `integration-files ${old}`]);
+    assert.deepEqual(station.turns.map(([, turn]) => turn), [false, true, true]);
+    // Not even a failure of them counts at its end.
+    l.git.failing.add("integration-files");
+    const ended = await wrapper(l, { transcript: said(passed) });
+    assert.deepEqual([ended.task, ended.proofs, ended.ran], ["passed", ["typecheck"], []]);
+  }
 });
 
 test("orders-15: only the role `integration` in the lane `integration` is the integration worker", async (t) => {

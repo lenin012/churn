@@ -375,7 +375,7 @@ A role whose unlisted commands are refused and that has a `git --no-pager` rule 
 - Code: `packages/cli/src/report.ts:268-324`, `packages/cli/src/db/reporting.ts` (`reportRecords`)
 - Tests: `packages/cli/test/unit/report-records.test.ts` (one repository), `packages/cli/test/integration/report.test.ts`
 
-**Counts:** 59 entries. Covered by unit or rules tests: 16. Covered only by integration tests: 43. Gaps: 0.
+**Counts:** 59 entries. Covered by unit or rules tests: 18. Covered only by integration tests: 41. Gaps: 0.
 
 ## Holds and waits
 
@@ -664,7 +664,7 @@ A worktree with uncommitted changes or an unresolved conflict does not land.
 In an order that has a foreman, a merge that a conflict, a failed check or a needed review stops becomes an event with its cause, as long as failed merges are left; every other failure, and every one without a foreman, blocks the order.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0049-a-review-approves-each-change.md`
 - Code: `packages/cli/src/merge.ts:647-668`, `packages/cli/src/merge.ts:691-698`
-- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`
+- Tests: `packages/cli/test/rules/landing-01-15.test.ts` (landing-08), `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`
 
 ### landing-09
 Only the owner's merge lands a change to a protected path, by the patterns of the main checkout's definition or, with a project home, of its approved commit.
@@ -879,7 +879,7 @@ Without a project home, the order of a lane definition lands only the edit that 
 - Code: `packages/cli/src/merge.ts:371-396`, `packages/cli/src/merge.ts:474-480`
 - Tests: `packages/cli/test/unit/lane-edit.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
-**Counts:** 43 entries. Covered by unit or rules tests: 7. Covered only by integration tests: 33. Gaps: 3 (landing-06, landing-16, landing-28).
+**Counts:** 43 entries. Covered by unit or rules tests: 14. Covered only by integration tests: 26. Gaps: 3 (landing-06, landing-16, landing-28).
 
 ## Allowance
 
@@ -1158,7 +1158,7 @@ Without a project home, the last task of a lane definition's order passes only i
 - Code: `packages/cli/src/attempt.ts:529-537`
 - Tests: `packages/cli/test/integration/lane-intake.test.ts`
 
-**Counts:** 25 entries. Covered by unit or rules tests: 13. Covered only by integration tests: 12. Gaps: 0.
+**Counts:** 25 entries. Covered by unit or rules tests: 15. Covered only by integration tests: 10. Gaps: 0.
 
 ## Releases
 
@@ -1283,14 +1283,14 @@ While a restore is unfinished, every command but `churn update` is refused, and 
 
 | Area | Entries | Unit or rules | Only integration | Gaps |
 |---|---|---|---|---|
-| Orders and tasks | 59 | 16 | 43 | 0 |
+| Orders and tasks | 59 | 18 | 41 | 0 |
 | Holds and waits | 15 | 15 | 0 | 0 |
 | Retries and review limits | 23 | 12 | 11 | 0 |
-| Landing | 43 | 7 | 33 | 3 |
+| Landing | 43 | 14 | 26 | 3 |
 | Allowance | 20 | 2 | 18 | 0 |
-| Lanes | 25 | 13 | 12 | 0 |
+| Lanes | 25 | 15 | 10 | 0 |
 | Releases | 19 | 0 | 17 | 2 |
-| **Total** | **204** | **65** | **134** | **5** |
+| **Total** | **204** | **76** | **123** | **5** |
 
 ## Defects
 

@@ -211,9 +211,10 @@ test("evidence removed after a pass on the same commit fails the next run, and o
   async () => {
     order("removed", "ui");
     approve("removed");
+    const plan = join(await work("removed", "planner"), "attempt-result.json");
     await work("removed", "writer");
-    ran("removed");
-    const told = [["design", evidence("removed"), "unset"]];
+    assert.deepEqual(ran("removed"), [["fixed", ...unset], ["design", evidence("removed"), plan]]);
+    const told = [["design", evidence("removed"), plan]];
 
     writeFileSync(failing, "");
     assert.equal(await merge("removed"), "blocked");
@@ -401,7 +402,10 @@ test("the lane runs from a hand-in to the owner's look, and lands only what the 
   assert.deepEqual(rolesOf(slug), ["planner", ...round, ...round, ...round]);
   const code = codes(slug)[1]!;
   assert.notEqual(code, old);
-  assert.equal(say(slug, `merge ${old}`).status, 1);
+  const stale = say(slug, `merge ${old}`);
+  assert.equal(stale.status, 1);
+  assert.ok(stale.stderr.includes(`merge ${code}`), stale.stderr);
+  assert.ok(stale.stderr.includes(`revise ${code}`), stale.stderr);
 
   const target = git(repo, "rev-parse", "main");
   const early = churn(["merge", `t/${slug}`]);

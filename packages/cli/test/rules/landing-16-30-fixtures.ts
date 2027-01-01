@@ -504,12 +504,12 @@ export function landing(
       return [...commands];
     },
     /** Launches a worker of the role with these checks, and gives its `churn check`. */
-    async station(role: string, checks: string[]) {
-      const id = direct("a", role);
+    async station(role: string, checks: string[], slug = "a") {
+      const id = direct(slug, role);
       const runDir = paths.attempt(id);
       const hc = createHcStandIn({ firstAddress: "t1" }).driver;
       await launchAttempt({ db, hc, paths, factory: await loadFactory(repo, undefined, { lane }) }, {
-        id, order: "a", role, repo, title: "a", brief: "b", checks, runDir, startedAt: new Date().toISOString(),
+        id, order: slug, role, repo, title: slug, brief: "b", checks, runDir, startedAt: new Date().toISOString(),
       });
       const turns: [check: string, turn: boolean][] = [];
       git.on.checking = () => {
