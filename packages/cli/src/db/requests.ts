@@ -29,6 +29,7 @@ export interface Request {
   origin: "owner" | "external";
   /** The curator takes the eligible defaults of its questions (ADR 0097). */
   assumeDefaults: boolean;
+  backlogSource?: { path: string; ref: string; commit: string };
 }
 
 export interface RequestRow extends Request {
@@ -46,15 +47,17 @@ export interface RequestRow extends Request {
 /** Inserts a running request and returns its id. */
 export function createRequest(
   db: Db,
-  request: { repo: string; text: string; origin?: Request["origin"]; assumeDefaults?: boolean; requestId?: string },
+  request: { repo: string; text: string; origin?: Request["origin"]; assumeDefaults?: boolean; requestId?: string;
+    backlogSource?: Request["backlogSource"] },
 ): string {
   const requestId = request.requestId ?? randomUUID();
   const at = now();
   db.prepare(
-    `INSERT INTO requests (request_id, repo, text, origin, assume_defaults, state, runner_pid, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+    `INSERT INTO requests (request_id, repo, text, origin, assume_defaults, backlog_source, state, runner_pid, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
   ).run(
-    requestId, request.repo, request.text, request.origin ?? "owner", request.assumeDefaults ? 1 : 0, process.pid, at, at,
+    requestId, request.repo, request.text, request.origin ?? "owner", request.assumeDefaults ? 1 : 0,
+    request.backlogSource ? JSON.stringify(request.backlogSource) : null, process.pid, at, at,
   );
   return requestId;
 }
@@ -66,12 +69,14 @@ export function hasRequest(db: Db, requestId: string): boolean {
 export function requestById(db: Db, requestId: string): Request {
   const row = db
     .prepare(
-      `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults
+      `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults, backlog_source AS backlogSource
        FROM requests WHERE request_id = ?`,
     )
     .get(requestId);
   if (!row) throw new Error(`no request ${requestId}`);
-  return { ...row, assumeDefaults: Boolean(row.assumeDefaults) } as unknown as Request;
+  const { backlogSource, ...rest } = row;
+  return { ...rest, assumeDefaults: Boolean(row.assumeDefaults),
+    ...(backlogSource !== null && { backlogSource: JSON.parse(backlogSource as string) }) } as unknown as Request;
 }
 
 /** The defaults that the curator has taken for a request. They are no part of its row or its revision. */

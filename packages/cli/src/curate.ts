@@ -6,6 +6,7 @@ import type { FactoryDefinition } from "@churn/contracts";
 import { factoryId, LaneError, laneDefinition, resolveLane } from "@churn/definition";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
+import { findBacklogEntry, parseBacklog, readBacklogSnapshot, validateBacklogPath, type BacklogSnapshot } from "./backlog.ts";
 import { mergeTaken } from "./curator-defaults.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
@@ -108,6 +109,40 @@ export async function curateNew(
   console.log(JSON.stringify(result));
   if (!repeated) startRun(paths, db, result.request);
   db.close();
+}
+
+function selectBacklog(snapshot: BacklogSnapshot, ref: string) {
+  validateBacklogPath(snapshot.path);
+  return findBacklogEntry(snapshot, ref);
+}
+
+export function persistBacklogRequest(db: Db, repo: string, snapshot: BacklogSnapshot, ref: string): string {
+  const entry = selectBacklog(snapshot, ref);
+  return createRequest(db, { repo, text: entry.markdown, origin: "external", assumeDefaults: false,
+    backlogSource: { path: snapshot.path, ref: entry.ref, commit: snapshot.commit } });
+}
+
+export function curateBacklogList(file?: string): void {
+  const snapshot = readBacklogSnapshot(process.cwd(), file);
+  for (const entry of parseBacklog(snapshot)) console.log(`${entry.ref}\t${entry.title}`);
+}
+
+export async function curateBacklogImport(ref: string, file?: string): Promise<void> {
+  const snapshot = readBacklogSnapshot(process.cwd(), file);
+  selectBacklog(snapshot, ref);
+  const repo = mainCheckout(process.cwd());
+  const { definition, config } = await curatorOf(repo);
+  assertPi(config, definition);
+  const paths = pathsForNew(repo, definition.id);
+  const db = openDb(paths.db);
+  try {
+    const { result, repeated } = once(db, "curate new", undefined, () =>
+      ({ request: persistBacklogRequest(db, repo, snapshot, ref) }));
+    console.log(JSON.stringify(result));
+    if (!repeated) startRun(paths, db, result.request);
+  } finally {
+    db.close();
+  }
 }
 
 /** What `--repo` and `--if-current` require of a request. */

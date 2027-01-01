@@ -1,11 +1,51 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
 import { findBacklogEntry, parseBacklog, readBacklogSnapshot, validateBacklogPath, type BacklogSnapshot } from "../../src/backlog.ts";
+import { persistBacklogRequest, requestList } from "../../src/curate.ts";
+import { createRequest, openDb, requestById, requestRows } from "../../src/db.ts";
 
 const commit = "a".repeat(40);
 const blob = "b".repeat(40);
 const text = "# Backlog\r\nIntroduction.\r\n\r\n## Product\r\nIntro.\r\n### Small\r\n1. **First `item`.** Detail.\r\n   - reason\r\n\r\n     continuation\r\n\r\n2. **Second.** Next.\r\n\r\n### Large\r\n1. **Third.** More.\r\n\r\n## This repository\r\n### Small\r\n1. **Fourth.** Here.\r\n\r\n## Parked by the owner\r\n- Waiting.\r\n";
 const snapshot: BacklogSnapshot = { path: "docs/backlog.md", commit, text };
+const root = mkdtempSync(join(tmpdir(), "churn-backlog-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+test("import persists exact external text and source without changing listings", () => {
+  const path = join(root, "import.sqlite");
+  const first = openDb(path);
+  const id = persistBacklogRequest(first, "/repo", snapshot, "product:first-item");
+  const plain = createRequest(first, { repo: "/repo", text: "ordinary" });
+  first.close();
+  const db = openDb(path);
+  assert.deepEqual(requestById(db, id), {
+    requestId: id, repo: "/repo", text: "1. **First `item`.** Detail.\r\n   - reason\r\n\r\n     continuation",
+    state: "running", origin: "external", assumeDefaults: false,
+    backlogSource: { path: "docs/backlog.md", ref: "product:first-item", commit },
+  });
+  assert.equal("backlogSource" in requestById(db, plain), false);
+  assert.ok(requestRows(db).every((row) => !("backlogSource" in row)));
+  assert.ok(requestList(requestRows(db)).every((row) => !("backlogSource" in row)));
+  db.close();
+});
+
+test("invalid imports do not create requests", () => {
+  const db = openDb(join(root, "invalid.sqlite"));
+  createRequest(db, { repo: "/repo", text: "existing" });
+  for (const [input, ref] of [
+    [{ ...snapshot, path: "../backlog.md" }, "product:first-item"],
+    [{ ...snapshot, text: "## Product\n1. missing title\n" }, "product:first-item"],
+    [{ ...snapshot, text: "## Product\n1. **Same!**\n2. **Same?**\n" }, "product:same"],
+    [snapshot, "missing"],
+  ] as const) {
+    assert.throws(() => persistBacklogRequest(db, "/repo", input, ref));
+    assert.equal(requestRows(db).length, 1);
+  }
+  db.close();
+});
 
 test("entries retain their order, title and exact interior Markdown", () => {
   const entries = parseBacklog(snapshot);

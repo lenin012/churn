@@ -748,4 +748,5 @@ export const migrations = [
    );`,
   // Optional worker feedback, separate from summaries and artifacts (ADR 0128); no backfill.
   `ALTER TABLE attempts ADD COLUMN feedback TEXT;`,
+  `ALTER TABLE requests ADD COLUMN backlog_source TEXT;`,
 ];

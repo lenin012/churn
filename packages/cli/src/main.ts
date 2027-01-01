@@ -9,7 +9,7 @@ import { statePaths } from "@churn/journal";
 import { AdmissionError, homeWarnings, noSideWarning, refusalLine, refusedRepos, sidedConfig } from "./admission.ts";
 import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
-import { curateAnswer, curateDiscard, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
+import { curateAnswer, curateBacklogImport, curateBacklogList, curateDiscard, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { findProjects } from "./dashboard-data.ts";
 import { serveDashboard } from "./dashboard-server.ts";
 import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRows, runtimeWaits } from "./db.ts";
@@ -67,6 +67,8 @@ const usage = `usage:
   churn home migrate <repo> [--home <path>] [--yes]
   churn home relink <repo> [--from <old checkout>] [--home <new home>] [--yes]
   churn curate new --text-file <file> [--repo <path>] [--external] [--assume-defaults] [--key <key>]
+  churn curate backlog list [--file <path>]
+  churn curate backlog import <ref> [--file <path>]
   churn curate answer <request id> --text-file <file> [--repo <path>] [--if-current <revision>] [--key <key>]
   churn curate hand-in <request id> [--repo <path>] [--if-current <revision>] [--key <key>] [--lane <id>]
   churn curate discard <request id> [--key <key>]
@@ -224,6 +226,7 @@ async function main() {
       title: { type: "string" },
       "goal-file": { type: "string" },
       "text-file": { type: "string" },
+      file: { type: "string" },
       slug: { type: "string" },
       direct: { type: "boolean" },
       foreman: { type: "boolean" },
@@ -260,6 +263,11 @@ async function main() {
   if (process.env.CHURN_WORKER && command !== "check" && command !== "rm") {
     throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
   }
+  const backlog = command === "curate" && first === "backlog";
+  if (values.file !== undefined && (!backlog || !values.file.trim())) throw new Error(usage);
+  if (backlog && (Object.keys(values).some((name) => name !== "file") ||
+    !((second === "list" && positionals.length === 3) ||
+      (second === "import" && positionals.length === 4 && positionals[3]))) ) throw new Error(usage);
   if (only === "driver-mcp" && !(
     (argv.length === 3 && argv[1] === "--repo" && argv[2]?.trim()) ||
     (argv.length === 2 && argv[1]?.startsWith("--repo=") && argv[1].slice(7).trim())
@@ -375,6 +383,10 @@ async function main() {
     Object.keys(values).every((name) => ofHome.includes(name))
   ) {
     await relink({ repo: second, from: values.from, home: values.home, yes: values.yes });
+  } else if (backlog && second === "list") {
+    curateBacklogList(values.file);
+  } else if (backlog && second === "import") {
+    await curateBacklogImport(positionals[3]!, values.file);
   } else if (command === "curate" && first === "new" && values["text-file"]) {
     const { repo, external, key } = values;
     await curateNew({ textFile: values["text-file"], repo, external, assumeDefaults: values["assume-defaults"], key });
