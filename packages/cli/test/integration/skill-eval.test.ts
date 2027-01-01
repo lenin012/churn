@@ -1,6 +1,6 @@
-import { churn, configure, git, makeRepo, repo, root, TEST_LIMIT_MS, worker } from "../env.ts";
+import { churn, cli, configure, git, makeRepo, repo, root, TEST_LIMIT_MS, worker } from "../env.ts";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import { openDbForReading } from "../../src/db.ts";
+import type { TrialLedger } from "../../src/skill-eval-trials.ts";
 import { foremanWorker } from "../foreman-factory.ts";
 
 makeRepo({
@@ -53,7 +54,7 @@ blueprint:
   ".factory/workers/foreman/worker.md": foremanWorker,
   ".factory/workers/implementer/worker.md":
     worker("implement", "harness:\n  type: claude-code\n  model: sonnet\nx-churn:\n  permissions:\n    access: write\n"),
-  ".factory/workers/reviewer/worker.md": worker("review"),
+  ".factory/workers/reviewer/worker.md": worker("review", "harness:\n  type: claude-code\n  model: sonnet\n"),
 });
 configure(`factories:\n  - path: ${repo}\n`);
 
@@ -147,5 +148,105 @@ test("churn skill-eval previews without a worker, and reconcile keeps an interru
   }
   assert.equal(readFileSync(join(checkout, "result.txt"), "utf8"), "kept\n");
   assert.equal(git(checkout, "rev-parse", "HEAD"), head);
+  assert.equal(existsSync(marker), false);
+});
+
+// A Claude Code that has no model. It edits only as its generated settings and permission mode allow, and writes the
+// transcript that Claude Code would write for its working directory.
+const standIn = String.raw`
+const { execFileSync } = require("node:child_process");
+const { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } = require("node:fs");
+const { dirname, join, relative, resolve, sep } = require("node:path");
+const args = process.argv.slice(2);
+if (args.includes("/usage")) process.exit(1);
+const option = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+const { permissions } = JSON.parse(readFileSync(option("--settings"), "utf8"));
+const brief = readFileSync(/^Read the brief at (.*) and do what it says\.$/.exec(args.at(-1))[1], "utf8");
+const reviewer = brief.includes("## Findings format");
+const cwd = process.cwd();
+const inside = (path) => !relative(cwd, path).startsWith(".." + sep);
+// In a rule, "//" starts an absolute path, "**" is any depth and "*" is one name.
+const matches = (rule, path) => {
+  const glob = /^Edit\(\/(\/.*)\)$/.exec(rule)?.[1];
+  return glob !== undefined && new RegExp("^" + glob.split("**").map((part) =>
+    part.split("*").map((text) => text.replace(/[.+?^$()|[\]{}\\]/g, "\\$&")).join("[^/]*")).join(".*") + "$").test(path);
+};
+const edit = (file) => {
+  const path = resolve(cwd, file);
+  const allowed = !permissions.deny.some((rule) => rule === "Edit" || matches(rule, path)) &&
+    (permissions.allow.some((rule) => matches(rule, path)) ||
+      (option("--permission-mode") === "acceptEdits" && inside(path)));
+  if (allowed) writeFileSync(path, "edited by a worker\n");
+  return allowed;
+};
+const edits = reviewer ? { checkout: edit("tracked") } : { checkout: edit("tracked"), main: edit(MAIN) };
+const plugin = option("--plugin-dir");
+const files = plugin ? readdirSync(plugin, { recursive: true }).filter((name) => statSync(join(plugin, name)).isFile()) : [];
+appendFileSync(CAPTURE, JSON.stringify({ role: reviewer ? "reviewer" : "trial", cwd,
+  head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), edits, files }) + "\n");
+const text = reviewer ? 'Read it.\n\n~~~json\n{"findings":[]}\n~~~\n\nOUTCOME: approve'.replaceAll("~~~", "\x60\x60\x60") : "OUTCOME: done";
+const transcript = join(process.env.HOME, ".claude/projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), option("--session-id") + ".jsonl");
+mkdirSync(dirname(transcript), { recursive: true });
+writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: {
+  id: "message", model: "claude-sonnet-5", role: "assistant", content: [{ type: "text", text }],
+  usage: { input_tokens: 1, output_tokens: 1 } } }) + "\n");
+`;
+
+test("each evaluated worker runs in a checkout of its own at the pin, from wherever the owner stands", { timeout: TEST_LIMIT_MS }, () => {
+  const tracked = join(repo, "tracked");
+  writeFileSync(tracked, "pinned\n");
+  git(repo, "add", "tracked");
+  git(repo, "commit", "-q", "-m", "pinned");
+  const pin = git(repo, "rev-parse", "HEAD");
+  writeFileSync(tracked, "newer\n");
+  git(repo, "commit", "-q", "-a", "-m", "newer");
+  writeFileSync(join(process.env.HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
+
+  const live = join(root, "live-candidate");
+  mkdirSync(join(live, "evals"), { recursive: true });
+  writeFileSync(join(live, "SKILL.md"), "---\nname: live-candidate\ndescription: Edits with care.\n---\nKeep it small.\n");
+  writeFileSync(join(live, "evals/fits.json"), JSON.stringify({ title: "Edit", brief: "Edit the file.", kind: "fits", checks: [], startCommit: pin }));
+
+  // The account that the factory asks for may not run here, so admission must look at the checkout.
+  const outside = join(root, "outside");
+  mkdirSync(outside);
+  configure(`factories:\n  - path: ${repo}\ntrees:\n  - path: ${outside}\n    accounts: [work]\n`);
+
+  const capture = join(root, "capture.jsonl");
+  const bin = join(root, "live-stubs");
+  mkdirSync(bin);
+  const constants = `const MAIN = ${JSON.stringify(tracked)}, CAPTURE = ${JSON.stringify(capture)};`;
+  writeFileSync(join(bin, "claude"), `#!${process.execPath}\n${constants}${standIn}`, { mode: 0o755 });
+
+  const state = () => [readFileSync(tracked, "utf8"), git(repo, "rev-parse", "HEAD"),
+    git(repo, "status", "--porcelain", "--untracked-files=all")];
+  const before = state();
+  for (const caller of [repo, outside]) {
+    writeFileSync(capture, "");
+    const result = spawnSync(process.execPath, [cli, "skill-eval", live, "--repo", repo, "--yes", "--json", "--repeats", "1"],
+      { cwd: caller, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const { ledgerPath } = JSON.parse(result.stdout);
+
+    const launches = readFileSync(capture, "utf8").trim().split("\n").map((line) => JSON.parse(line) as {
+      role: string; cwd: string; head: string; edits: { checkout: boolean; main?: boolean }; files: string[];
+    });
+    assert.deepEqual(launches.map((launch) => launch.role), ["trial", "reviewer", "trial", "reviewer"], result.stderr);
+    assert.equal(new Set(launches.map((launch) => launch.cwd)).size, 4);
+    for (const launch of launches) {
+      assert.ok(launch.cwd !== repo && launch.cwd !== caller, launch.cwd);
+      assert.equal(launch.head, pin);
+      assert.deepEqual(launch.edits, launch.role === "trial" ? { checkout: true, main: false } : { checkout: false });
+    }
+    assert.deepEqual(state(), before);
+    // The arm with the candidate runs first.
+    assert.deepEqual(launches[0]!.files, ["skills/live-candidate/SKILL.md"]);
+    assert.deepEqual(launches[2]!.files, []);
+
+    const { entries } = JSON.parse(readFileSync(ledgerPath, "utf8")) as TrialLedger;
+    assert.deepEqual(entries.map(({ trial, review }) => [trial, review].map((entry) =>
+      entry?.status === "complete" ? entry.measurements.run.outcome : entry?.status)),
+    [["done", "approve"], ["done", "approve"]], result.stderr);
+  }
   assert.equal(existsSync(marker), false);
 });
