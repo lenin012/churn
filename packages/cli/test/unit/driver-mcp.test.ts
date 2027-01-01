@@ -1,13 +1,43 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverOrder, driverOrderOwnership, driverOrderPath, driverOrderRelay, driverRequest, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverOrder, driverOrderOwnership, driverOrderPath, driverOrderRelay, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
+
+test("floor reads only bound snapshots and checks pending patches without a writing backend", () => {
+  const root = mkdtempSync(join(tmpdir(), "driver-floor-read-"));
+  try {
+    const path = join(root, "state.sqlite");
+    const foreignPath = join(root, "foreign.sqlite");
+    const db = openDb(path);
+    const id = createOrder(db, { factory: "t", repo: root, slug: "patch", title: "patch", goal: "g", direct: true, definitionHash: "h" }).orderId;
+    db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = ?").run(id);
+    db.prepare("INSERT INTO home_patches (order_id, base_commit, patch_path, ready_at) VALUES (?, ?, ?, ?)").run(id, "base", "patch", "now");
+    createRequest(db, { repo: root, text: "request" });
+    db.close();
+    const project = { repo: realpathSync(root), id: "t", home: { path: root, commit: "base" } } as Parameters<typeof readDriverFloor>[0];
+    const dirs = [{ db: path }, { db: foreignPath }] as Parameters<typeof readDriverFloor>[1];
+    let checked = 0;
+    const floor = readDriverFloor(project, dirs, (home, order, base) => {
+      checked++;
+      assert.deepEqual([home.commit, order, base], ["base", id, "base"]);
+      return patchStatus(home, order, base, () => "commit\n\0");
+    }, new Set([path]));
+    assert.equal(checked, 1);
+    assert.equal(floor.homePatches.length, 1);
+    assert.equal((floor.homePatches[0] as { status: string }).status, "unverified");
+    assert.equal(patchStatus(project.home!, id, "base", () => ""), "pending");
+    assert.equal(patchStatus(project.home!, id, "base", () => `commit\n${id}\n\0`), "applied");
+    assert.equal(patchStatus(project.home!, id, "base", () => { throw new Error("unreadable"); }), "unverified");
+    assert.equal(readDriverFloor(project, dirs, () => "applied", new Set([path])).homePatches.length, 0);
+    assert.equal(driverFloorDigest(floor, true).repo, project.repo);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("order resolution skips a version-zero shared store without migrating it", () => {
   const root = mkdtempSync(join(tmpdir(), "driver-old-store-"));

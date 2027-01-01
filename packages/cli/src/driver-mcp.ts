@@ -2,13 +2,13 @@ import { createInterface } from "node:readline";
 import { realpathSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { statePaths } from "@churn/journal";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { driverProject } from "./driver-project.ts";
 import { requestRevision, requestRows, cancelTargets, featureOf, hasOrder, orderById, openAsIs, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
 import { roster as projectRoster } from "./roster.ts";
-import { dbDirs } from "./state.ts";
+import { dbDirs, firstOfEach } from "./state.ts";
+import { approveCommand, canonical } from "./project-home.ts";
 import { curateRequest, fullRequest, curateNew, curateAnswer, curateHandIn } from "./curate.ts";
 import { landingDefinition } from "./merge.ts";
 import { loadFactory } from "./start.ts";
@@ -175,11 +175,46 @@ export function driverFloorDigest(floor: Floor, full: boolean) {
   };
 }
 
-async function readDriverFloor(repo: string): Promise<Floor> {
-  const { stdout } = await promisify(execFile)(process.execPath,
-    [fileURLToPath(new URL("./main.ts", import.meta.url)), "driver-floor", "--repo", repo, "--json"],
-    { maxBuffer: 10 * 1024 * 1024 });
-  return JSON.parse(stdout) as Floor;
+export function patchStatus(home: NonNullable<Project["home"]>, orderId: string, base: string,
+  log = () => execFileSync("git", ["-C", home.path, "log", "-z", "--no-show-signature", "--format=%H%n%(trailers:key=Churn-Order,valueonly)", "HEAD", home.commit, `^${base}`, "--"],
+    { maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] }).toString()): "applied" | "pending" | "unverified" {
+  try {
+    const commits = log().split("\0").filter(Boolean).map((entry) => entry.split("\n"));
+    if (commits.some(([, ...orders]) => orders.includes(orderId))) return "applied";
+    return commits.length ? "unverified" : "pending";
+  } catch { return "unverified"; }
+}
+
+export function readDriverFloor(project: Project, dirs = dbDirs(), status = patchStatus,
+  own = new Set([statePaths(process.env).db, statePaths(process.env, project.id).db])): Floor {
+  const rows = dirs.filter(({ db }) => own.has(db)).map(({ db: path }) => {
+    const db = openDbForReading(path);
+    try { return readSnapshot(db, () => ({ orders: rosterRows(db), requests: requestRows(db) })); }
+    finally { db.close(); }
+  });
+  const orders = firstOfEach((rows.flatMap((row) => row.orders) as any[]).filter((order) => canonical(String(order.repo)) === project.repo), (order) => order.order_id);
+  const requests = firstOfEach(rows.flatMap((row) => row.requests).filter((request) => canonical(request.repo) === project.repo), (request) => request.requestId);
+  const homePatches = orders.flatMap((order) => {
+    const patch = order.home_patch as { base: string; patch: string | null } | null;
+    if (!patch?.patch || !project.home || project.home.commit !== patch.base) return [];
+    const result = status(project.home, String(order.order_id), patch.base);
+    if (result === "applied") return [];
+    return [{ order: String(order.order_id), title: String(order.title), updatedAt: String(order.updated_at), command: approveCommand(project.repo), status: result }];
+  });
+  const waiting = orders.filter((order) => (order.state === "open" || order.state === "blocked") && order.ownerAction)
+    .map((order) => ({ order: order.order_id, title: order.title, state: order.state, reason: order.reason, ownerAction: order.ownerAction, updatedAt: order.updated_at }));
+  const running = orders.flatMap((order) => {
+    const tasks = order.tasks.filter((task: any) => task.state === "running").map((task: any) => ({ n: task.n, role: task.role, attempt: task.attempts.length, startedAt: task.attempts.at(-1)?.started_at }));
+    return tasks.length || order.foreman || order.merge ? [{ order: order.order_id, title: order.title, tasks, foreman: order.foreman, merge: order.merge }] : [];
+  });
+  const open = requests.filter(({ state }) => state === "asked" || state === "drafted").map(({ requestId, state, origin, updatedAt, entries }) => {
+    const newest = entries.at(-1) as any;
+    const draft = newest?.order ?? newest?.feature;
+    return { request: requestId, state, origin, updatedAt,
+      ...(newest?.kind === "questions" ? { questions: newest.questions.map((q: any) => q.question) } : {}),
+      ...(draft ? { draft: { kind: newest.kind, title: draft.title, assumptions: draft.assumptions.length, ...(draft.lane === undefined ? {} : { lane: draft.lane, lane_reason: draft.lane_reason }) } } : {}) };
+  });
+  return { repo: project.repo, waiting, running, requests: open, homePatches };
 }
 
 type OrderRecord = {
@@ -436,7 +471,7 @@ export async function driverMcp(repo: string): Promise<void> {
         throw error;
       }
     },
-    floor: async (project, args) => driverFloorDigest(await readDriverFloor(project.repo), args.full === true),
+    floor: (project, args) => driverFloorDigest(readDriverFloor(project), args.full === true),
     order: (project, args) => readDriverOrder(project.repo, args.id as string, args.full === true),
     request: (project, args) => driverRequest(project.repo, readDriverRequest(args.id as string), args.full === true),
     diff: async (project, args) => {
