@@ -173,6 +173,9 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
   };
 }
 
+export const runsInWindow = (runs: Run[], from: number, to: number) => runs.filter((run) =>
+  run.endedAt !== null && Date.parse(run.endedAt) >= from && Date.parse(run.endedAt) < to);
+
 /** What the runs that ended in the window `[from, to)` used. */
 export function usageWindow(
   runs: Run[],
@@ -184,8 +187,7 @@ export function usageWindow(
   card: PriceCard,
   landingGroups: LandingGroup[],
 ) {
-  const ended = runs.filter((run) =>
-    run.endedAt !== null && Date.parse(run.endedAt) >= from && Date.parse(run.endedAt) < to);
+  const ended = runsInWindow(runs, from, to);
   const summary = summarize(ended, card);
   const summaryOf = (some: Run[]) => summarize(some, card);
   // By model, a split run counts once in each model that it used, with that part's tokens and price.

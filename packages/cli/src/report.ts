@@ -2,6 +2,7 @@
 import { driverSessionsOf, hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
 import { SAME } from "./landing-first-pass.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
+import { priceChangeOf, priceChangeText } from "./report-price-change.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
 import { feedbackIn, feedbackText } from "./report-feedback.ts";
@@ -292,6 +293,10 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
 export function reportOf(repo: string, from: number, to: number, card = bundledCard(), previous = false) {
   // A killed `move-state` leaves copies.
   const found = dbDirs().map(({ db }) => recordsIn(db, repo));
+  return assembleReport(repo, from, to, found, card, previous);
+}
+
+export function assembleReport(repo: string, from: number, to: number, found: ReturnType<typeof recordsIn>[], card = bundledCard(), previous = false) {
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
@@ -327,6 +332,9 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
       usage: { window: usageWindow(runs, starts, landed, restoredIn(found), start, from, card, landingGroups(start, from)) },
     };
   };
+  const usage = usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups,
+    landingGroups(from, to));
+  const prior = previous ? before() : undefined;
   return {
     repo,
     from: new Date(from).toISOString(),
@@ -335,10 +343,11 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     lanes: lanes.map((lane) => ({ lane, ...summaryOf(groups.filter((group) => group.lane === lane)) })),
     fullRuns,
     ...(feedback.length && { feedback }),
-    usage: usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups,
-      landingGroups(from, to)),
     ...(driver && { driver }),
-    ...(previous && { previous: before() }),
+    usage,
+    ...(prior && { previous: prior, priceChange: priceChangeOf(runs, card,
+      { from: from - (to - from), to: from, ...prior.usage.window },
+      { from, to, ...usage.window }) }),
   };
 }
 
@@ -356,7 +365,7 @@ function textOf(key: string, value: unknown, indent: string): string[] {
 }
 
 export function reportText(
-  { repo, from, to, overall, lanes, fullRuns, usage, previous, driver, feedback }: ReturnType<typeof reportOf>,
+  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback }: ReturnType<typeof reportOf>,
 ): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
@@ -365,6 +374,7 @@ export function reportText(
     ...usageText(usage),
     ...(driver ? driverText(driver) : []),
     ...(previous ? previousText(previous) : []),
+    ...(priceChange ? priceChangeText(priceChange) : []),
     ...section("Project", overall),
     ...lanes.length
       ? lanes.flatMap(({ lane, ...summary }) => section(lane === null ? "no lane" : `Lane ${lane}`, summary))
