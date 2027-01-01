@@ -142,6 +142,12 @@ Rows are not registration counts: `void`, `buried`, `ordinary`, and the all-full
 
 ## Out-of-scope lane cases and follow-ups
 
+Step 7 direct proofs in `packages/cli/test/unit/merge-coverage.test.ts` add exact missing-lane action and remedy for listed and absent lanes, pure declaration reorder detection, open versus merged roster replies with unsettled and previously settled input, and check/conflict prompt text with exact open roster cause and timestamp and blocked suppression. The lane roster remedy and recovery remain proved by `packages/cli/test/integration/lane-landing.test.ts`, “a lane that the current home lacks blocks both merges, and restoring it lets the order land”.
+
+The candidate “a reorder runs every check again in the new order” remains: landing-10 runs changed declarations on the landing commit but does not directly prove execution of a pure reorder; “a removed check still runs as the target declares it” supplies a real candidate selection boundary. The uncatalogued reply cases remain: “a reply during the foreman's merge is warned of, and reported unread once it lands” proves real foreman warning and prompt suppression, and “a reply that was read before the merge is not reported unread” proves the foreman actually read the reply before landing. The owner reply and failed reply cases retain their distinct lock boundaries.
+
+The merge-2 cases remain: “a check that fails the merge goes to the foreman, whose worker is told the log” uniquely exercises the real terminal lifecycle and its repair brief's log contents; “a conflict goes to the foreman with the files, and a foreman that does nothing leaves the order blocked” proves the real idle-foreman outcome (orders-34). The auto conflict repair and “a full suite that fails the merge reaches the foreman's repair brief” retain other real routing boundaries; neither proves every assertion of those cases.
+
 These original proofs remain in `packages/cli/test/integration/lane-landing.test.ts` and are not counted above:
 
 - Line 200, “a protected path still needs the owner's merge”: uncatalogued lane combination of landing-09.
