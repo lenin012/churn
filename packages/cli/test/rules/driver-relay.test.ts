@@ -13,6 +13,8 @@ import { commands, newPid } from "./no-process.ts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { failKilled, isKilled, startRun } from "../../src/curate.ts";
+import { digest } from "../../src/admission.ts";
+import { openLegacyDb } from "../legacy-db.ts";
 
 /** An attempt that runs for the order of `slug`, which a hold then stops. */
 const startAttempt = (db: Db, repo: string, slug: string) => claimAttempt(db, {
@@ -457,7 +459,7 @@ test("a replay starts what a committed answer, reply or retirement left unstarte
   } finally { f.close(); }
 });
 
-test("a replay starts nothing that is obsolete, refused, from before the change, or never owed", async () => {
+test("a replay starts nothing that is obsolete, refused, or never owed", async () => {
   const f = followUps();
   try {
     const pending = (key: string) => pendingFollowUp(f.db, f.root, key);
@@ -468,12 +470,9 @@ test("a replay starts nothing that is obsolete, refused, from before the change,
     await replyDriver(f.db, f.authority, settled, unexpected);
     assert.equal(pending(settled.key), undefined);
 
-    const legacy = f.blocked("legacy");
-    await assert.rejects(replyDriver(f.db, f.authority, legacy, failing), /recorded/);
-    await assert.rejects(replyDriver(f.db, f.authority, { ...legacy, text: "changed" }, unexpected), /key/);
-    f.db.exec("ALTER TABLE operations DROP COLUMN follow_up");
-    f.db.exec(migrations.find((migration) => migration.includes("follow_up"))!);
-    await replyDriver(f.db, f.authority, legacy, unexpected);
+    const reused = f.blocked("reused");
+    await assert.rejects(replyDriver(f.db, f.authority, reused, failing), /recorded/);
+    await assert.rejects(replyDriver(f.db, f.authority, { ...reused, text: "changed" }, unexpected), /key/);
 
     const eventless = f.retiring("eventless", { input: false });
     retireTaskDriver(f.db, f.authority, eventless, [], unexpected);
@@ -486,6 +485,40 @@ test("a replay starts nothing that is obsolete, refused, from before the change,
     await assert.rejects(replyDriver(f.db, f.authority, revoked, unexpected), /live driver grant/);
     assert.equal(pending(revoked.key)?.kind, "wake");
   } finally { f.close(); }
+});
+
+test("a replay starts nothing for an operation from before the follow-up column", async () => {
+  const root = mkdtempSync(join(tmpdir(), "driver-legacy-replay-"));
+  const path = join(root, "db");
+  const authority = driverAuthority({ repo: root, side: "work", account: "account", route: "route" });
+  const input = { id: "test/legacy", key: "reply-legacy", text: "direction", revision: "before" };
+  const result = { order: input.id, slug: "legacy", event: "input:legacy" };
+  const at = "2026-01-01T00:00:00.000Z";
+  try {
+    const old = openLegacyDb(path, migrations.findIndex((m) => m.includes("ADD COLUMN follow_up")));
+    try {
+      // Plain SQL: the current writers of operations and grants need the follow-up column.
+      old.prepare(`INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+        VALUES (?, 'test', ?, 'legacy', 'legacy', 'goal', 'open', 'legacy', 'hash', ?, ?)`).run(input.id, root, at, at);
+      // The order is open and the event unsettled, so a follow-up that an upgrade filled in would dispatch.
+      old.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)")
+        .run(result.event, input.id, JSON.stringify({ text: input.text, delegated: "grant" }), at);
+      old.prepare(`INSERT INTO grants (grant_id, repo, level, side, account, route, criteria, scope, actions, choices, limits,
+        state, version, expires_at, created_at, updated_at)
+        VALUES ('grant', ?, 'project', 'work', 'account', 'driver:route', '[]', ?, '["reply"]', '["behavior"]', ?,
+        'active', 1, '2099-01-01T00:00:00.000Z', ?, ?)`)
+        .run(root, '{"paths":[],"leave":[]}', '{"retries":0,"concurrent":0,"ceilingMicros":null}', at, at);
+      old.prepare(`INSERT INTO operations (operation_id, repo, grant_id, actor, action, target, revision, input_hash, outcome, result, at)
+        VALUES (?, ?, 'grant', 'driver', 'reply', ?, ?, ?, 'committed', ?, ?)`)
+        .run(input.key, root, input.id, input.revision, digest([input.text]), JSON.stringify(result), at);
+    } finally { old.close(); }
+    const db = openDb(path);
+    try {
+      await assert.rejects(replyDriver(db, authority, { ...input, text: "changed" }, unexpected), /key/);
+      assert.deepEqual(await replyDriver(db, authority, input, unexpected), result);
+      assert.equal(pendingFollowUp(db, root, input.key), undefined);
+    } finally { db.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 const noProcess = async () => { throw new Error("no process"); };
