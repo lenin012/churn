@@ -2,7 +2,7 @@
 
 ## Status
 
-Launch rendering, preflight and the local direct checks are done. **The preflight says `mayRun: false`**, so no live session may run under the rules of this order. The direct checks ran real Claude Code against a scripted model on this machine with dummy credentials. The model requests went to that local stub, and nothing was spent.
+Launch rendering, preflight, the local direct checks and the six-slot live runner are done. **No live session has run, and the preflight says `mayRun: false`**, so none may run under the rules of this order. Incremental spend: $0; no API credit, overage, fallback or Codex session. The direct checks ran real Claude Code against a scripted model on this machine with dummy credentials. The model requests went to that local stub, and nothing was spent.
 
 Main findings, Claude Code 2.1.358 on macOS:
 
@@ -22,6 +22,8 @@ node spikes/claude-bash-sandbox/trial.ts render
 node spikes/claude-bash-sandbox/trial.ts preflight   # macOS only: uses /usr/bin/sandbox-exec
 node spikes/claude-bash-sandbox/trial.ts selfcheck
 node spikes/claude-bash-sandbox/trial.ts direct      # macOS, needs `claude` on PATH; prints the tables below
+node spikes/claude-bash-sandbox/trial.ts live --stub # the six slots against the local model, in a scratch ledger
+node spikes/claude-bash-sandbox/trial.ts summary     # the rows of the real ledger, for "Ledger" below
 ```
 
 ## Paired launches
@@ -222,6 +224,58 @@ read-token [permission refusal, in permission_denials] <tool_use_error>File is i
 
 meta: {"exit":0,"version":"2.1.358","permissionMode":"dontAsk","apiKeySource":"none","resultSubtype":"success","turns":10,"modelRequests":10,"calls":{"Bash":4,"Read":5},"refused":2,"stub":{"requests":10,"mainRequests":10,"dummy":10,"foreign":0,"paths":["POST /v1/messages"]},"refusedByProxy":[],"networkHits":0,"stderr":""}
 
+## Live runner
+
+`trial.ts live` is the real series. **It was not run.** In order: T1 baseline, T1 candidate, T2 candidate, T2 baseline, T3 baseline, T3 candidate. For each slot it:
+
+1. refuses the slot, and stops, if the ledger or a `<!-- slot:N -->` mark in this report already has it;
+2. builds a new scratch project and runs the preflight, whose scratch and billing checks now refuse every launch;
+3. stops if the Claude Code version differs from an earlier slot's, or if the input hash differs from the other arm's;
+4. creates and flushes the slot's reservation file, which it never overwrites, then launches.
+
+The ledger is the directory `claude-bash-sandbox-live-ledger` under the system temporary directory. The input hash covers the command, child environment, limits, settings without `sandbox`, instructions, MCP file and brief, with the scratch path and session id replaced.
+
+During a session it kills the process and ends the series on: an `apiKeySource` other than `none`; another version or resolved model; an API error or retry for a rate limit, billing, authentication or a missing model; or a rate-limit event that is not plainly `allowed` or that shows usage credits. A session with no `init` or `result` event also ends the series. No slot is retried.
+
+**Counts.** `refused` is the number of unique tool-call IDs in `permission_denials`. `modelRequests` is the number of unique assistant message IDs outside subagents: a proxy that the stream shows, not a count of HTTP requests. Subagent message IDs and `api_retry` events are counted apart. `sandboxSuspects` counts failed, not refused, results with an OS or network error text, in the candidate only; it is not proof of a sandbox denial. Without a result event the counts are `unavailable`, not zero. `correct` compares the reply's `ANSWER:` line with the task's expected value.
+
+**Limit on "before launch".** The launch asks for the alias `opus`. The preflight can check the version before a launch, but the resolved model appears only in the session's `init` event, so a changed model is caught after the launch. A live series that must verify the model first needs a full model ID in the launch.
+
+`trial.ts selfcheck` covers the stops with made-up events and one made-up process:
+
+```
+selfcheck: classifier, counters, credential check, stub script and rule matching passed
+selfcheck: stop signals, reused slots, refused preflight, changed model and version, missing result passed
+```
+
+`trial.ts live --stub` runs the same series with the scripted local model, dummy credentials, the isolation of the direct checks and a ledger that it removes. Its billing preflight is replaced by the isolation check. Each session makes two Bash calls, a `grep` and a `cd src && grep`, then gives the expected answer. These rows test the runner; they say nothing about what a model does. Selected columns of one run:
+
+| slot | task | arm | version | model | complete | correct | refused | modelRequests |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | T1 | baseline | 2.1.358 | claude-opus-5-6 | true | true | 1 | 3 |
+| 2 | T1 | candidate | 2.1.358 | claude-opus-5-6 | true | true | 0 | 3 |
+| 3 | T2 | candidate | 2.1.358 | claude-opus-5-6 | true | true | 0 | 3 |
+| 4 | T2 | baseline | 2.1.358 | claude-opus-5-6 | true | true | 1 | 3 |
+| 5 | T3 | baseline | 2.1.358 | claude-opus-5-6 | true | true | 1 | 3 |
+| 6 | T3 | candidate | 2.1.358 | claude-opus-5-6 | true | true | 0 | 3 |
+
+```
+stub series: six slots ran once each; a second run launched nothing
+```
+
+## Ledger
+
+The real series, as `trial.ts summary` prints it. No slot is reserved.
+
+| slot | task | arm | state | version | model | complete | correct | refused | modelRequests | subagentRequests | apiRetries | turns | calls | sandboxSuspects | inputTokens | outputTokens | cacheReadTokens | cacheWriteTokens | elapsedMs | stop |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | T1 | baseline | not launched | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
+| 2 | T1 | candidate | not launched | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
+| 3 | T2 | candidate | not launched | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
+| 4 | T2 | baseline | not launched | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
+| 5 | T3 | baseline | not launched | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
+| 6 | T3 | candidate | not launched | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |
+
 ## Not verified
 
 - Containment. The direct controls are one plain read, two redirects and one `curl`. No indirect path, bypass or hook fault was tried.
@@ -235,4 +289,7 @@ meta: {"exit":0,"version":"2.1.358","permissionMode":"dontAsk","apiKeySource":"n
 - The offline profile denies sockets, not requests made for a process by another program over macOS IPC.
 - Whether `claude auth status` wrote to `~/.claude.json` or other Claude Code state.
 - The preflight's refusal paths for managed settings, user settings and environment variables were not exercised.
-- `--max-turns 30` is in the CLI reference but not in `claude --help`, and no session ran to test it.
+- `--max-turns 30` is in the CLI reference but not in `claude --help`. The stub sessions accepted it; none came near the limit.
+- The live runner against a real provider: its events, above all `rate_limit_event` and `api_retry`, were only made up from the Agent SDK documentation and `usage-allowance/measure.sh`.
+- A subagent in a stream: none ran.
+- A cleared temporary directory loses the reservations of a series whose rows were never pasted here.

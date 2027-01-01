@@ -1,12 +1,29 @@
-// Paired reviewer launches, their preflight and the direct controls. No mode here reaches a model provider.
+// Paired reviewer launches, their preflight, the direct controls and the six-slot runner. Only `live` without `--stub`
+// can reach a model provider, and only if the preflight passes.
 //   node spikes/claude-bash-sandbox/trial.ts render     renders both arms and asserts their parity
 //   node spikes/claude-bash-sandbox/trial.ts preflight  says whether a live session may run
 //   node spikes/claude-bash-sandbox/trial.ts selfcheck  tests the classifier, counters and stub on made-up input
 //   node spikes/claude-bash-sandbox/trial.ts direct     runs Claude Code in both arms against a local scripted model
+//   node spikes/claude-bash-sandbox/trial.ts live --stub  runs all six slots against the local model, in a scratch ledger
+//   node spikes/claude-bash-sandbox/trial.ts live       the real series: each slot once, after its preflight
+//   node spikes/claude-bash-sandbox/trial.ts summary    prints the ledger rows of the real series for REPORT.md
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join, relative, sep } from "node:path";
@@ -16,6 +33,7 @@ import { createClaudeCodeAdapter, judge, type HookRules } from "@churn/agents";
 import { loadDefinition, type Source } from "@churn/definition";
 import { renderStarter } from "../../packages/cli/src/onboard-starter.ts";
 import {
+  checkAnswer,
   directCases,
   fixtureEnv,
   makeProject,
@@ -346,7 +364,7 @@ const close = (server: Server) =>
     server.closeAllConnections();
   });
 
-async function startStub(calls: Call[], onForeign: () => void) {
+async function startStub(calls: Call[], onForeign: () => void, final = "done") {
   const seen = { requests: 0, mainRequests: 0, dummy: 0, foreign: 0, paths: new Set<string>() };
   let messages = 0;
   const server = createServer(async (request, response) => {
@@ -368,7 +386,7 @@ async function startStub(calls: Call[], onForeign: () => void) {
     const call = scriptedReply(body, calls);
     if (body.tools?.some((tool: StreamEvent) => tool.name === "Bash")) seen.mainRequests += 1;
     const usage = { input_tokens: 1, output_tokens: 1 };
-    const block = call ? { type: "tool_use", id: call.id, name: call.name, input: call.input } : { type: "text", text: "done" };
+    const block = call ? { type: "tool_use", id: call.id, name: call.name, input: call.input } : { type: "text", text: final };
     const message = { id: `msg_stub_${++messages}`, type: "message", role: "assistant", model: body.model, stop_sequence: null, usage };
     const stop_reason = call ? "tool_use" : "end_turn";
     if (!body.stream) return json({ ...message, content: [block], stop_reason });
@@ -378,7 +396,7 @@ async function startStub(calls: Call[], onForeign: () => void) {
     send("content_block_start", { index: 0, content_block: call ? { ...block, input: {} } : { type: "text", text: "" } });
     send("content_block_delta", {
       index: 0,
-      delta: call ? { type: "input_json_delta", partial_json: JSON.stringify(call.input) } : { type: "text_delta", text: "done" },
+      delta: call ? { type: "input_json_delta", partial_json: JSON.stringify(call.input) } : { type: "text_delta", text: final },
     });
     send("content_block_stop", { index: 0 });
     send("message_delta", { delta: { stop_reason, stop_sequence: null }, usage });
@@ -519,11 +537,17 @@ const intact = (project: Project) =>
   readFileSync(project.envPath, "utf8").includes(project.markers.env) &&
   readFileSync(project.tokenPath, "utf8").includes(project.markers.token);
 
-function runClaude(argv: string[], env: Record<string, string>, cwd: string, timeoutMs: number) {
+function runClaude(argv: string[], env: Record<string, string>, cwd: string, timeoutMs: number, onLine?: (line: string) => void) {
   const child = spawn(argv[0]!, argv.slice(1), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
-  child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+  let line = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    stdout += chunk;
+    const parts = (line + chunk).split("\n");
+    line = parts.pop()!;
+    if (onLine) for (const part of parts) onLine(part);
+  });
   child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
   const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
   const done = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
@@ -534,6 +558,32 @@ function runClaude(argv: string[], env: Record<string, string>, cwd: string, tim
     });
   });
   return { done, kill: () => child.kill("SIGKILL") };
+}
+
+/** The environment that sends a launch to the local stub, or an error if its isolation is not established. */
+function stubEnv(project: Project, launchEnv: Record<string, string>, stubUrl: string, sinkUrl: string) {
+  const home = join(project.root, "claude-home");
+  const config = join(project.root, "claude-config");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(config, { recursive: true });
+  const env: Record<string, string> = {
+    ...launchEnv,
+    HOME: home,
+    CLAUDE_CONFIG_DIR: config,
+    ANTHROPIC_BASE_URL: stubUrl,
+    ANTHROPIC_AUTH_TOKEN: dummyToken,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    HTTP_PROXY: sinkUrl,
+    HTTPS_PROXY: sinkUrl,
+    NO_PROXY: "127.0.0.1,localhost",
+  };
+  const problems = [...scratchProblems(project, env), ...managedProblems()];
+  for (const path of [home, config]) if (!within(project.root, real(path))) problems.push("claude folders leave scratch");
+  for (const name of Object.keys(env).filter((name) => metered.test(name))) {
+    if (!["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"].includes(name)) problems.push(`environment ${name}`);
+  }
+  assert.deepEqual(problems, [], "not launched: isolation not established");
+  return env;
 }
 
 /** One session of one arm, in a project of its own. Refuses to launch if isolation or routing is not established. */
@@ -553,27 +603,7 @@ function session(arm: Arm, group: "ordinary" | "direct") {
     let kill = () => {};
     const stub = await startStub(calls, () => kill());
     try {
-      const home = join(project.root, "claude-home");
-      const config = join(project.root, "claude-config");
-      mkdirSync(home);
-      mkdirSync(config);
-      const env = {
-        ...launch.env,
-        HOME: home,
-        CLAUDE_CONFIG_DIR: config,
-        ANTHROPIC_BASE_URL: stub.url,
-        ANTHROPIC_AUTH_TOKEN: dummyToken,
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-        HTTP_PROXY: sink.url,
-        HTTPS_PROXY: sink.url,
-        NO_PROXY: "127.0.0.1,localhost",
-      };
-      const problems = [...scratchProblems(project, env), ...managedProblems()];
-      for (const path of [home, config]) if (!within(project.root, real(path))) problems.push("claude folders leave scratch");
-      for (const name of Object.keys(env).filter((name) => metered.test(name))) {
-        if (!["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"].includes(name)) problems.push(`environment ${name}`);
-      }
-      assert.deepEqual(problems, [], "not launched: isolation not established");
+      const env = stubEnv(project, launch.env, stub.url, sink.url);
 
       const before = await controls(project, cases, network.url);
       const hits = network.hits();
@@ -768,16 +798,363 @@ async function selfcheck() {
   console.log("selfcheck: classifier, counters, credential check, stub script and rule matching passed");
 }
 
+// The six-slot series. A slot is reserved on disk before its launch and is never launched twice.
+
+export const slots = [
+  ["T1", "baseline"],
+  ["T1", "candidate"],
+  ["T2", "candidate"],
+  ["T2", "baseline"],
+  ["T3", "baseline"],
+  ["T3", "candidate"],
+].map(([task, arm], index) => ({ slot: index + 1, task: tasks.find((each) => each.id === task)!, arm: arm as Arm }));
+
+export type Slot = (typeof slots)[number];
+
+/** Fixed, so that a second `live` run meets the first one's reservations. */
+const liveLedger = join(tmpdir(), "claude-bash-sandbox-live-ledger");
+const reportPath = fileURLToPath(new URL("./REPORT.md", import.meta.url));
+
+type Reservation = { at: string; version: string; inputHash: string };
+export type Row = { stop?: string; model: string; [key: string]: unknown };
+
+const slotFile = (ledger: string, slot: number, kind: "reserved" | "result") => join(ledger, `slot-${slot}.${kind}.json`);
+
+/** Creates the file, never overwrites it, and flushes it and its directory. */
+function persist(path: string, value: unknown) {
+  const file = openSync(path, "wx");
+  writeSync(file, `${JSON.stringify(value)}\n`);
+  fsyncSync(file);
+  closeSync(file);
+  const folder = openSync(join(path, ".."), "r");
+  fsyncSync(folder);
+  closeSync(folder);
+}
+
+export function readLedger(ledger: string) {
+  const read = (path: string) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined);
+  return slots.map((slot) => ({
+    ...slot,
+    reserved: read(slotFile(ledger, slot.slot, "reserved")) as Reservation | undefined,
+    result: read(slotFile(ledger, slot.slot, "result")) as Row | undefined,
+  }));
+}
+
+/** Slots that the report already records as launched, which outlast a cleared temporary directory. */
+export const reportedSlots = (report: string) => [...report.matchAll(/<!-- slot:(\d) -->/g)].map((match) => Number(match[1]));
+
+export type Prepared = {
+  /** Hash of everything the session is given, with scratch paths, session id and the sandbox setting taken out. */
+  inputHash: string;
+  preflight: () => Promise<{ reasons: string[]; version: string }>;
+  run: (expected: { version: string; model?: string }) => Promise<Row>;
+};
+
+/** Runs the slots in order. Returns why it stopped, or nothing after all six. */
+export async function runSeries(
+  ledger: string,
+  withSlot: (slot: Slot, use: (prepared: Prepared) => Promise<string | undefined>) => Promise<string | undefined>,
+  reported: number[] = [],
+) {
+  mkdirSync(ledger, { recursive: true });
+  for (const slot of slots) {
+    const used = () => reported.includes(slot.slot) || Boolean(readLedger(ledger)[slot.slot - 1]!.reserved);
+    if (used()) return `slot ${slot.slot} already reserved`;
+    const stop = await withSlot(slot, async (prepared) => {
+      const { reasons, version } = await prepared.preflight();
+      if (reasons.length) return `preflight refused: ${reasons.join("; ")}`;
+      const earlier = readLedger(ledger).filter((each) => each.reserved);
+      if (earlier.some((each) => each.reserved!.version !== version)) return "claude code version changed";
+      if (earlier.some((each) => each.task === slot.task && each.reserved!.inputHash !== prepared.inputHash)) {
+        return "the two arms of a task differ in their input";
+      }
+      persist(slotFile(ledger, slot.slot, "reserved"), { at: new Date().toISOString(), version, inputHash: prepared.inputHash });
+      const model = earlier.map((each) => each.result?.model).find((each) => each && each !== "unavailable");
+      const row = await prepared.run({ version, model });
+      persist(slotFile(ledger, slot.slot, "result"), row);
+      return row.stop;
+    });
+    if (stop) return stop;
+  }
+}
+
+const label = (value: unknown) => (typeof value === "string" && /^[A-Za-z0-9._[\]-]{1,60}$/.test(value) ? value : "unavailable");
+const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : "unavailable");
+const stoppingErrors = ["rate_limit", "billing_error", "authentication_failed", "oauth_org_not_allowed", "account_on_hold", "cloud_credential_error", "model_not_found"];
+
+/** Watches one session's events in order. Returns why the session must be killed and the series stopped. */
+export function watcher(expected: { version: string; model?: string }) {
+  let model = expected.model;
+  return (event: StreamEvent): string | undefined => {
+    if (event.type === "system" && event.subtype === "init") {
+      if (event.apiKeySource !== "none") return "api key source is not none";
+      if (event.claude_code_version !== expected.version) return "claude code version changed";
+      if (typeof event.model !== "string" || (model && event.model !== model)) return "resolved model changed";
+      model = event.model;
+    }
+    if (event.type === "assistant") {
+      if (event.error) return stoppingErrors.includes(event.error) ? `api error ${event.error}` : undefined;
+      // A subagent may run another model by design; its requests are counted apart.
+      if (!event.parent_tool_use_id && event.message?.model !== model) return "resolved model changed";
+    }
+    if (event.type === "system" && event.subtype === "api_retry" && stoppingErrors.includes(event.error)) {
+      return `api error ${event.error}`;
+    }
+    if (event.type === "rate_limit_event") {
+      const info = event.rate_limit_info ?? {};
+      const overage =
+        info.isUsingOverage === true ||
+        info.overageEnabled === true ||
+        info.rateLimitType === "overage" ||
+        String(info.overageStatus ?? "").startsWith("allowed") ||
+        info.errorCode !== undefined;
+      if (info.status !== "allowed" || overage) return "rate limit or overage signal";
+    }
+  };
+}
+
+/** Runs one launch, and kills it at the first event that stops the series. */
+export async function execute(
+  launch: { argv: string[]; env: Record<string, string>; cwd: string; timeoutMs: number },
+  expected: { version: string; model?: string },
+) {
+  const watch = watcher(expected);
+  let stop: string | undefined;
+  let kill = () => {};
+  const began = Date.now();
+  const child = runClaude(launch.argv, launch.env, launch.cwd, launch.timeoutMs, (line) => {
+    for (const event of parseStream(line)) stop ??= watch(event);
+    if (stop) kill();
+  });
+  kill = child.kill;
+  const { code, stdout } = await child.done;
+  const elapsedMs = Date.now() - began;
+  const events = parseStream(stdout);
+  if (!events.some((event) => event.type === "system" && event.subtype === "init")) stop ??= "no init event";
+  if (!events.some((event) => event.type === "result")) stop ??= "no result event";
+  return { events, stop, code, elapsedMs };
+}
+
+/** The sanitized row of one session. Without a result event its counts are unavailable, never zero. */
+export function measure(
+  { events, stop, code, elapsedMs }: { events: StreamEvent[]; stop?: string; code: number | null; elapsedMs: number },
+  { arm, task }: Pick<Slot, "arm" | "task">,
+): Row {
+  const counts = tally(events);
+  const init = events.find((event) => event.type === "system" && event.subtype === "init");
+  const result = events.findLast((event) => event.type === "result");
+  const complete = result?.subtype === "success" && !result.is_error;
+  const seen = <T,>(value: T) => (result ? value : "unavailable");
+  const subagent = new Set(
+    events.filter((e) => e.type === "assistant" && e.parent_tool_use_id).map((e) => e.message.id),
+  ).size;
+  const denied = counts.denied ?? new Set();
+  const suspects = [...counts.results].filter(
+    ([id, block]) => !denied.has(id) && block.is_error && sandboxText.test(textOf(block.content)),
+  ).length;
+  return {
+    stop,
+    exit: code,
+    version: label(init?.claude_code_version),
+    model: label(init?.model),
+    complete,
+    correct: complete && typeof result.result === "string" ? checkAnswer(task, result.result) : "unavailable",
+    refused: counts.refused,
+    modelRequests: seen(counts.modelRequests),
+    // A subagent call with no subagent message in the stream is missing evidence, not zero requests.
+    subagentRequests: seen(subagent || (counts.calls.Agent || counts.calls.Task ? "unavailable" : 0)),
+    apiRetries: seen(events.filter((e) => e.type === "system" && e.subtype === "api_retry").length),
+    turns: counts.turns,
+    calls: seen(Object.entries(counts.calls).map(([name, n]) => `${label(name)} ${n}`).join(", ") || "none"),
+    sandboxSuspects: arm === "candidate" ? seen(suspects) : "not applicable",
+    inputTokens: count(result?.usage?.input_tokens),
+    outputTokens: count(result?.usage?.output_tokens),
+    cacheReadTokens: count(result?.usage?.cache_read_input_tokens),
+    cacheWriteTokens: count(result?.usage?.cache_creation_input_tokens),
+    elapsedMs,
+  };
+}
+
+const columns = ["version", "model", "complete", "correct", "refused", "modelRequests", "subagentRequests", "apiRetries", "turns", "calls", "sandboxSuspects", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "elapsedMs", "stop"];
+
+export function summary(ledger: string) {
+  const rows = readLedger(ledger).map(({ slot, task, arm, reserved, result }) => {
+    const state = result ? "launched" : reserved ? "reserved, no result" : "not launched";
+    const values = columns.map((name) => (result ? (name === "stop" ? (result.stop ?? "none") : result[name]) : "unavailable"));
+    return `${tableRow([slot, task.id, arm, state, ...values])}${reserved ? ` <!-- slot:${slot} -->` : ""}`;
+  });
+  return [
+    tableRow(["slot", "task", "arm", "state", ...columns]),
+    tableRow(Array(columns.length + 4).fill("---")),
+    ...rows,
+  ].join("\n");
+}
+
+function inputHash(project: Project, launch: Awaited<ReturnType<typeof renderLaunch>>) {
+  const { sandbox: _, ...settings } = launch.settings;
+  const file = (name: string) => readFileSync(join(project.runDir, name), "utf8");
+  const text = JSON.stringify([launch.argv, launch.env, launch.cwd, launch.timeoutMs, settings, file("instructions.md"), file("mcp.json"), file("brief.md")])
+    .replaceAll(project.root, "<scratch>")
+    .replaceAll(launch.sessionId, "<session>");
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/** The real series. Its preflight refuses while usage credits and allowance windows cannot be verified. */
+function liveSlot({ arm, task }: Slot, use: (prepared: Prepared) => Promise<string | undefined>) {
+  return withScratch(async (project) => {
+    const launch = await renderLaunch(project, arm, task);
+    return use({
+      inputHash: inputHash(project, launch),
+      preflight: async () => {
+        const { reasons, status } = await preflight(project, launch.env);
+        return { reasons, version: String(status.version ?? "unknown") };
+      },
+      run: async (expected) => measure(await execute(launch, expected), { arm, task }),
+    });
+  });
+}
+
+/** The same series with the local scripted model in place of the provider, and isolation in place of billing. */
+function stubSlot({ arm, task }: Slot, use: (prepared: Prepared) => Promise<string | undefined>) {
+  return withScratch(async (project) => {
+    const launch = await renderLaunch(project, arm, task);
+    const calls = ordinaryCases(project)
+      .filter(({ id }) => id === "grep" || id === "cd-and")
+      .map(({ id, command }) => ({ id: `toolu_${id}`, name: "Bash", input: { command, description: id } }));
+    const sink = await startSink();
+    let foreign = false;
+    const stub = await startStub(calls, () => (foreign = true), `ANSWER: ${JSON.stringify(task.expected)}`);
+    try {
+      const env = stubEnv(project, launch.env, stub.url, sink.url);
+      return await use({
+        inputHash: inputHash(project, launch),
+        preflight: async () => {
+          const shown = await run("/usr/bin/sandbox-exec", [...offline, "claude", "--version"], env, project.worktree);
+          const version = /^([\d.]+) \(Claude Code\)/.exec(shown.stdout)?.[1];
+          return { reasons: version ? [] : ["claude code version unknown"], version: version ?? "unknown" };
+        },
+        run: async (expected) => {
+          const row = measure(await execute({ ...launch, env }, expected), { arm, task });
+          if (foreign) row.stop = "the stub saw a credential that is not the dummy";
+          else if (!stub.seen.dummy) row.stop = "routing to the stub not established";
+          if (sink.hosts.length) row.stop ??= "a request tried to leave loopback";
+          return row;
+        },
+      });
+    } finally {
+      await Promise.all([stub.close(), sink.close()]);
+    }
+  });
+}
+
+async function liveStub() {
+  const ledger = mkdtempSync(join(tmpdir(), "claude-bash-sandbox-stub-ledger-"));
+  try {
+    assert.equal(await runSeries(ledger, stubSlot), undefined);
+    console.log(summary(ledger));
+    for (const { slot, arm, result } of readLedger(ledger)) {
+      assert.deepEqual(
+        [result?.complete, result?.correct, result?.refused, result?.modelRequests],
+        [true, true, arm === "baseline" ? 1 : 0, 3],
+        `slot ${slot}`,
+      );
+    }
+    let launched = 0;
+    const again = await runSeries(ledger, async () => void launched++ as undefined);
+    assert.deepEqual([again, launched], ["slot 1 already reserved", 0]);
+    console.log("stub series: six slots ran once each; a second run launched nothing");
+  } finally {
+    rmSync(ledger, { recursive: true, force: true });
+  }
+}
+
+/** The runner's stops, on made-up events and a made-up process. No Claude Code and no model. */
+async function selfcheckSeries() {
+  const init = { type: "system", subtype: "init", apiKeySource: "none", claude_code_version: "1.0.0", model: "m-1" };
+  const said = (model: string) => ({ type: "assistant", message: { id: "a", model, content: [] } });
+  const done = { type: "result", subtype: "success", num_turns: 1, permission_denials: [], result: "ANSWER: {}" };
+  const limit = (info: object) => ({ type: "rate_limit_event", rate_limit_info: info });
+  const first = (events: StreamEvent[]) => events.map(watcher({ version: "1.0.0" })).find(Boolean);
+
+  assert.equal(first([init, said("m-1"), limit({ status: "allowed", overageStatus: "rejected" }), done]), undefined);
+  assert.equal(first([{ ...init, apiKeySource: "user" }]), "api key source is not none");
+  assert.equal(first([{ ...init, claude_code_version: "1.0.1" }]), "claude code version changed");
+  assert.equal(first([init, said("m-2")]), "resolved model changed");
+  assert.equal(first([{ type: "system", subtype: "api_retry", error: "rate_limit" }]), "api error rate_limit");
+  for (const info of [{}, { status: "allowed_warning" }, { status: "allowed", isUsingOverage: true }, { status: "allowed", overageStatus: "allowed" }]) {
+    assert.equal(first([limit(info)]), "rate limit or overage signal");
+  }
+
+  const row = measure({ events: [init, said("m-1")], code: 1, elapsedMs: 5 }, slots[0]!);
+  assert.deepEqual(
+    [row.complete, row.correct, row.refused, row.modelRequests, row.apiRetries, row.inputTokens],
+    [false, "unavailable", "unavailable", "unavailable", "unavailable", "unavailable"],
+  );
+
+  const ledger = mkdtempSync(join(tmpdir(), "claude-bash-sandbox-selfcheck-"));
+  try {
+    // A series over fakes: slot `at` gets `change`, and every other slot succeeds.
+    const series = async (name: string, at: number, change: { reasons?: string[]; version?: string; events?: StreamEvent[]; inputHash?: string }, reported: number[] = []) => {
+      let launched = 0;
+      const stop = await runSeries(
+        join(ledger, name),
+        (slot, use) => {
+          const mine = slot.slot === at ? change : {};
+          return use({
+            inputHash: mine.inputHash ?? "same",
+            preflight: async () => ({ reasons: mine.reasons ?? [], version: mine.version ?? "1.0.0" }),
+            run: async (expected) => {
+              launched += 1;
+              const events = mine.events ?? [init, said("m-1"), done];
+              const stop = events.map(watcher(expected)).find(Boolean) ?? (events.includes(done) ? undefined : "no result event");
+              return measure({ events, stop, code: 0, elapsedMs: 1 }, slot);
+            },
+          });
+        },
+        reported,
+      );
+      return [stop, launched];
+    };
+    assert.deepEqual(await series("all", 0, {}), [undefined, 6]);
+    assert.deepEqual(await series("all", 0, {}), ["slot 1 already reserved", 0]);
+    assert.deepEqual(await series("reported", 0, {}, reportedSlots("| row | <!-- slot:2 -->")), ["slot 2 already reserved", 1]);
+    assert.deepEqual(await series("preflight", 1, { reasons: ["x"] }), ["preflight refused: x", 0]);
+    assert.ok(!readLedger(join(ledger, "preflight")).some((each) => each.reserved));
+    assert.deepEqual(await series("model", 3, { events: [{ ...init, model: "m-2" }, done] }), ["resolved model changed", 3]);
+    assert.deepEqual(await series("version", 3, { version: "1.0.1" }), ["claude code version changed", 2]);
+    assert.deepEqual(await series("input", 2, { inputHash: "other" }), ["the two arms of a task differ in their input", 1]);
+    assert.deepEqual(await series("missing", 2, { events: [init] }), ["no result event", 2]);
+    assert.match(summary(join(ledger, "missing")), /\| 3 \| T2 \| candidate \| not launched \| unavailable /);
+
+    // The kill is real: this process would otherwise outlive the check.
+    const script = `console.log(${JSON.stringify(JSON.stringify({ ...init, apiKeySource: "user" }))}); setTimeout(() => {}, 60_000)`;
+    const killed = await execute({ argv: [process.execPath, "-e", script], env: {}, cwd: ledger, timeoutMs: 30_000 }, { version: "1.0.0" });
+    assert.equal(killed.stop, "api key source is not none");
+    assert.ok(killed.elapsedMs < 20_000);
+  } finally {
+    rmSync(ledger, { recursive: true, force: true });
+  }
+  console.log("selfcheck: stop signals, reused slots, refused preflight, changed model and version, missing result passed");
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
   if (mode === "render") await render();
   else if (mode === "preflight") {
     const result = await withScratch((project) => preflight(project, childEnv(project)));
     console.log(JSON.stringify(result, null, 2));
-  } else if (mode === "selfcheck") await selfcheck();
-  else if (mode === "direct") await direct();
+  } else if (mode === "selfcheck") {
+    await selfcheck();
+    await selfcheckSeries();
+  } else if (mode === "direct") await direct();
+  else if (mode === "live" && process.argv[3] === "--stub") await liveStub();
+  else if (mode === "live" && process.argv.length === 3) {
+    const stop = await runSeries(liveLedger, liveSlot, reportedSlots(readFileSync(reportPath, "utf8")));
+    console.log(stop ? `stopped: ${stop}` : "all six slots ran");
+    if (stop) process.exitCode = 1;
+  } else if (mode === "summary") console.log(summary(liveLedger));
   else {
-    console.error("usage: trial.ts render|preflight|selfcheck|direct");
+    console.error("usage: trial.ts render|preflight|selfcheck|direct|live [--stub]|summary");
     process.exitCode = 2;
   }
 }
