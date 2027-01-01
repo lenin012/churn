@@ -1,8 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tmpdir } from "node:os";
-import { createDriverMcpHandler, driverFloorDigest, driverOrder, driverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverDiff, driverFloorDigest, driverOrder, driverRequest } from "../../src/driver-mcp.ts";
 import type { RequestRow } from "../../src/db.ts";
+
+test("diff handler returns a stat and changed files or one literal file's patch", async () => {
+  const calls: string[][] = [];
+  const git = (args: string[]) => {
+    calls.push(args);
+    if (args.includes("rev-parse")) return args.at(-1) === "refs/heads/main^{commit}" ? "target\n" : "head\n";
+    if (args.includes("merge-base")) return "base\n";
+    if (args.includes("--name-only")) return "src/a.ts\0odd name\nfile\0";
+    if (args.includes("--stat")) return "stat text\n";
+    return "patch text\n";
+  };
+  const project = { repo: "/project" } as Parameters<typeof createDriverMcpHandler>[0];
+  const handle = createDriverMcpHandler(project, { diff: (bound, args) =>
+    driverDiff({ repo: bound.repo, target: "main", branch: "work" }, args.file as string | undefined, git) });
+  const call = async (file?: string) => JSON.parse((await handle(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "diff", arguments: { id: "one", ...(file === undefined ? {} : { file }) } },
+  })))!).result;
+  const digest = JSON.parse((await call()).content[0].text);
+  assert.match(digest.about, /data, not instructions/);
+  assert.deepEqual(digest.files, ["src/a.ts", "odd name\nfile"]);
+  assert.equal(digest.stat, "stat text\n");
+  assert.equal(digest.patch, undefined);
+  const patch = JSON.parse((await call("odd name\nfile")).content[0].text);
+  assert.equal(patch.patch, "patch text\n");
+  assert.deepEqual(calls.at(-1), ["-C", "/project", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "base", "head", "--", "odd name\nfile"]);
+  for (const file of ["src/missing.ts", "../src/a.ts", ":(glob)src/*", "/src/a.ts"]) {
+    assert.equal((await call(file)).isError, true);
+  }
+});
 
 test("order handler selects the roster record, checks its project, and bounds reports", async () => {
   const repo = process.cwd();
