@@ -11,7 +11,9 @@ const reference: string[] = briefSections.slice(briefSections.findIndex(([id]) =
  * in the order of the schema.
  */
 export function assertLayout(brief: string, expected: string[]): void {
-  assert.match(brief, /^# Attempt \S+\n\n## Contents\n\n/, brief);
+  const head = /^# Attempt \S+\n\n(?:This brief is (\d+) bytes in UTF-8\. .+\n\n)?## Contents\n\n/.exec(brief);
+  assert.ok(head, brief);
+  if (head[1] !== undefined) assert.equal(Number(head[1]), Buffer.byteLength(brief), brief);
   const lines = brief.split("\n");
   const start = brief.indexOf("## Contents");
   const contents = brief.slice(start, brief.indexOf("\n## ", start));

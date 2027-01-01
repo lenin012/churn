@@ -643,6 +643,7 @@ export async function launchAttempt(
       sections: briefSections,
       outcomes: review?.outcomes,
       ordinaryCommit: !conflict && !patch && !reviewing,
+      moved: files?.moved(),
     });
 
     const fileDiffs = listed ?? omitted;

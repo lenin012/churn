@@ -13,6 +13,7 @@ test("holds the files until they are written, byte for byte, in place of an earl
   writeFileSync(join(folder, "left-over.md"), "old\n");
   const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x0a]);
   const files = briefFiles(runDir);
+  assert.equal(files.moved(), "");
 
   const paths = [
     files.add("patch", "change", bytes),
@@ -25,6 +26,7 @@ test("holds the files until they are written, byte for byte, in place of an earl
     "01-change.patch", "02-a-b------c.md", "03-a-b------c.md", "04-plan.md", "05-check.log",
   ].map((name) => join(folder, name)));
   assert.deepEqual(files.paths(), paths);
+  assert.equal(files.moved(), "1 plan (3 bytes), 2 reports (10 bytes), 1 patch (4 bytes), 1 log (0 bytes)");
   assert.equal(existsSync(paths[0]!), false);
 
   await files.write();

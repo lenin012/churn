@@ -3,10 +3,13 @@
 import { churn, CHURN_STATE_DIR, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { createOrder, createRequest, openDb, setOneOrderFeature } from "../../src/db.ts";
+import { type BriefSections, briefSections, renderBrief } from "@churn/journal";
+import { changedFiles, changedFilesSection } from "../../src/brief-diff.ts";
+import { createOrder, createRequest, openDb, setOneOrderFeature, stageReports } from "../../src/db.ts";
+import { fixDiff, repeatReviewSection, reviewOutcomes } from "../../src/review.ts";
 import { referencesOf, sectionOf } from "../brief-layout.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
@@ -345,6 +348,88 @@ test("a first review lists generated, lock and deleted files in place of their p
     .find((entry) => entry.endsWith("\nbranch refs/heads/churn/generated"))!.split("\n")[0]!.slice("worktree ".length);
   const shown = execFileSync("sh", ["-c", `${command}dist/out.js`], { cwd: worktree, encoding: "utf8" });
   assert.match(shown, /^diff --git a\/dist\/out\.js b\/dist\/out\.js\n[\s\S]+\n-built-one\n\+built-two\n$/);
+});
+
+/** The sections of a brief, as its contents give them: heading, bytes and body. */
+function sectionsOf(brief: string) {
+  const lines = brief.split("\n");
+  return [...brief.matchAll(/^- (.+): lines (\d+)-(\d+), (\d+) bytes$/gm)].map(([, heading, first, last, bytes]) => ({
+    heading: heading!,
+    bytes: Number(bytes),
+    body: lines.slice(Number(first) + 1, Number(last)).join("\n"),
+  }));
+}
+
+test("a repeat review of a large fix gets a smaller brief than one that pastes everything", options, async (t) => {
+  const generated = Array.from({ length: 2_000 }, (_, n) => `generated line ${n} of the measured fixture\n`).join("");
+  const plan = [1, 2, 3].flatMap((n) => [`## Step ${n}: Part ${n}`, `**Goal:** Do part ${n}.`,
+    `**Files to change:** \`src/part-${n}.ts\``, `The words of part ${n}, which the brief need not paste.`]);
+  let worktree = "";
+  seed("measured", foreman((prompt) => {
+    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: three parts.", ...plan)];
+    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE", "COMMIT: feat: add fixed file")}`];
+    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO", "COMMIT: fix: address review")}`];
+    if (prompt.includes("Event: attempt measured/implementer/2")) {
+      // Before the repeat review is added, so that its fix range holds a large file.
+      worktree = git(repo, "worktree", "list", "--porcelain").split("\n\n")
+        .find((entry) => entry.endsWith("\nbranch refs/heads/churn/measured"))!.split("\n")[0]!.slice("worktree ".length);
+      writeFileSync(join(worktree, "generated.txt"), generated);
+      git(worktree, "add", "generated.txt");
+      const who = { NAME: "fixture", EMAIL: "fixture@example.invalid", DATE: "2026-01-01T00:00:00Z" };
+      const env = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((role) =>
+        Object.entries(who).map(([name, value]) => [`GIT_${role}_${name}`, value])));
+      execFileSync("git", ["-C", worktree, "commit", "-q", "-m", "chore: generate"], { env: { ...process.env, ...env } });
+    }
+    return prompt.includes("(implementer) ended.")
+      ? ["reviewer", ["stub reviewer/1:", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested",
+        "stub reviewer/2:", "say OUTCOME: approve"].join("\n")]
+      : undefined;
+  }));
+  await ended("measured/reviewer/2");
+
+  const final = briefOf("measured/reviewer/2");
+  const attempt = (id: string) =>
+    rows(`SELECT outcome, summary, findings, base_commit FROM attempts WHERE attempt_id = 'measured/${id}'`)[0]!;
+  const previous = attempt("reviewer/1");
+  const read = previous.base_commit!;
+  const head = attempt("reviewer/2").base_commit!;
+  const changedLines = git(worktree, "diff", "--numstat", read, head).split("\n")
+    .flatMap((row) => row.split("\t").slice(0, 2)).reduce((sum, n) => sum + Number(n), 0);
+  assert.ok(changedLines >= 2_000, String(changedLines));
+  const fix = fixDiff(worktree, read, head);
+
+  // What the brief was before: the same commits and reports, all pasted.
+  const reports = withDb((db) => stageReports(db, "t/measured"));
+  const [planned, worked] = [reports.get("plan")!, reports.get("work")!];
+  const full = (runDir: string) => `Full result: ${join(runDir, "attempt-result.json")}`;
+  const sections: BriefSections = Object.fromEntries(sectionsOf(final)
+    .filter(({ heading }) => heading !== "Outcomes" && heading !== "Report")
+    .map(({ heading, body }) => [briefSections.find(([, name]) => name === heading)![0], body]));
+  Object.assign(sections, {
+    plan: planned.summary,
+    earlierReports: `### plan\n\n${full(planned.runDir)}\n\n### work\n\n${full(worked.runDir)}\n\n${worked.summary.trim()}`,
+    changedFiles: changedFilesSection("change of this work order", "main", changedFiles(worktree, "main", head)),
+    ...repeatReviewSection({
+      outcome: previous.outcome!, summary: previous.summary!, commit: read, head, diff: fix, listed: true,
+    }),
+  });
+  const original = renderBrief({ attemptId: "measured/reviewer/2", sections, outcomes: reviewOutcomes });
+
+  const [before, after] = [Buffer.byteLength(original), Buffer.byteLength(final)];
+  assert.ok(after < before, `${after} of ${before}`);
+  assert.match(final, new RegExp(`^# Attempt measured/reviewer/2\\n\\nThis brief is ${after} bytes in UTF-8\\. Moved to `));
+  const [patch] = referencesOf(final).filter(({ path }) => path.endsWith(".patch"));
+  assert.equal(patch!.content.toString(), fix);
+  t.diagnostic(`fixture measurement: ${changedLines} changed lines in the fix range`);
+  t.diagnostic(`fixture measurement: repeat review brief ${before} bytes before, ${after} after, ${before - after} less`);
+
+  for (const id of ["planner/1", "implementer/2"]) {
+    const control = briefOf(`measured/${id}`);
+    assert.doesNotMatch(control, /^This brief is /m);
+    const largest = sectionsOf(control).sort((a, b) => b.bytes - a.bytes).slice(0, 3)
+      .map(({ heading, bytes }) => `${heading} ${bytes}`);
+    t.diagnostic(`fixture measurement: ${id}, ${Buffer.byteLength(control)} bytes, largest sections: ${largest.join(", ")}`);
+  }
 });
 
 test("a report that equals the plan's text is still shown under its own stage", options, async () => {

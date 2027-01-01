@@ -40,6 +40,40 @@ test("a rendered brief lists its sections in schema order, with their lines and 
   assert.ok(brief.endsWith(`\n\n${rows.map((row) => row.text).join("\n\n")}\n`));
 });
 
+test("with what was moved, a brief states its size in bytes, and its line ranges still hold", () => {
+  const render = (assignment: string, moved?: string) =>
+    renderBrief({ attemptId: "health/reviewer/1", sections: { assignment, goal: "é 🎉\nmore" }, moved });
+  const stated = (brief: string) => Number(/^# .+\n\nThis brief is (\d+) bytes in UTF-8\. /.exec(brief)![1]);
+
+  const plain = render("Do é.");
+  assert.doesNotMatch(plain, /This brief is/);
+  for (const [moved, account] of [
+    ["1 plan (5 bytes)", "Moved to files in the run folder: 1 plan (5 bytes)."],
+    ["", "Nothing was moved to files."],
+  ] as const) {
+    const brief = render("Do é.", moved);
+    const line = `This brief is ${Buffer.byteLength(brief)} bytes in UTF-8. ${account}\n\n`;
+    assert.ok(brief.startsWith(`# Attempt health/reviewer/1\n\n${line}## Contents\n`), brief);
+    for (const { heading, bytes, text } of contentsRows(brief)) {
+      assert.ok(text.startsWith(`## ${heading}\n\n`), brief);
+      assert.equal(Buffer.byteLength(text), bytes, heading);
+    }
+    // Apart from that line and the ranges, it is the brief without it.
+    const ranges = /lines \d+-\d+/g;
+    assert.equal(brief.replace(line, "").replace(ranges, ""), plain.replace(ranges, ""));
+  }
+
+  // Around the size that needs one digit more.
+  const base = Buffer.byteLength(render("x", ""));
+  const digits = new Set<number>();
+  for (let size = 9_980; size < 10_020; size++) {
+    const brief = render("x".repeat(size - base), "");
+    assert.equal(stated(brief), Buffer.byteLength(brief));
+    digits.add(String(stated(brief)).length);
+  }
+  assert.deepEqual([...digits], [4, 5]);
+});
+
 test("every section id renders under its heading, and outcomes of its own ask for no commit subject", () => {
   const sections: BriefSections = Object.fromEntries(
     briefSections.toReversed().flatMap(([id]) => (id === "outcomes" || id === "report" ? [] : [[id, `body of ${id}`]])),
