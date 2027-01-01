@@ -5,7 +5,7 @@ import { failures, type FileChange, fixer, records, reviewer, station, worktree 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addInput, addReviewedTask, addTask, blockOrder, blockRejected, claimTask, finishAttempt, holdOrder, latestReview, mergeRefusal,
+  addInput, addReviewedTask, addTask, blockOrder, blockRejected, claimTask, copyRecords, dropRecords, finishAttempt, holdOrder, latestReview, mergeRefusal,
   openDb, orderById, orderHistory, recordMergeFailure, recordResult, releaseOrder, reopenDelegated, retireTask, setNotStarted, settleLost,
   settleRejected, settleStopped,
 } from "../../src/db.ts";
@@ -73,6 +73,27 @@ test("retries: a qualifying reply replaces waiting and failed tasks atomically",
   db.prepare("UPDATE tasks SET state = 'passed' WHERE order_id = ? AND n = 3").run(orderId);
   assert.ok("n" in addReviewedTask(db, orderId, { role: reviewer, brief: "review", checks: [] },
     { reviewRole: reviewer, verifyRole: fixer, eventId: reply }));
+});
+
+test("retries: a moved order retains its replacement replay", (t) => {
+  const { db, orderId } = station(t);
+  const destination = openDb(":memory:");
+  t.after(() => destination.close());
+  const task = { role: "implementer", brief: "replacement", checks: [] };
+  addTask(db, orderId, task);
+  addTask(db, orderId, task);
+  const reply = addInput(db, orderId, "continue", "say");
+  const options = { reviewRole: reviewer, verifyRole: fixer, eventId: reply, replaces: [1, 2] };
+  assert.deepEqual(addReviewedTask(db, orderId, task, options), { n: 3, role: "implementer", added: true });
+  blockOrder(db, orderId, "move");
+
+  copyRecords(db, destination, [orderId], (path) => path);
+  dropRecords(db, [orderId]);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM task_replacements").get()!.n, 0);
+  const before = destination.prepare("SELECT * FROM tasks WHERE order_id = ? ORDER BY n").all(orderId);
+  assert.deepEqual(addReviewedTask(destination, orderId, task, { ...options, replaces: [2, 1] }),
+    { n: 3, role: "implementer", added: false });
+  assert.deepEqual(destination.prepare("SELECT * FROM tasks WHERE order_id = ? ORDER BY n").all(orderId), before);
 });
 
 test("retries: replacement refusals leave tasks, queues, resumes and inputs untouched", async (t) => {

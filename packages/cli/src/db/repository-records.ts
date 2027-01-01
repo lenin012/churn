@@ -17,6 +17,7 @@ const ofMovedRepos = `repo IN (SELECT repo FROM orders WHERE ${isMoved("order_id
  */
 export const recordTables: [table: string, where: string][] = [
   ...["orders", "tasks", "attempts", "proofs", "events"].map((table): [string, string] => [table, isMoved("order_id")]),
+  ["task_replacements", isMoved("order_id")],
   ["decisions", `event_id IN (SELECT event_id FROM events WHERE ${isMoved("order_id")})`],
   ...["queued_starts", "order_dependencies", "holds", "check_passes", "foreman_merges", "merges", "foreman_runs", "test_line",
     "home_patches", "adr_numbers"]
