@@ -8,10 +8,11 @@ export async function rm(path: string): Promise<void> {
   const runDir = process.env.CHURN_ATTEMPT;
   if (!runDir) throw new Error("`churn rm` works only inside an attempt");
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
-  await rmInWorktree(path, record.worktree, () => assertAttemptAdmitted(record));
+  console.log(`removed ${await rmInWorktree(path, record.worktree, () => assertAttemptAdmitted(record))}`);
 }
 
-export async function rmInWorktree(path: string, root: string, admit: () => Promise<void>): Promise<void> {
+/** Returns the deleted path in the worktree. It prints nothing: the action server's stdout carries its protocol. */
+export async function rmInWorktree(path: string, root: string, admit: () => Promise<void>): Promise<string> {
   const worktree = realpathSync(root);
   const refuse = (why: string): never => {
     throw new Error(`cannot remove ${path}: ${why}`);
@@ -33,7 +34,7 @@ export async function rmInWorktree(path: string, root: string, admit: () => Prom
 
   await admit();
   unlinkSync(file);
-  console.log(`removed ${relative(worktree, file)}`);
+  return relative(worktree, file);
 }
 
 /**

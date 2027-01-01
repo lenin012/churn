@@ -14,8 +14,9 @@ import { integrationLane, integrationWorker } from "../integration-lane.ts";
 
 // Outside the repository: where each run of "unit" stood, and each run of "integration".
 const runs = join(root, "check-runs");
+// A required check must be in a stage, and only "fixed" is.
 const check = (name: string, level: string, run: string, more: object = {}) =>
-  `    ${name}: ${JSON.stringify({ run, level, ...more })}\n`;
+  `    ${name}: ${JSON.stringify({ run, level, required: name === "fixed", ...more })}\n`;
 const unitFiles = {
   files: "checks/*.t",
   run: `sh -c 'pwd >> "${runs}"; for file; do grep -qx pass "$file" || exit 1; done' sh`,
