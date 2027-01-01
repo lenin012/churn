@@ -1,7 +1,30 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { assessSkillTrials, renderSkillAssessmentJson, renderSkillAssessmentText } from "../../src/skill-eval-assessment.ts";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { assessSkillTrials, renderSkillAssessmentJson, renderSkillAssessmentText, saveSkillAssessment } from "../../src/skill-eval-assessment.ts";
 import type { TrialLedger } from "../../src/skill-eval-trials.ts";
+
+test("assessment views are saved beside the recorded ledger", () => {
+  const state = mkdtempSync(join(tmpdir(), "assessment-state-"));
+  try {
+    const ledgerPath = join(state, "trial.json");
+    const ledger = { version: 1, plan: { trials: [{ scenario: { id: "fit", title: "Fit", kind: "fits" },
+      arm: "with", review: false }] }, entries: [{ trial: { status: "interrupted" }, review: null }] } as unknown as TrialLedger;
+    writeFileSync(ledgerPath, JSON.stringify(ledger));
+    const paths = saveSkillAssessment(ledgerPath);
+    const assessment = assessSkillTrials(ledger);
+    assert.equal(dirname(paths.textPath), state);
+    assert.equal(dirname(paths.jsonPath), state);
+    assert.notEqual(paths.textPath, paths.jsonPath);
+    assert.equal(readFileSync(paths.textPath, "utf8"), renderSkillAssessmentText(assessment));
+    assert.equal(readFileSync(paths.jsonPath, "utf8"), renderSkillAssessmentJson(assessment));
+    assert.deepEqual(JSON.parse(readFileSync(ledgerPath, "utf8")), ledger);
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+  }
+});
 
 test("numeric assessment preserves incomplete observations and compares observed ranges", () => {
   const scenario = { id: "one", title: "One", kind: "fits", brief: "", commit: "", checks: {} };

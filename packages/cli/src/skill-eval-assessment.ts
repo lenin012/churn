@@ -1,4 +1,5 @@
-import type { TrialLedger, TrialMeasurements, ReviewMeasurements } from "./skill-eval-trials.ts";
+import { writeFileSync } from "node:fs";
+import { readTrialLedger, type TrialLedger, type TrialMeasurements, type ReviewMeasurements } from "./skill-eval-trials.ts";
 
 type Value = { value: number } | { unknown: string } | { unpriced: string } | { inapplicable: true };
 type Entry<T> = { status: string; measurements?: T } | null | undefined;
@@ -149,4 +150,14 @@ export function renderSkillAssessmentText(assessment: SkillTrialAssessment): str
     }
   }
   return lines.join("\n") + "\n";
+}
+
+/** Save both views beside their ledger for later reading. */
+export function saveSkillAssessment(ledgerPath: string): { textPath: string; jsonPath: string } {
+  const assessment = assessSkillTrials(readTrialLedger(ledgerPath));
+  const textPath = `${ledgerPath}.assessment.txt`;
+  const jsonPath = `${ledgerPath}.assessment.json`;
+  writeFileSync(textPath, renderSkillAssessmentText(assessment), { mode: 0o600 });
+  writeFileSync(jsonPath, renderSkillAssessmentJson(assessment), { mode: 0o600 });
+  return { textPath, jsonPath };
 }
