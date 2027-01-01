@@ -7,7 +7,7 @@ const BASIS = "API list-price equivalents, not a bill. An attempt counts every r
   "and subagents included; `lowerBoundRuns` counts those known only from the transcript, whose tokens are a lower " +
   "bound. `recordedModelRuns`, `restoredModelRuns` and `inferredModelRuns` say how the model of each priced run is " +
   "known, and `oneHourRateRuns` counts those with cache creation of unrecorded lifetime priced at the 1-hour rate. " +
-  "Lead runs are not counted.";
+  "Reasoning output is included in output and sums recorded counters only. Lead runs are not counted.";
 
 /** What of one order's records says when its rework began. */
 export interface OrderHistory {
@@ -51,6 +51,7 @@ function roleOf(runs: Run[], card: PriceCard) {
       cacheCreation5m: total(runs.map((run) => run.cacheCreation5mTokens)),
       cacheCreation1h: total(runs.map((run) => run.cacheCreation1hTokens)),
       output: summary.tokens.output,
+      ...(summary.tokens.reasoningOutput !== undefined && { reasoningOutput: summary.tokens.reasoningOutput }),
     },
     refusedCalls: refusals.length ? refusals.reduce((sum, value) => sum + value, 0) : null,
     missingRefusalRuns: runs.length - refusals.length,
@@ -188,7 +189,8 @@ export function usageWindow(
   const summary = summarize(ended, card);
   const summaryOf = (some: Run[]) => summarize(some, card);
   // By model, a split run counts once in each model that it used, with that part's tokens and price.
-  const parts = ended.flatMap(partRuns);
+  const parts = ended.flatMap((run) => partRuns(run).map((part) =>
+    run.modelParts && run.modelParts.length > 1 ? { ...part, reasoningOutputTokens: null } : part));
   // Only an attempt has a result, and a harness of its own.
   const attempts = ended.filter((run) => run.result !== null);
   const landings = landingEntries(landingGroups, card);

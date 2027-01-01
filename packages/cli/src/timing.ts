@@ -1,7 +1,7 @@
 // `churn timing`: where the time of a feature or of a standalone work order went. It only reads.
 import { openDbForReading, timingRecords } from "./db.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
-import { lifetimeRuns, summarize, usdText, wrongLifetime } from "./run-usage.ts";
+import { lifetimeRuns, recordedSum, summarize, usdText, wrongLifetime } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 
@@ -35,6 +35,7 @@ function usageOf(attempts: Attempts) {
   const counted = attempts.filter((a) => a.inputTokens !== null);
   const refusals = attempts.flatMap((a) => a.refusedCalls ?? []);
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+  const reasoningOutput = recordedSum(attempts.map((a) => a.reasoningOutputTokens));
   return {
     tokens: counted.length
       ? {
@@ -42,6 +43,7 @@ function usageOf(attempts: Attempts) {
         cacheRead: sum(counted.map((a) => a.cacheReadTokens!)),
         cacheCreation: sum(counted.map((a) => a.cacheCreationTokens!)),
         output: sum(counted.map((a) => a.outputTokens!)),
+        ...(reasoningOutput !== undefined && { reasoningOutput }),
       }
       : null,
     refusedCalls: refusals.length ? sum(refusals) : null,
@@ -182,6 +184,7 @@ const attemptsOf = (orders: Orders, records: Records) =>
       cacheCreation5m: a.cacheCreation5mTokens,
       cacheCreation1h: a.cacheCreation1hTokens,
       output: a.outputTokens!,
+      ...(a.reasoningOutputTokens !== null && { reasoningOutput: a.reasoningOutputTokens }),
     },
   }));
 
@@ -196,7 +199,8 @@ const partial = (missing: number, what = "data") =>
 const tokensText = (tokens: ReturnType<typeof usageOf>["tokens"], missing: number) =>
   tokens
     ? `${tokens.input} fresh input + ${tokens.cacheRead} cache read + ${tokens.cacheCreation} cache creation + ` +
-      `${tokens.output} output tokens${partial(missing)}`
+      `${tokens.output} output tokens${tokens.reasoningOutput !== undefined
+        ? ` (${tokens.reasoningOutput} recorded reasoning output, included in output)` : ""}${partial(missing)}`
     : "tokens unavailable";
 
 function usageText({ tokens, refusedCalls, missingTokenRuns, missingRefusalRuns }: ReturnType<typeof usageOf>): string {
@@ -231,7 +235,8 @@ function attemptText({ id, role, tokens }: ReturnType<typeof attemptsOf>[number]
   if (!tokens) return `    ${id}  ${role}; tokens not recorded`;
   const lifetime = (created: number | null) => created ?? "not recorded";
   return `    ${id}  ${role}; ${tokensText(tokens, 0)}; cache creation: ` +
-    `${lifetime(tokens.cacheCreation5m)} for 5 minutes, ${lifetime(tokens.cacheCreation1h)} for 1 hour`;
+    `${lifetime(tokens.cacheCreation5m)} for 5 minutes, ${lifetime(tokens.cacheCreation1h)} for 1 hour` +
+    (tokens.reasoningOutput === undefined ? "; reasoning output not recorded" : "");
 }
 
 function text(t: Timing): string {

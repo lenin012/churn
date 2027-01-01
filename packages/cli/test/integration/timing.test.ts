@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { addPiRun, createOrder, type Db, openDb, recordGateRun, setDefaultLanding } from "../../src/db.ts";
+import { readCodexSettlement } from "@churn/agents";
+import { addPiRun, createOrder, type Db, openDb, recordGateRun, recordResult, setDefaultLanding } from "../../src/db.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-timing-")));
@@ -210,8 +211,8 @@ test("a named order lists each attempt, and tells a zero lifetime from one not r
   const printed = churn("t/split");
   assert.ok(printed.endsWith(`
   attempts
-    split/planner/1  planner; 1 fresh input + 2 cache read + 30 cache creation + 4 output tokens; cache creation: 30 for 5 minutes, 0 for 1 hour
-    split/reviewer/1  reviewer; 5 fresh input + 6 cache read + 70 cache creation + 8 output tokens; cache creation: not recorded for 5 minutes, not recorded for 1 hour
+    split/planner/1  planner; 1 fresh input + 2 cache read + 30 cache creation + 4 output tokens; cache creation: 30 for 5 minutes, 0 for 1 hour; reasoning output not recorded
+    split/reviewer/1  reviewer; 5 fresh input + 6 cache read + 70 cache creation + 8 output tokens; cache creation: not recorded for 5 minutes, not recorded for 1 hour; reasoning output not recorded
 `), printed);
 });
 
@@ -237,8 +238,8 @@ test("the text says what the JSON says", () => {
   lifetime        6 runs with intake and foreman; 1115 fresh input + 1700 cache read + 140 cache creation + 175 output tokens (partial: 2 runs without data)
   list price      $0.0045 (partial: 3 runs without a price); no price for unlisted-model; models: 3 recorded, 0 restored, 0 inferred; 1 run with cache creation priced at the 5-minute rate; API list-price equivalent, not a bill
   attempts
-    one/implementer/1  implementer; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; cache creation: 60 for 5 minutes, 40 for 1 hour
-    one/implementer/2  implementer; 10 fresh input + 900 cache read + 40 cache creation + 20 output tokens; cache creation: not recorded for 5 minutes, not recorded for 1 hour
+    one/implementer/1  implementer; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; cache creation: 60 for 5 minutes, 40 for 1 hour; reasoning output not recorded
+    one/implementer/2  implementer; 10 fresh input + 900 cache read + 40 cache creation + 20 output tokens; cache creation: not recorded for 5 minutes, not recorded for 1 hour; reasoning output not recorded
     two/implementer/1  implementer; tokens not recorded
     land/tester-fixer/1  tester-fixer; tokens not recorded
 `);
@@ -420,4 +421,66 @@ test("with a Codex attempt, timing and the report split the runs by their record
   assert.deepEqual(codex.tokens, tokens(1, 2, 0, 4));
   assert.match(report(), /\n +byHarness:\n[\s\S]+\n +codex:\n +runs: 3\n/);
   assert.deepEqual(readFileSync(database), bytes);
+});
+
+test("recorded Codex reasoning is an output subset in timing and report", async (t) => {
+  const fixture = fileURLToPath(new URL("../../../agents/test/fixtures/codex/live-sessions.jsonl", import.meta.url));
+  const records = readFileSync(fixture, "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line) as { prompt: number; record: object });
+  const transcript = join(root, "reasoning.jsonl");
+  writeFileSync(transcript, records.filter((line) => line.prompt === 1).map((line) => JSON.stringify(line.record)).join("\n") + "\n");
+  const reading = await readCodexSettlement(transcript);
+  assert.ok(reading?.tokens);
+  assert.equal(reading.reasoningOutputTokens, 35);
+  const card = join(root, "reasoning-card.json");
+  const config = join(env.CHURN_CONFIG_DIR, "config.yaml");
+  mkdirSync(env.CHURN_CONFIG_DIR, { recursive: true });
+  writeFileSync(card, JSON.stringify({ "gpt-6.2-sol": {
+    input_cost_per_token: 0.001, cache_read_input_token_cost: 0.001, output_cost_per_token: 0.01,
+  } }));
+  writeFileSync(config, `reporting: { priceCardPath: ${JSON.stringify(card)} }\n`);
+  t.after(() => rmSync(config));
+  const db = openDb(database);
+  order(db, "reasoning", 120, [two, 123]);
+  attempt(db, "t/reasoning", "implementer", 1, 120, 121);
+  db.prepare("UPDATE attempts SET harness = 'codex' WHERE attempt_id = 'reasoning/implementer/1'").run();
+  const save = (reasoningOutputTokens: number | undefined) => {
+    assert.equal(recordResult(db, "reasoning/implementer/1", {
+      result: "reported", changedLines: 0, endedAt: at(121), usage: { ...reading, reasoningOutputTokens },
+    }), true);
+  };
+  let baseline: { output: number; price: number } | undefined;
+  for (const value of [undefined, 0, 35]) {
+    save(value);
+    const bytes = readFileSync(database);
+    const [timing] = timingsOf(churn("t/reasoning", "--json"));
+    const window = JSON.parse(report("--json")).usage.window;
+    const landing = JSON.parse(report("--json")).usage.settledOrders.orders
+      .find((entry: { id: string }) => entry.id === "t/reasoning");
+    const expected: { input: number; cacheRead: number; cacheCreation: number; output: number; reasoningOutput?: number } =
+      { ...reading.tokens, ...(value !== undefined && { reasoningOutput: value }) };
+    assert.deepEqual(timing.attempts[0].tokens.reasoningOutput, value);
+    assert.deepEqual(timing.usage.tokens, expected);
+    assert.deepEqual(timing.lifetime.tokens, expected);
+    assert.deepEqual(landing.tokens, expected);
+    assert.equal(window.byModel["gpt-6.2-sol"].tokens.reasoningOutput, value);
+    assert.equal(window.byRole.implementer.tokens.reasoningOutput, value);
+    baseline ??= { output: timing.lifetime.tokens.output, price: timing.lifetime.listPriceUsd };
+    assert.deepEqual({ output: landing.tokens.output, price: landing.listPriceUsd }, baseline);
+    const printed = churn("t/reasoning");
+    assert.match(printed, /282 output tokens/);
+    assert.ok(printed.includes(value === undefined ? "reasoning output not recorded" : `${value} recorded reasoning output`));
+    assert.match(printed, /list price +\$42\.07/);
+    assert.match(report(), /Reasoning output is included in output and sums recorded counters only/);
+    assert.deepEqual(readFileSync(database), bytes);
+  }
+  const parts = [
+    { model: "gpt-6.2-sol", tokens: { input: 1, cacheRead: 0, cacheCreation: 0, output: 1 } },
+    { model: "helper", tokens: { input: 1, cacheRead: 0, cacheCreation: 0, output: 1 } },
+  ];
+  db.prepare("UPDATE attempts SET model_parts = ? WHERE attempt_id = 'reasoning/implementer/1'").run(JSON.stringify(parts));
+  const split = JSON.parse(report("--json")).usage.window.byModel;
+  assert.equal(split["gpt-6.2-sol"].tokens.reasoningOutput, undefined);
+  assert.equal(split.helper.tokens.reasoningOutput, undefined);
+  db.close();
 });

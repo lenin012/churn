@@ -14,6 +14,7 @@ export type Run = RunTokens & {
   endedAt: string | null;
   modelCalls: number | null;
   refusedCalls: number | null;
+  reasoningOutputTokens?: number | null;
   /** Of an attempt; NULL for a curator or foreman run. */
   result: string | null;
   outcome: string | null;
@@ -68,6 +69,12 @@ export function lifetimeRuns(group: Records["orders"], records: Records): Run[] 
   return runsOf(records).filter((run) => (run.orderId !== null ? orders.has(run.orderId) : requests.has(run.requestId!)));
 }
 
+/** Sum recorded counters, retaining zero and leaving wholly missing readings absent. */
+export function recordedSum(values: (number | null | undefined)[]): number | undefined {
+  const recorded = values.flatMap((value) => value ?? []);
+  return recorded.length ? recorded.reduce((sum, value) => sum + value, 0) : undefined;
+}
+
 /** Null is "not recorded": no run has tokens, or none can be priced. */
 export function summarize(runs: Run[], card: PriceCard) {
   let tokens: TokenCounts | null = null;
@@ -111,9 +118,10 @@ export function summarize(runs: Run[], card: PriceCard) {
       }
     }
   }
+  const reasoningOutput = recordedSum(runs.map((run) => run.reasoningOutputTokens));
   return {
     runs: runs.length,
-    tokens,
+    tokens: tokens && { ...tokens, ...(reasoningOutput !== undefined && { reasoningOutput }) },
     listPriceUsd: byKind && byKind.input + byKind.cacheRead + byKind.cacheCreation + byKind.output,
     listPriceUsdByKind: byKind,
     partial: byKind !== null && unpricedRuns > 0,
