@@ -7,7 +7,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { directorySource, loadDefinition } from "@churn/definition";
 import { type Call, fakeModel } from "../fake.ts";
 import { mergeRow, orderState, waking } from "../wait-state.ts";
 
@@ -78,29 +77,6 @@ async function handedIn(title: string) {
 }
 
 const options = { timeout: TEST_LIMIT_MS };
-
-test("this repository declares the architecture lane beside its own blueprint", async () => {
-  // Asking wt for the default branch would write to this repository's git config.
-  const loaded = await loadDefinition({ ...directorySource(source), defaultBranch: undefined });
-  assert.deepEqual(loaded.problems, []);
-  assert.ok(loaded.ok);
-  const declared = loaded.definition.lanes!.architecture!;
-  assert.equal(declared.start, "assess");
-  assert.deepEqual(
-    Object.values(declared.stages).map((stage) => [stage.name, stage.role, stage.action, stage.checks, stage.gate]),
-    [
-      ["assess", "architect", "work", [], undefined],
-      ["plan", "planner", "work", [], undefined],
-      ["implement", "implementer", "work", ["typecheck", "unit"], undefined],
-      ["review", "reviewer", "work", [], undefined],
-      ["merge", "foreman", "merge", [], undefined],
-    ],
-  );
-  assert.deepEqual(Object.keys(declared.checks), Object.keys(loaded.definition.checks));
-  assert.deepEqual(Object.keys(loaded.definition.stages), ["plan", "implement", "spike", "review", "finish", "merge"]);
-  const { kind, permissions } = loaded.definition.roles.architect!;
-  assert.deepEqual([kind, permissions.access, permissions.unlisted], ["spec", "read", "deny"]);
-});
 
 test("a handed in draft takes the lane's stages in turn and lands its report", options, async () => {
   const { slug, path } = await handedIn("Assess the driver");

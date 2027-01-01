@@ -207,36 +207,6 @@ function ran(slug: string): string[][] {
 
 const unset = ["unset", "unset"];
 
-test("a lane's own check sees its own order's evidence, at the station and at the landing", options, async () => {
-  for (const slug of ["first", "second"]) {
-    order(slug, "ui");
-    approve(slug);
-  }
-  const plan = join(await work("first", "planner"), "attempt-result.json");
-  rmSync(ledger, { force: true });
-  await work("first", "writer");
-  assert.deepEqual(ran("first"), [["fixed", ...unset], ["design", evidence("first"), plan]]);
-  await work("second", "writer");
-  assert.deepEqual(ran("second"), [["fixed", ...unset], ["design", evidence("second"), "unset"]]);
-
-  assert.equal(await merge("first"), "merged");
-  assert.deepEqual(ran("first"), [["fixed", ...unset], ["design", evidence("first"), plan]]);
-  assert.equal(await merge("second"), "merged");
-  assert.deepEqual(ran("second"), [["fixed", ...unset], ["design", evidence("second"), "unset"]]);
-});
-
-test("an order without a lane sees neither variable", options, async () => {
-  order("plain");
-  await work("plain", "implementer");
-  assert.deepEqual(ran("plain"), [["fixed", ...unset]]);
-  // The rebase makes a new commit, so the station's pass does not count at the landing.
-  writeFileSync(join(repo, "moved.txt"), "moved\n");
-  git(repo, "add", "moved.txt");
-  git(repo, "commit", "-q", "-m", "main moves");
-  assert.equal(await merge("plain"), "merged");
-  assert.deepEqual(ran("plain"), [["fixed", ...unset]]);
-});
-
 test("evidence removed after a pass on the same commit fails the next run, and other passes are reused", options,
   async () => {
     order("removed", "ui");
@@ -305,22 +275,6 @@ function assertStudioRoute({ start, stages }: Lane) {
   const { name, openOn, answers } = stages.review!.gate!;
   assert.deepEqual([name, openOn, answers], ["owner-look", ["approve"], ["merge", "revise"]]);
 }
-
-test("this repository declares its lanes beside its own blueprint", async () => {
-  const { lanes, stages, checks } = live.definition;
-  for (const name of ["build", "architecture", "integration", "studio-layout", "rules-testing"]) {
-    assert.ok(Object.hasOwn(lanes!, name), `there is no lane ${name}`);
-  }
-  const lane = lanes!["studio-layout"]!;
-  assertStudioRoute(lane);
-  assert.deepEqual(Object.keys(lane.checks), [...Object.keys(checks), "design"]);
-  assert.deepEqual(Object.keys(stages), ["plan", "implement", "spike", "review", "finish", "merge"]);
-  // The flow tests below run the fixture's lane, so it must have the same route.
-  const loaded = await loadDefinition({ ...directorySource(repo), defaultBranch: undefined });
-  assert.deepEqual(loaded.problems, []);
-  assert.ok(loaded.ok);
-  assertStudioRoute(loaded.definition.lanes!["studio-layout"]!);
-});
 
 const draft: OrderDraft = {
   lane: "other",
@@ -415,6 +369,10 @@ test("an attempt after a failed landing needs a new review and a new look", opti
 });
 
 test("the lane runs from a hand-in to the owner's look, and lands only what the owner approved", options, async () => {
+  const loaded = await loadDefinition({ ...directorySource(repo), defaultBranch: undefined });
+  assert.deepEqual(loaded.problems, []);
+  assert.ok(loaded.ok);
+  assertStudioRoute(loaded.definition.lanes!["studio-layout"]!);
   const slug = "move-the-button";
   script(slug, ["changes_requested", "approve", "approve"]);
   const id = using((db) => {

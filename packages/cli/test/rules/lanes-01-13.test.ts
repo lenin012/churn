@@ -449,18 +449,33 @@ test("lanes-10 a sibling lane's changed check sees neither, beside the lane's ow
 });
 
 test("lanes-10 at the station only the lane's own checks see them", async (t) => {
-  const l = laned(t, { checks: { unit: {} } }, { change: mockups });
-  l.work([], "planner");
-  const plan = join(l.newestRun(), "attempt-result.json");
-  l.shoot("home");
-  const station = await l.station("spiker", ["unit", "links"]);
-  await misled(async () => {
-    for (const name of ["unit", "links"]) await station.check(name);
-  });
-  assert.deepEqual(l.told(), [["unit", ...unset], ["links", l.evidence, plan]]);
+  const paths: string[] = [];
+  for (const planned of [true, false]) {
+    const l = laned(t, { checks: { unit: {} } }, { change: mockups });
+    let plan: string | undefined;
+    if (planned) {
+      l.work([], "planner");
+      plan = join(l.newestRun(), "attempt-result.json");
+    }
+    assert.equal(l.evidence, join(l.paths.order("a"), "evidence"));
+    paths.push(l.evidence);
+    const station = await l.station("spiker", ["unit", "links"]);
+    await misled(async () => {
+      for (const name of ["unit", "links"]) await station.check(name);
+    });
+    assert.deepEqual(l.told(), [["unit", ...unset], ["links", l.evidence, plan]]);
+  }
+  assert.notEqual(paths[0], paths[1]);
 });
 
 test("lanes-10 no check of an order in no lane sees them", async (t) => {
+  const atStation = laned(t, { checks: { unit: {} } }, { lane: null, change: mockups });
+  atStation.work([], "planner");
+  atStation.shoot("home");
+  const station = await atStation.station("spiker", ["unit"]);
+  await misled(() => station.check("unit"));
+  assert.deepEqual(atStation.told(), [["unit", ...unset]]);
+
   const l = laned(t, { checks: { unit: {} } }, { lane: null, change: mockups });
   l.work([], "planner");
   l.shoot("home");

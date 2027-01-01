@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import type { FactoryDefinition } from "@churn/contracts";
+import { fileURLToPath } from "node:url";
+import type { FactoryDefinition, Lane } from "@churn/contracts";
+import { directorySource, loadDefinition } from "@churn/definition";
 import {
   addInput, addMerge, addReviewedTask, addTask, createOrder, type Db, holdOrder, mergeRefusal, once, openDb,
   nextEvent, openOwnerGate, orderById, orderHistory, pendingOwnerGate, releaseOrder, reopenDelegated, retireTask, rosterRows,
@@ -12,6 +14,60 @@ import { gateCode, gateReason } from "../../src/owner-gate.ts";
 import { needsOf, type LineRepo } from "../../src/dashboard-line.ts";
 import { eventPrompt } from "../../src/prompt.ts";
 import { roster } from "../../src/roster.ts";
+
+const source = fileURLToPath(new URL("../../../..", import.meta.url));
+
+test("this repository declares the architecture lane beside its own blueprint", async () => {
+  const loaded = await loadDefinition({ ...directorySource(source), defaultBranch: undefined });
+  assert.deepEqual(loaded.problems, []);
+  assert.ok(loaded.ok);
+  const declared = loaded.definition.lanes!.architecture!;
+  assert.equal(declared.start, "assess");
+  assert.deepEqual(
+    Object.values(declared.stages).map((stage) => [stage.name, stage.role, stage.action, stage.checks, stage.gate]),
+    [
+      ["assess", "architect", "work", [], undefined],
+      ["plan", "planner", "work", [], undefined],
+      ["implement", "implementer", "work", ["typecheck", "unit"], undefined],
+      ["review", "reviewer", "work", [], undefined],
+      ["merge", "foreman", "merge", [], undefined],
+    ],
+  );
+  assert.deepEqual(Object.keys(declared.checks), Object.keys(loaded.definition.checks));
+  assert.deepEqual(Object.keys(loaded.definition.stages), ["plan", "implement", "spike", "review", "finish", "merge"]);
+  const { kind, permissions } = loaded.definition.roles.architect!;
+  assert.deepEqual([kind, permissions.access, permissions.unlisted], ["spec", "read", "deny"]);
+});
+
+function assertStudioRoute({ start, stages }: Lane) {
+  assert.equal(start, "plan");
+  assert.deepEqual(
+    Object.values(stages).map(({ name, role, checks, to }) =>
+      [name, role, checks, to.map((edge) => [edge.to, edge.outcomes])]),
+    [
+      ["plan", "planner", [], [["implement", ["done"]]]],
+      ["implement", "implementer", ["typecheck", "unit", "design"], [["review", ["done"]]]],
+      ["review", "reviewer", [], [["implement", ["changes_requested", "revise"]], ["merge", ["merge"]]]],
+      ["merge", "foreman", [], [["end", ["done"]]]],
+    ],
+  );
+  const { name, openOn, answers } = stages.review!.gate!;
+  assert.deepEqual([name, openOn, answers], ["owner-look", ["approve"], ["merge", "revise"]]);
+}
+
+test("this repository declares its lanes beside its own blueprint", async () => {
+  const loaded = await loadDefinition({ ...directorySource(source), defaultBranch: undefined });
+  assert.deepEqual(loaded.problems, []);
+  assert.ok(loaded.ok);
+  const { lanes, stages, checks } = loaded.definition;
+  for (const name of ["build", "architecture", "integration", "studio-layout", "rules-testing"]) {
+    assert.ok(Object.hasOwn(lanes!, name), `there is no lane ${name}`);
+  }
+  const lane = lanes!["studio-layout"]!;
+  assertStudioRoute(lane);
+  assert.deepEqual(Object.keys(lane.checks), [...Object.keys(checks), "design"]);
+  assert.deepEqual(Object.keys(stages), ["plan", "implement", "spike", "review", "finish", "merge"]);
+});
 
 const root = mkdtempSync(join(tmpdir(), "churn-owner-gate-"));
 after(() => rmSync(root, { recursive: true, force: true }));
