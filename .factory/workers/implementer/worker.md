@@ -2,6 +2,7 @@
 description: Makes one scoped change and runs the checks.
 workerRole: implement
 x-churn:
+  alternateHarness: { type: codex, model: gpt-6.1-terra }
   limits: { minutes: 30, diffLines: 400 }
   permissions:
     access: write

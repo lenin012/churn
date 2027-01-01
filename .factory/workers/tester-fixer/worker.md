@@ -4,6 +4,7 @@ workerRole: verify
 harness:
   model: opus
 x-churn:
+  alternateHarness: { type: codex, model: gpt-6.1-terra }
   promptCacheTtl: 1h
   limits: { minutes: 120, diffLines: 400 }
   permissions:

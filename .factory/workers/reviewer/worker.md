@@ -4,6 +4,7 @@ workerRole: review
 harness:
   model: opus
 x-churn:
+  alternateHarness: { type: codex, model: gpt-6.2-sol }
   permissions:
     access: read
     unlisted: deny

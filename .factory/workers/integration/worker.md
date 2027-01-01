@@ -2,6 +2,7 @@
 description: Writes and repairs integration tests.
 workerRole: implement
 x-churn:
+  alternateHarness: { type: codex, model: gpt-6.1-terra }
   promptCacheTtl: 1h
   limits: { minutes: 30, diffLines: 400 }
   permissions:
