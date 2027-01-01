@@ -73,8 +73,8 @@
       "stage": "running",
       "theme": "product",
       "kind": "fix",
-      "estimate": "1 to 2 h for the four orders still running",
-      "summary": "Estimate: 1 to 2 h for the four orders still running. Sent and handed in on 2027-01-01. Nine orders were sent; the owner moved one, the driver's relay rules, back to the backlog on 2027-01-01 (see \"The driver's relay keeps the grant's limits\"). Four of the other eight have landed: the report and backlog fixes (`b22d74c2`), the driver MCP server fix (`4490ac3b`), the check server (`e44534e2`) and the order flow fixes (`35a48ce9`). A review of the 134 commits since the parking found the code uneven: dead code, tests built on records that production never writes, and faults the first release would meet. Unit and rules tests only: `churn/make-churn-report-s-waste-flags-reflect` (the waste flags that can work are fixed, the missed-resume flag and the transcript code go); `churn/fix-driver-usage-price-change-output-and` (driver report zeros, `remainder`, the backlog reader's introduction, `backlogSource` shown); `churn/fix-driver-mcp-schemas-release-locking-a` (no top-level `oneOf` in the `relay` tool, an open driver session does not block `churn update`, the skill text matches ADR 0132); `churn/remove-unused-driver-merge-code-and-shar` (the half-built driver merge goes, one compact floor); `churn/harden-codex-git-reads-and-honor-the-exp` (the two-commit diff cannot print an environment file, `git mv` honored, no file name of this repository in the product); `churn/simplify-the-codex-worker-check-server` (one record of the active check); `churn/complete-task-replacement-and-retirement` (a standalone order's tester-fixer can be replaced, the dashboard knows a retired task); `churn/record-first-release-tags-and-make-plain` (an update records a tag the selected commit gained, a plain update only moves forward).",
+      "estimate": "under 1 h for the one order still running",
+      "summary": "Estimate: under 1 h for the one order still running. Sent and handed in on 2027-01-01. Nine orders were sent; the owner moved one, the driver's relay rules, back to the backlog on 2027-01-01 (see \"The driver's relay keeps the grant's limits\"). Seven of the other eight have landed: the report and backlog fixes (`b22d74c2`), the driver MCP server fix (`4490ac3b`), the check server (`e44534e2`), the order flow fixes (`35a48ce9`), the driver merge removal (`95af23de`), the Codex Git rules (`8e8fe07e`) and the release fixes (`68a76d57`, ADR 0144). The waste flags order is still running. A review of the 134 commits since the parking found the code uneven: dead code, tests built on records that production never writes, and faults the first release would meet. Unit and rules tests only: `churn/make-churn-report-s-waste-flags-reflect` (the waste flags that can work are fixed, the missed-resume flag and the transcript code go); `churn/fix-driver-usage-price-change-output-and` (driver report zeros, `remainder`, the backlog reader's introduction, `backlogSource` shown); `churn/fix-driver-mcp-schemas-release-locking-a` (no top-level `oneOf` in the `relay` tool, an open driver session does not block `churn update`, the skill text matches ADR 0132); `churn/remove-unused-driver-merge-code-and-shar` (the half-built driver merge goes, one compact floor); `churn/harden-codex-git-reads-and-honor-the-exp` (the two-commit diff cannot print an environment file, `git mv` honored, no file name of this repository in the product); `churn/simplify-the-codex-worker-check-server` (one record of the active check); `churn/complete-task-replacement-and-retirement` (a standalone order's tester-fixer can be replaced, the dashboard knows a retired task); `churn/record-first-release-tags-and-make-plain` (an update records a tag the selected commit gained, a plain update only moves forward).",
       "detail": "Why it is here: The owner asked for an honest assessment before the first release. Three of the faults would meet the first live driver session or the first cut: the `relay` schema, the update lock, and the version that is not recorded. Why this estimate: Small orders in parallel; the first four took 11 to 20 minutes each on the floor.",
       "sources": [
         {
@@ -92,6 +92,22 @@
       "estimate": "2 to 4 h",
       "summary": "Estimate: 2 to 4 h. `churn skill-eval <skill folder> --repo <path>` shows how each harness would deliver a skill, runs scenarios for the chosen role with and without it in throwaway worktrees, and gives an assessment from the measured runs: tokens, list price, minutes, outcome, checks and a blind reviewer's findings. Nothing runs without `--write-scenarios` or `--yes`.",
       "detail": "Why it is here: The owner asked for it on 2027-01-01: a user who is not sure whether a skill improves their setup gets an assessment backed by numbers. A skill is added on judgement today, and each one costs tokens on every launch of the roles that take it. Why this estimate: Five slices: the scenario files and the offline preview, a role run outside a work order, the paired measures, the assessment, and the command. Its run machinery serves the role benchmark later. Sent on 2027-01-01; the first live evaluation is the owner's, after an update.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "foreman-session-limit",
+      "title": "A foreman's session does not outgrow its model",
+      "stage": "later",
+      "theme": "product",
+      "kind": "fix",
+      "estimate": "1 to 2 h",
+      "summary": "Estimate: 1 to 2 h. A foreman keeps one session for the whole order and every wake adds to it. On 2027-01-01 two long orders stopped with \"foreman failed: the model stopped with reason length\": the driver's MCP server order and the skill evaluation, the second after about 36 wakes and a session file of 2.5 MB. Each time the driver renamed the session file aside and sent a recap by hand. To build: before a wake would pass the model's limit, the foreman starts a fresh session from the order's records, and the owner is not asked.",
+      "detail": "Why it is here: An order that splits its steps, which is the advice for a step that fails, is the order most likely to overflow. The block names no fix that an owner can run. Why this estimate: One change where the foreman's wake is built, with a rules test on a session over the limit. The wake prompt already carries the order's tasks.",
       "sources": [
         {
           "label": "Backlog",
