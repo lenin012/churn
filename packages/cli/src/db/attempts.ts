@@ -62,8 +62,7 @@ export function budgetUsed(db: Db, orderId: string, taskId: string): number {
     return Number(db.prepare(`SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND rowid > ? AND ${isCharged}`).get(taskId, anchor)!.n);
   }
   return Number(db.prepare(`SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND ${isCharged} AND
-    (started_at > ? OR (started_at = ? AND (event_id IS NULL OR event_id NOT IN
-      (SELECT event_id FROM events WHERE order_id = ? AND rowid < ?))))`).get(taskId, reply.created_at!, reply.created_at!, orderId, reply.rowid!)!.n);
+    started_at >= ?`).get(taskId, reply.created_at!)!.n);
 }
 
 /** A stopped attempt whose processes may still run, until `settleStopped`. */

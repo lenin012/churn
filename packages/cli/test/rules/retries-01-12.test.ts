@@ -5,7 +5,7 @@ import { failures, type FileChange, fixer, records, reviewer, station, worktree 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addInput, addReviewedTask, addTask, blockOrder, blockRejected, finishAttempt, holdOrder, latestReview, mergeRefusal,
+  addInput, addReviewedTask, addTask, blockOrder, blockRejected, claimTask, finishAttempt, holdOrder, latestReview, mergeRefusal,
   orderById, orderHistory, recordMergeFailure, recordResult, releaseOrder, reopenDelegated, retireTask, setNotStarted, settleLost,
   settleRejected, settleStopped,
 } from "../../src/db.ts";
@@ -102,6 +102,26 @@ test("retries: replacement refusals leave tasks, queues, resumes and inputs unto
   assert.equal(all("SELECT resume FROM holds WHERE order_id = ?", orderId)[0]!.resume, "[]");
 });
 
+test("retries: an unreviewed foreman protects routed review roles when replacing", async (t) => {
+  const { db, orderId, all, paths } = station(t);
+  addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+  addTask(db, orderId, { role: "other-reviewer", brief: "b", checks: [] });
+  const reply = addInput(db, orderId, "continue", "say");
+  const tools = new Map<string, (id: string, params: object) => Promise<{ content: { text: string }[] }>>();
+  process.env.CHURN_FOREMAN = JSON.stringify({ state: paths.root, order: orderId, slug: "a", event: reply,
+    wakePid: process.pid, roles: { implementer: { minutes: 1, checks: [] } },
+    reviewRoles: ["other-reviewer"], attempts: 2, workers: 1, merge: false });
+  t.after(() => delete process.env.CHURN_FOREMAN);
+  foremanTools({ registerTool: ({ name, execute }: any) => void tools.set(name, execute), on: () => {} });
+  const snapshot = () => ["tasks", "queued_starts", "holds", "events"].map((table) => all(`SELECT * FROM ${table}`));
+  const before = snapshot();
+  await assert.rejects(tools.get("add_task")!("call", { role: "implementer", brief: "b", replaces: [1, 2] }), /is a review/);
+  assert.deepEqual(snapshot(), before);
+  const result = await tools.get("add_task")!("call", { role: "implementer", brief: "b", replaces: [1] });
+  assert.match(result.content[0]!.text, /added task 3/);
+  assert.equal(all("SELECT retired_by FROM tasks WHERE order_id = ? AND n = 1", orderId)[0]!.retired_by, "foreman");
+});
+
 test("retries: a one-order feature replaces its failed tester-fixer only after review", (t) => {
   const { db, orderId, eventId, run, review, ask, all } = records(t, "whole");
   run("implementer");
@@ -114,11 +134,29 @@ test("retries: a one-order feature replaces its failed tester-fixer only after r
   review("approve");
   const failed = all("SELECT n FROM tasks WHERE order_id = ? AND role = ?", orderId, fixer)[0]!.n as number;
   isTask(ask(fixer, eventId), failed);
+  const claim = (eventId: string) => claimTask(db, { orderId, n: failed, eventId, attempts: 2, workers: 100,
+    starterPid: process.pid, minutes: { [fixer]: 1 }, lastRunDir: () => 0, runDir: () => "unused" });
+  for (let i = 0; i < 2; i++) {
+    const attempt = claim(addInput(db, orderId, "retry"));
+    assert.ok("attemptId" in attempt);
+    settleLost(db, attempt.attemptId);
+  }
+  const capEvent = addInput(db, orderId, "unmarked");
+  assert.deepEqual(claim(capEvent), { refused: `task ${failed} has no attempts left` });
   reply = addInput(db, orderId, "continue", "say");
   const replacement = addReviewedTask(db, orderId, task, { ...options(), replaces: [failed] });
   assert.ok("n" in replacement && replacement.added);
+  assert.match(mergeRefusal(db, orderId, "owner", true)!, /waiting/);
+  db.prepare("UPDATE tasks SET state = 'failed' WHERE order_id = ? AND n = ?").run(orderId, replacement.n);
+  assert.match(mergeRefusal(db, orderId, "owner", true)!, /failed/);
+  db.prepare("UPDATE tasks SET state = 'passed' WHERE order_id = ? AND n = ?").run(orderId, replacement.n);
   assert.match(mergeRefusal(db, orderId, "owner", true)!, /tester-fixer has not passed/);
-  run(fixer);
+  db.prepare("UPDATE tasks SET state = 'failed' WHERE order_id = ? AND n = ?").run(orderId, replacement.n);
+  const passing = claimTask(db, { orderId, n: replacement.n, eventId: reply, attempts: 2, workers: 100,
+    starterPid: process.pid, minutes: { [fixer]: 1 }, lastRunDir: () => 0, runDir: () => "unused" });
+  assert.ok("attemptId" in passing);
+  recordResult(db, passing.attemptId, { result: "reported", outcome: "done", changedLines: 1, endedAt: at() });
+  finishAttempt(db, passing.attemptId, true);
   assert.equal(mergeRefusal(db, orderId, "owner", true), undefined);
 });
 
@@ -242,6 +280,7 @@ test("retries-01: the foreman's attempts left agrees with immediate and queued c
     const { orderId, eventId } = order(`prompt-${fromQueue}`);
     addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
     settleLost(db, started(orderId, eventId, { attempts: 1 }));
+    const queuedEvent = addInput(db, orderId, "queued before reply");
     settleAll(orderId);
     const reply = addInput(db, orderId, "continue", "say");
     settleAll(orderId);
@@ -249,14 +288,14 @@ test("retries-01: the foreman's attempts left agrees with immediate and queued c
       { eventId: reply, kind: "input", payload: { text: "continue" } }, { roles: ["implementer"], attempts: 1 });
     assert.match(prompt(), /Task 1: implementer, failed, attempts left: 1/);
     // A queued claim can still carry the event from before the reply.
-    const attempt = started(orderId, fromQueue ? eventId : reply, { attempts: 1, fromQueue });
+    const attempt = started(orderId, fromQueue ? queuedEvent : reply, { attempts: 1, fromQueue });
     settleLost(db, attempt);
     assert.match(prompt(), /Task 1: implementer, failed, attempts left: 0/);
-    assert.deepEqual(start(orderId, reply, { attempts: 1, fromQueue }), { refused: "task 1 has no attempts left" });
+    assert.deepEqual(start(orderId, addInput(db, orderId, "cap"), { attempts: 1, fromQueue }), { refused: "task 1 has no attempts left" });
   }
 });
 
-test("retries-01: legacy replies use timestamps and causal events at equal times", (t) => {
+test("retries-01: legacy replies count ambiguous equal-time attempts", (t) => {
   const { db, order, started, settleAll } = project(t);
   const { orderId, eventId } = order("legacy-budget");
   addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
@@ -271,7 +310,7 @@ test("retries-01: legacy replies use timestamps and causal events at equal times
   for (const [time, cause, used] of [
     ["2025-12-31T23:59:59.999Z", eventId, 0],
     ["2026-01-01T00:00:00.001Z", eventId, 1],
-    ["2026-01-01T00:00:00.000Z", eventId, 0],
+    ["2026-01-01T00:00:00.000Z", eventId, 1],
     ["2026-01-01T00:00:00.000Z", reply, 1],
     ["2026-01-01T00:00:00.000Z", later, 1],
     ["2026-01-01T00:00:00.000Z", null, 1],
