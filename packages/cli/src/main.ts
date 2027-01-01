@@ -333,8 +333,7 @@ async function main() {
     await merge(first);
   } else if (command === "merge-run" && first) {
     // What `churn merge`, and a wake for the foreman, start in the background.
-    if (values.foreman && values.driver) throw new Error("merge runner has conflicting askers");
-    await mergeRun(first, values.foreman ? "foreman" : values.driver ? "driver" : "owner");
+    await mergeRun(first, values.foreman ? "foreman" : "owner");
   } else if (command === "factories" && values.json) {
     await factories();
   } else if (

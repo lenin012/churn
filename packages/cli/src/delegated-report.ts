@@ -256,9 +256,10 @@ function report(db: Db, grant: Grant, checksOf: ChecksOf, now: Date) {
 }
 
 /** Every grant of the repository, from one state of the database. */
-export function delegatedReport(db: Db, repo: string, now = new Date(), checksOf: ChecksOf = () => undefined) {
+export function delegatedReport(db: Db, repo: string, now = new Date(), checksOf: ChecksOf = () => undefined,
+  excluded: ReadonlySet<string> = new Set()) {
   const read = () => ({
-    grants: grantRows(db).filter((grant) => grant.repo === repo).map((grant) => report(db, grant, checksOf, now)),
+    grants: grantRows(db).filter((grant) => grant.repo === repo && !excluded.has(grant.grantId)).map((grant) => report(db, grant, checksOf, now)),
   });
   return db.isTransaction ? read() : readSnapshot(db, read);
 }

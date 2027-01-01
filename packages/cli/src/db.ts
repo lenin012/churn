@@ -40,7 +40,7 @@ export { alive, lock, locked, startTime } from "./db/locks.ts";
 export {
   addForemanRun, addMerge, deadMerges, fixStep, foremanRun, hasMerge, mergeDecided, type MergeFailure, type Merger,
   mergeRefusal, mergeUnderWay, newestCheckFailure, recordMergeFailure, removeForemanRun, removeMerge, restartMerge,
-  setMergeChecking, unverified, blockIfIdle, mergeRecord, setMerged, settleUnlessHeld, mergeRunner, type MergeAttribution,
+  setMergeChecking, unverified, blockIfIdle, mergeRecord, setMerged, settleUnlessHeld, mergeRunner,
 } from "./db/merges.ts";
 export {
   type DefaultLanding, defaultLanding, firstPassEvidence, type RestoredMetric, setDefaultLanding, setRestoredLanding,

@@ -29,7 +29,7 @@ export function addInput(db: Db, orderId: string, text: string, source?: "say" |
       throw new Error(`work order ${orderId} waits for your merge: to send it back, say what to change. Nothing was recorded`);
     }
     // A dead one too, because a reconcile starts it again, and it would land the change that was sent back.
-    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ? AND asked_by IN ('owner', 'driver')").get(orderId)) {
+    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ? AND asked_by = 'owner'").get(orderId)) {
       throw new Error(`work order ${orderId} has a merge of yours that has not ended, and nothing was recorded`);
     }
     const { n } = db.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM tasks WHERE order_id = ?").get(orderId)!;

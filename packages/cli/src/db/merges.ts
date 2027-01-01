@@ -22,8 +22,8 @@ export function fixStep(orderId: string, by: Merger): OwnerStep {
 }
 
 /** Who gives the command to merge. */
-export type Merger = "owner" | "foreman" | "driver";
-export type MergeAttribution = { operationId: string; grantId: string };
+export type Merger = "owner" | "foreman";
+const isMerger = (value: unknown): value is Merger => value === "owner" || value === "foreman";
 
 /** Why a merge that a worker can fix did not land. */
 export type MergeFailure =
@@ -50,11 +50,10 @@ export const mergeLives = (pid: number, started: string | null) => (started === 
 export function mergeUnderWay(
   db: Db,
   orderId: string,
-): { askedAt: string; doing: "waiting" | "checking"; by: Merger; operationId?: string | null; grantId?: string | null } | undefined {
-  const row = db.prepare("SELECT pid, started, asked_at, doing, asked_by, operation_id, grant_id FROM merges WHERE order_id = ?").get(orderId);
-  if (!row || row.pid === process.pid || !mergeLives(row.pid as number, row.started as string | null)) return undefined;
-  return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by as Merger,
-    ...(row.asked_by === "driver" ? { operationId: row.operation_id as string | null, grantId: row.grant_id as string | null } : {}) };
+): { askedAt: string; doing: "waiting" | "checking"; by: Merger } | undefined {
+  const row = db.prepare("SELECT pid, started, asked_at, doing, asked_by FROM merges WHERE order_id = ?").get(orderId);
+  if (!row || !isMerger(row.asked_by) || row.pid === process.pid || !mergeLives(row.pid as number, row.started as string | null)) return undefined;
+  return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by };
 }
 
 /**
@@ -160,23 +159,20 @@ export function addMerge(
   orderId: string,
   by: Merger,
   start: () => number | undefined,
-  { leftover = false, review = false, gate = false, layered = false, attribution }: {
-    leftover?: boolean; review?: boolean; gate?: boolean; layered?: boolean; attribution?: MergeAttribution;
+  { leftover = false, review = false, gate = false, layered = false }: {
+    leftover?: boolean; review?: boolean; gate?: boolean; layered?: boolean;
   } = {},
 ): string | undefined {
   // The new process opens the database, which takes the write lock, so it waits there until its row is committed. Two
   // callers at once wait for each other in the same way.
   return transaction(db, () => {
-    if ((by === "driver") !== Boolean(attribution?.operationId && attribution?.grantId)) {
-      throw new Error("driver merge requires an operation and grant");
-    }
     const refusal = mergeRefusal(db, orderId, by, review, { gate });
     if (refusal && (!leftover || mergeUnderWay(db, orderId))) return refusal;
     const pid = start();
     if (pid === undefined) throw new Error("the merge process did not start");
     db.prepare(
-      "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by, operation_id, grant_id) VALUES (?, ?, ?, ?, 'waiting', ?, ?, ?)",
-    ).run(orderId, pid, startTime(pid) ?? null, now(), by, attribution?.operationId ?? null, attribution?.grantId ?? null);
+      "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by) VALUES (?, ?, ?, ?, 'waiting', ?)",
+    ).run(orderId, pid, startTime(pid) ?? null, now(), by);
     // The place in line is the order of asking, not of when the process gets to run. A slice lands without the line.
     if (!featureOf(db, orderId)) {
       joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid, merge: mergeClass(layered) });
@@ -188,7 +184,7 @@ export function addMerge(
 /** The orders whose merge was killed: its process is dead, and it did not remove its row. */
 export function deadMerges(db: Db): { orderId: string; slug: string; repo: string }[] {
   return db
-    .prepare("SELECT order_id AS orderId, slug, repo, pid, started FROM merges JOIN orders USING (order_id)")
+    .prepare("SELECT order_id AS orderId, slug, repo, pid, started FROM merges JOIN orders USING (order_id) WHERE asked_by IN ('owner', 'foreman')")
     .all()
     .filter((row) => !mergeLives(row.pid as number, row.started as string | null))
     .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string, repo: row.repo as string }));
@@ -207,13 +203,13 @@ export function restartMerge(
   // Read again under the write lock, so that of two callers only one starts a process.
   return transaction(db, () => {
     const row = db.prepare("SELECT pid, started, doing, asked_by, restarted FROM merges WHERE order_id = ?").get(orderId);
-    if (!row || mergeLives(row.pid as number, row.started as string | null)) return false;
+    if (!row || !isMerger(row.asked_by) || mergeLives(row.pid as number, row.started as string | null)) return false;
     if (row.restarted) {
       db.prepare("DELETE FROM merges WHERE order_id = ?").run(orderId);
       const reason = "merge: the merge process died, and so did the one started in its place";
-      return block(db, orderId, reason, fixStep(orderId, row.asked_by as Merger));
+      return block(db, orderId, reason, fixStep(orderId, row.asked_by));
     }
-    const pid = start(row.asked_by as Merger);
+    const pid = start(row.asked_by);
     if (pid === undefined) throw new Error("the merge process did not start");
     db.prepare("UPDATE merges SET pid = ?, started = ?, doing = 'waiting', restarted = ? WHERE order_id = ?")
       .run(pid, startTime(pid) ?? null, Number(row.doing === "checking"), orderId);
@@ -229,9 +225,9 @@ export function hasMerge(db: Db, orderId: string, pid: number): boolean {
   return Boolean(db.prepare("SELECT 1 FROM merges WHERE order_id = ? AND pid = ?").get(orderId, pid));
 }
 
-export function mergeRunner(db: Db, orderId: string, pid: number): { by: Merger; operationId: string | null; grantId: string | null } | undefined {
-  const row = db.prepare("SELECT asked_by, operation_id, grant_id FROM merges WHERE order_id = ? AND pid = ?").get(orderId, pid);
-  return row && { by: row.asked_by as Merger, operationId: row.operation_id as string | null, grantId: row.grant_id as string | null };
+export function mergeRunner(db: Db, orderId: string, pid: number): { by: Merger } | undefined {
+  const row = db.prepare("SELECT asked_by FROM merges WHERE order_id = ? AND pid = ?").get(orderId, pid);
+  return row && isMerger(row.asked_by) ? { by: row.asked_by } : undefined;
 }
 
 export function setMergeChecking(db: Db, orderId: string, pid: number) {

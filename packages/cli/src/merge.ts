@@ -24,7 +24,6 @@ import {
 import { landingRefusal } from "./delegated-hand-in.ts";
 import { firstPassOf } from "./landing-first-pass.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
-import { driverMergeAttributed } from "./driver-merge.ts";
 import { type LaneDefinitionDraft, operationProblem } from "./draft.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { isLineAssembly } from "./line-assembly.ts";
@@ -781,12 +780,6 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     // openDb waited for the asker's transaction, so a missing row means that the asker was killed before it committed.
     const runner = mergeRunner(db, orderId, process.pid);
     if (!runner || runner.by !== by) return log(`not merged: the merge of ${orderId} was not recorded for this asker`);
-    if (by === "driver") {
-      if (!driverMergeAttributed(db, repo, orderId, process.pid)) {
-        return log(`not merged: the driver merge of ${orderId} has inconsistent attribution`);
-      }
-      return log(`not merged: driver merge execution is not yet enabled`);
-    }
     const feature = featureOf(db, orderId);
     // One merge at a time for a repository, in the order they asked. Always this turn before the order's locks.
     // A slice runs no check, so it takes no turn: only the landings on its feature branch wait for each other.

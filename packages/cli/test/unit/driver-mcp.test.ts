@@ -5,10 +5,13 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, enterDriverMcp, guardedDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, enterDriverMcp, guardedDriverMcpHandler, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { leave, share, withSwitch } from "../../src/release-guard.ts";
 import { releasesDir, writeSelection, type Selection } from "../../src/release-state.ts";
-import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
+import { createOrder, createRequest, finishRequest, grantById, insertGrant, openDb, readSnapshot, type Db, type RequestRow } from "../../src/db.ts";
+import { driverFloor } from "../../src/driver-floor.ts";
+import { delegatedReport, driverGrantReport } from "../../src/delegated-report.ts";
+import { driverAuthority, issueDriverGrant } from "../../src/driver-grant.ts";
 import { driverArguments } from "../../src/driver.ts";
 
 test("driver MCP guards each relay and releases its startup guard", async () => {
@@ -132,8 +135,12 @@ test("MCP disables lazy fetch before project admission and keeps it disabled aft
   assert.equal(env.GIT_NO_LAZY_FETCH, "1");
 });
 
-test("floor reads only bound snapshots and checks pending patches without a writing backend", () => {
+test("floor reads only bound snapshots and checks pending patches without a writing backend", async () => {
   const root = mkdtempSync(join(tmpdir(), "driver-floor-read-"));
+  const previous = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  process.env.CHURN_STATE_DIR = join(root, "state");
+  process.env.CHURN_CONFIG_DIR = join(root, "config");
+  process.env.HC_SESSION = "floor-test";
   try {
     const path = join(root, "state.sqlite");
     const foreignPath = join(root, "foreign.sqlite");
@@ -141,7 +148,16 @@ test("floor reads only bound snapshots and checks pending patches without a writ
     const id = createOrder(db, { factory: "t", repo: root, slug: "patch", title: "patch", goal: "g", direct: true, definitionHash: "h" }).orderId;
     db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = ?").run(id);
     db.prepare("INSERT INTO home_patches (order_id, base_commit, patch_path, ready_at) VALUES (?, ?, ?, ?)").run(id, "base", "patch", "now");
-    createRequest(db, { repo: root, text: "request" });
+    const waiting = createOrder(db, { factory: "t", repo: root, slug: "waiting", title: "waiting", goal: "g", direct: true, definitionHash: "h" }).orderId;
+    db.prepare("UPDATE orders SET state = 'blocked', reason = ?, owner_action = ? WHERE order_id = ?")
+      .run("needs reply", JSON.stringify({ action: { kind: "reply" }, next: "reply" }), waiting);
+    const running = createOrder(db, { factory: "t", repo: root, slug: "running", title: "running", goal: "g", direct: true, definitionHash: "h" }).orderId;
+    db.prepare("INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at) VALUES (?, ?, 1, 'worker', '', 'running', '[]', 'now', 'now')").run("task", running);
+    const asked = createRequest(db, { repo: root, text: "question" });
+    const drafted = createRequest(db, { repo: root, text: "draft" });
+    for (const request of [asked, drafted]) db.prepare("UPDATE requests SET state = 'running' WHERE request_id = ?").run(request);
+    finishRequest(db, asked, { kind: "questions", questions: [{ question: "Which?", kind: "behavior" }] } as never);
+    finishRequest(db, drafted, { kind: "order", order: { title: "Draft", assumptions: ["one"], lane: "docs", lane_reason: "reason" } } as never);
     db.close();
     const project = { repo: realpathSync(root), id: "t", home: { path: root, commit: "base" } } as Parameters<typeof readDriverFloor>[0];
     const dirs = [{ db: path }, { db: foreignPath }] as Parameters<typeof readDriverFloor>[1];
@@ -154,12 +170,74 @@ test("floor reads only bound snapshots and checks pending patches without a writ
     assert.equal(checked, 1);
     assert.equal(floor.homePatches.length, 1);
     assert.equal((floor.homePatches[0] as { status: string }).status, "unverified");
+    for (const [log, expected] of [["", "pending"], [`commit\n${id}\n\0`, "applied"]] as const) {
+      const patches = readDriverFloor(project, dirs, (home, order, base) => patchStatus(home, order, base, () => log), new Set([path])).homePatches;
+      assert.deepEqual(patches.map((patch: any) => patch.status), expected === "applied" ? [] : [expected]);
+    }
+    const snapshot = openDb(path);
+    const output: string[] = [];
+    const original = console.log;
+    console.log = (line: string) => { output.push(line); };
+    try {
+      await driverFloor(root, {}, {
+        project: async () => project,
+        read: <T>(read: (database: Db) => T) => ({ found: [readSnapshot(snapshot, () => read(snapshot))], unread: [] }),
+      });
+    } finally { console.log = original; snapshot.close(); }
+    const cli = JSON.parse(output[0]!);
+    assert.deepEqual(cli.waiting, floor.waiting);
+    assert.deepEqual(cli.running, JSON.parse(JSON.stringify(floor.running)));
+    assert.deepEqual(cli.requests, floor.requests);
+    assert.equal(floor.waiting[0]!.order, waiting);
+    assert.deepEqual(floor.running[0], { order: running, title: "running", tasks: [{ n: 1, role: "worker", attempt: 0, startedAt: undefined }], foreman: null, merge: null });
+    assert.equal(floor.requests.length, 2);
+    assert.deepEqual(floor.requests.map((request: any) => [request.request, request.state, request.questions, request.draft]).find(([id]) => id === asked),
+      [asked, "asked", ["Which?"], undefined]);
+    assert.deepEqual(floor.requests.map((request: any) => [request.request, request.state, request.questions, request.draft]).find(([id]) => id === drafted),
+      [drafted, "drafted", undefined, { kind: "order", title: "Draft", assumptions: 1, lane: "docs", lane_reason: "reason" }]);
     assert.equal(patchStatus(project.home!, id, "base", () => ""), "pending");
     assert.equal(patchStatus(project.home!, id, "base", () => `commit\n${id}\n\0`), "applied");
     assert.equal(patchStatus(project.home!, id, "base", () => { throw new Error("unreadable"); }), "unverified");
     assert.equal(readDriverFloor(project, dirs, () => "applied", new Set([path])).homePatches.length, 0);
     assert.equal(driverFloorDigest(floor, true).repo, project.repo);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("detailed floor shows console and driver grants once in their own shapes", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "floor-grants-")));
+  const previous = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR, HC_SESSION: process.env.HC_SESSION };
+  process.env.CHURN_STATE_DIR = join(root, "state");
+  process.env.CHURN_CONFIG_DIR = join(root, "config");
+  process.env.HC_SESSION = "floor-grants";
+  const db = openDb(join(root, "db"));
+  try {
+    const driver = issueDriverGrant(db, driverAuthority({ repo: root, side: "work", account: "account", route: "route" }), "2099-01-01T00:00:00Z");
+    insertGrant(db, { ...grantById(db, driver.grantId)!, grantId: "console", route: "console" });
+    const expectedConsole = delegatedReport(db, root).grants.find((grant) => grant.grantId === "console");
+    const expectedDriver = driverGrantReport(db, root)[0];
+    const output: string[] = [];
+    const original = console.log;
+    console.log = (line: string) => { output.push(line); };
+    try {
+      await driverFloor(root, { details: true }, {
+        project: async () => ({ repo: root, id: "test", account: "account", config: { factories: [], accounts: {} } }) as unknown as Awaited<ReturnType<typeof import("../../src/driver-project.ts").driverProject>>,
+        read: <T>(read: (database: Db) => T) => ({ found: [readSnapshot(db, () => read(db))], unread: [] }),
+        evidence: async () => ({ trace: {}, history: {}, sources: {} }) as never,
+      });
+    } finally { console.log = original; }
+    assert.deepEqual(JSON.parse(output[0]!).delegation.grants, [expectedConsole, expectedDriver]);
+  } finally {
+    db.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("order resolution skips a version-zero shared store without migrating it", () => {
@@ -179,30 +257,6 @@ test("order resolution skips a version-zero shared store without migrating it", 
     assert.equal(after.prepare("SELECT version FROM schema_version").get()?.version, 0);
     assert.equal(after.prepare("SELECT name FROM sqlite_master WHERE name = 'orders'").get(), undefined);
     after.close();
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test("feature cancellation checks members in the selected store before dispatch", async () => {
-  const root = mkdtempSync(join(tmpdir(), "driver-cancel-store-"));
-  try {
-    const sharedPath = join(root, "shared.sqlite");
-    const projectPath = join(root, "project.sqlite");
-    const shared = openDb(sharedPath);
-    const projectDb = openDb(projectPath);
-    const make = (db: typeof shared, slug: string, repo: string) => createOrder(db, {
-      factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h",
-    }).orderId;
-    const primary = make(projectDb, "primary", root);
-    const member = make(projectDb, "member", tmpdir());
-    assert.equal(make(shared, "member", root), member);
-    const request = createRequest(projectDb, { repo: root, text: "feature" });
-    projectDb.prepare("INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(request, root, "feature", "main", "{}", "now", primary);
-    projectDb.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, ?)").run(member, request, "member");
-    shared.close(); projectDb.close();
-    const paths = (id: string) => id === member ? sharedPath : projectPath;
-    assert.equal(driverOrderOwnership(root, member, paths).repo, root);
-    assert.throws(() => driverCancelTargets(root, primary, paths), /outside/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

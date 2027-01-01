@@ -166,6 +166,10 @@ test("relay refuses merge without a dispatch or audit", async () => {
     const project = { repo: root } as Parameters<typeof createDriverMcpHandler>[0];
     let dispatches = 0;
     const handle = createDriverMcpHandler(project, { relay: () => { dispatches++; } });
+    const listed = JSON.parse((await handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })))!);
+    const relay = listed.result.tools.find((tool: { name: string }) => tool.name === "relay");
+    const operations = [...relay.description.matchAll(/(?:^|\. )([\w-]+): required /g)].map((match) => match[1]);
+    assert.deepEqual(operations, ["answer", "hand-in", "reply", "hold", "release", "retire-task"]);
     const args = { operation: "merge", id, key: "merge" };
     const response = JSON.parse((await handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "relay", arguments: args } })))!);
     const reason = "The driver's grant does not cover a merge; the owner merges.";

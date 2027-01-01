@@ -5,7 +5,8 @@ import { parseArgs } from "node:util";
 import { statePaths } from "@churn/journal";
 import { execFileSync } from "node:child_process";
 import { driverProject } from "./driver-project.ts";
-import { requestRevision, requestRows, cancelTargets, featureOf, hasOrder, orderById, orderRevision, openAsIs, openDb, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
+import { requestRevision, requestRows, featureOf, hasOrder, orderById, orderRevision, openAsIs, openDb, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
+import { compactFloor } from "./driver-floor.ts";
 import { roster as projectRoster } from "./roster.ts";
 import { dbDirs, firstOfEach, pathsOfOrder, pathsOfRequest } from "./state.ts";
 import { approveCommand, canonical } from "./project-home.ts";
@@ -26,7 +27,7 @@ export const cliOptions = {
   brief: { type: "string" }, order: { type: "string" }, repo: { type: "string" }, event: { type: "string" },
   json: { type: "boolean" }, title: { type: "string" }, "goal-file": { type: "string" },
   "text-file": { type: "string" }, file: { type: "string" }, slug: { type: "string" },
-  direct: { type: "boolean" }, foreman: { type: "boolean" }, driver: { type: "boolean" },
+  direct: { type: "boolean" }, foreman: { type: "boolean" },
   again: { type: "boolean" }, external: { type: "boolean" }, "assume-defaults": { type: "boolean" },
   after: { type: "string" }, key: { type: "string" }, "if-current": { type: "string" },
   until: { type: "string" }, reason: { type: "string" }, lane: { type: "string" }, id: { type: "string" },
@@ -116,20 +117,7 @@ export function readDriverFloor(project: Project, dirs = dbDirs(), status = patc
     if (result === "applied") return [];
     return [{ order: String(order.order_id), title: String(order.title), updatedAt: String(order.updated_at), command: approveCommand(project.repo), status: result }];
   });
-  const waiting = orders.filter((order) => (order.state === "open" || order.state === "blocked") && order.ownerAction)
-    .map((order) => ({ order: order.order_id, title: order.title, state: order.state, reason: order.reason, ownerAction: order.ownerAction, updatedAt: order.updated_at }));
-  const running = orders.flatMap((order) => {
-    const tasks = order.tasks.filter((task: any) => task.state === "running").map((task: any) => ({ n: task.n, role: task.role, attempt: task.attempts.length, startedAt: task.attempts.at(-1)?.started_at }));
-    return tasks.length || order.foreman || order.merge ? [{ order: order.order_id, title: order.title, tasks, foreman: order.foreman, merge: order.merge }] : [];
-  });
-  const open = requests.filter(({ state }) => state === "asked" || state === "drafted").map(({ requestId, state, origin, updatedAt, entries }) => {
-    const newest = entries.at(-1) as any;
-    const draft = newest?.order ?? newest?.feature;
-    return { request: requestId, state, origin, updatedAt,
-      ...(newest?.kind === "questions" ? { questions: newest.questions.map((q: any) => q.question) } : {}),
-      ...(draft ? { draft: { kind: newest.kind, title: draft.title, assumptions: draft.assumptions.length, ...(draft.lane === undefined ? {} : { lane: draft.lane, lane_reason: draft.lane_reason }) } } : {}) };
-  });
-  return { repo: project.repo, waiting, running, requests: open, homePatches };
+  return { repo: project.repo, ...compactFloor(orders, requests), homePatches };
 }
 
 type OrderRecord = {
@@ -183,19 +171,6 @@ export function driverOrderPath(id: string, dirs = dbDirs()): string {
     } finally { db.close(); }
   }
   throw new Error(`no work order ${id}`);
-}
-
-export function driverCancelTargets(repo: string, id: string, dbPath = driverOrderPath) {
-  const db = openDbForReading(dbPath(id));
-  try {
-    return readSnapshot(db, () => {
-      const targets = cancelTargets(db, id);
-      for (const target of targets.orders) {
-        if (realpathSync(orderById(db, target.orderId).repo) !== realpathSync(repo)) throw new Error("order is outside the bound project");
-      }
-      return targets;
-    });
-  } finally { db.close(); }
 }
 
 export function driverOrderOwnership(repo: string, id: string, dbPath = driverOrderPath) {

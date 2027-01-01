@@ -63,11 +63,11 @@ export async function driverFloor(
     const store = shared ?? found.find(({ path }) => path === canonical(own[1]!));
     const checksOf = await checksOfLandings(repo, found.flatMap(({ landings }) => landings));
     const now = new Date();
-    const reports = read((db) => ({
-      console: delegatedReport(db, repo, now, checksOf).grants.filter((grant) =>
-        !driverGrantReport(db, repo, now).some((driver) => driver.grantId === grant.grantId)),
-      driver: driverGrantReport(db, repo, now),
-    })).found;
+    const reports = read((db) => {
+      const driver = driverGrantReport(db, repo, now);
+      const excluded = new Set(driver.map((grant) => grant.grantId));
+      return { console: delegatedReport(db, repo, now, checksOf, excluded).grants, driver };
+    }).found;
     console.log(JSON.stringify({
       about,
       repo,
@@ -91,6 +91,10 @@ export async function driverFloor(
     return;
   }
 
+  console.log(JSON.stringify({ about, repo, ...compactFloor(orders, requests), homePatches }));
+}
+
+export function compactFloor(orders: any[], requests: RequestRow[]) {
   const waiting = orders
     .filter((order) => (order.state === "open" || order.state === "blocked") && order.ownerAction)
     .map(({ order_id, title, state, reason, ownerAction, updated_at }) => (
@@ -124,7 +128,7 @@ export async function driverFloor(
       };
     });
 
-  console.log(JSON.stringify({ about, repo, waiting, running, requests: open, homePatches }));
+  return { waiting, running, requests: open };
 }
 
 const busyTasks = (tasks: any[]) =>
