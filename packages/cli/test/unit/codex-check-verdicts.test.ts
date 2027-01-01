@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { attachRunning, CheckVerdicts, selectCheck } from "../../src/codex-worker-actions.ts";
+import { CheckVerdicts } from "../../src/codex-worker-actions.ts";
 import { CheckedTree, runSelectedCheck, withCheckedTree } from "../../src/check.ts";
 
 test("checked tree requires agreement across every check and observation", () => {
@@ -41,20 +41,15 @@ test("a check reports its checked tree after a wait, or unknown metadata", async
 
 test("an unchanged running repeat followed by an edit after completion starts one replacement", () => {
   let tree = "old";
-  let starts = 0;
   const checks = new CheckVerdicts(() => tree);
-  const invocation = { waiting: new Set<unknown>(), ids: new Set<unknown>() };
-  const running = new Map<unknown, typeof invocation>();
-  const call = (id: number) => selectCheck(checks, "a", id, () => { starts++; return invocation; }, () => attachRunning(invocation, id, running));
+  const call = (id: number) => checks.attach("a", id);
   const first = call(1);
-  assert.equal(call(2).selected.kind, "wait");
-  invocation.waiting.delete(2);
-  checks.finish("a", first.selected.pending, { output: "original", isError: false, tree }, [], true);
+  assert.equal(call(2).kind, "wait");
+  checks.finish("a", first.pending, { output: "original", isError: false, tree }, [], true);
   tree = "new";
   const replacement = call(3);
-  assert.equal(replacement.selected.kind, "start");
-  assert.equal(starts, 2);
-  const answer = checks.finish("a", replacement.selected.pending, { output: "replacement", isError: false, tree }, [3], false).get(3)!;
+  assert.equal(replacement.kind, "start");
+  const answer = checks.finish("a", replacement.pending, { output: "replacement", isError: false, tree }, [3], false).get(3)!;
   assert.match(answer.output, /earlier verdict was dropped.*files changed/);
   assert.match(answer.output, /replacement[\s\S]*Checked tree: new.*current/);
 });
@@ -62,52 +57,33 @@ test("an unchanged running repeat followed by an edit after completion starts on
 test("a failed attachment probe does not block replacement after an edit", () => {
   let tree = "old";
   let failProbe = false;
-  let starts = 0;
   const checks = new CheckVerdicts(() => { if (failProbe) throw new Error("probe failed"); return tree; });
-  const invocation = { waiting: new Set<unknown>(), ids: new Set<unknown>() };
-  const running = new Map<unknown, typeof invocation>();
-  const call = (id: number) => selectCheck(checks, "a", id, () => { starts++; return invocation; }, () => attachRunning(invocation, id, running));
+  const call = (id: number) => checks.attach("a", id);
   const first = call(1);
   failProbe = true;
-  assert.equal(call(2).selected.kind, "wait");
-  invocation.waiting.delete(2); // another running notice
+  assert.equal(call(2).kind, "wait");
   failProbe = false;
-  checks.finish("a", first.selected.pending, { output: "original", isError: false, tree }, [], true);
+  checks.finish("a", first.pending, { output: "original", isError: false, tree }, [], true);
   tree = "new";
   const replacement = call(3);
-  assert.equal(replacement.selected.kind, "start");
-  assert.equal(starts, 2);
-  const answer = checks.finish("a", replacement.selected.pending, { output: "replacement", isError: false, tree }, [3], false).get(3)!;
+  assert.equal(replacement.kind, "start");
+  const answer = checks.finish("a", replacement.pending, { output: "replacement", isError: false, tree }, [3], false).get(3)!;
   assert.match(answer.output, /earlier verdict was dropped.*files changed/);
   assert.match(answer.output, /replacement[\s\S]*Checked tree: new.*current/);
 });
 
-test("failed startup rolls back the pending request", () => {
-  const checks = new CheckVerdicts(() => "tree");
-  assert.throws(() => selectCheck(checks, "a", 1, () => { throw new Error("startup"); }, () => {}), /startup/);
-  assert.equal(selectCheck(checks, "a", 2, () => "started", () => {}).selected.kind, "start");
-});
-
 test("attachment survives another notice and an edit followed by a revert", () => {
   let tree = "old";
-  let starts = 0;
-  let cancellations = 0;
   const checks = new CheckVerdicts(() => tree);
-  const invocation = { waiting: new Set<unknown>(), ids: new Set<unknown>(), child: { kill: () => { cancellations++; } } };
-  const running = new Map<unknown, typeof invocation>();
-  const call = (id: number) => selectCheck(checks, "a", id, () => { starts++; return invocation; }, () => attachRunning(invocation, id, running));
+  const call = (id: number) => checks.attach("a", id);
   const first = call(1);
   tree = "new";
-  assert.equal(call(2).selected.kind, "wait");
-  invocation.waiting.delete(2); // another running notice
+  assert.equal(call(2).kind, "wait");
   tree = "old";
-  checks.finish("a", first.selected.pending, { output: "original", isError: false, tree: "old" }, [], true);
-  const answer = call(3).selected.verdict!;
+  checks.finish("a", first.pending, { output: "original", isError: false, tree: "old" }, [], true);
+  const answer = call(3).verdict!;
   assert.match(answer.output, /original[\s\S]*stale.*Call `churn_check` again/);
-  assert.equal(starts, 1);
-  assert.equal(cancellations, 0);
-  assert.equal(call(4).selected.kind, "start");
-  assert.equal(starts, 2);
+  assert.equal(call(4).kind, "start");
 });
 
 test("a completed stale verdict starts one replacement and retains its explanation across a notice", () => {
@@ -134,12 +110,6 @@ test("running repeats detect edits at attachment and delivery and consume the ve
     if (before) tree = "new";
     const repeat = checks.attach("a", 2);
     assert.equal(repeat.kind, "wait");
-    let cancellations = 0;
-    const invocation = { waiting: new Set<unknown>(), ids: new Set<unknown>(), child: { kill: () => { cancellations++; } } };
-    const running = new Map<unknown, typeof invocation>();
-    attachRunning(invocation, 2, running);
-    assert.equal(cancellations, 0);
-    assert.equal(running.get(2), invocation);
     tree = "new";
     const answer = checks.finish("a", first.pending, { output: "original", isError: false, tree: "old" }, [2], true).get(2)!;
     assert.match(answer.output, /original/);
@@ -170,5 +140,11 @@ test("unchanged repeats preserve passes and failures, and missing observations r
     tree = "same";
     const unknown = checks.finish("a", next.pending, { output: "mixed", isError: false }, [4], true).get(4)!;
     assert.match(unknown.output, /unknown or mixed.*unknown/);
+    const known = checks.attach("a", 5);
+    tree = undefined;
+    checks.attach("a", 6);
+    tree = "same";
+    const missing = checks.finish("a", known.pending, { output: "known", isError: false, tree: "same" }, [6], true).get(6)!;
+    assert.match(missing.output, /Checked tree: same.*Freshness unknown/);
   }
 });

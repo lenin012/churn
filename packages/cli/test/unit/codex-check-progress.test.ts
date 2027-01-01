@@ -35,7 +35,7 @@ function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => vo
   const advance = (ms: number) => { time += ms; for (const [id, timer] of timers) if (timer.at <= time) { timers.delete(id); timer.fn(); } };
   const text = (id: number) => answers.get(id)?.content[0].text as string | undefined;
   const finish = (index = 0, checked = "old") => { children[index]!.emit("message", { type: "checked-tree", tree: checked }); children[index]!.emit("close", 0); };
-  return { call, advance, text, finish, children, answers, server, edit: (value: string) => { tree = value; } };
+  return { call, advance, text, finish, children, answers, server, timerCount: () => timers.size };
 }
 
 test("the response deadline is independent of the configured interval", () => {
@@ -83,12 +83,35 @@ test("bounded progress, arbitration, output tail and eventual verdict share one 
 
 test("the deadline is armed before launch and cleared if launch fails", () => {
   let armed = 0;
-  const s = setup(undefined, (timers) => { armed = timers; throw new Error("launch failed"); });
+  let first = true;
+  const s = setup(undefined, (timers) => { armed = timers; if (first) { first = false; throw new Error("launch failed"); } });
   s.call(1);
   assert.equal(armed, 1);
   assert.match(s.text(1)!, /launch failed/);
+  assert.equal(s.timerCount(), 0);
+  s.call(2);
+  assert.equal(s.children.length, 1);
   s.advance(RESPONSE_MS);
   assert.match(s.text(1)!, /launch failed/);
+});
+
+test("matching calls have independent deadlines and share the original elapsed time", () => {
+  const s = setup();
+  s.call(1, { check: "unit" });
+  s.advance(20_000);
+  s.call(2, { check: "unit" });
+  s.call(3, { check: "rules" });
+  assert.match(s.text(3)!, /neither queued nor started/);
+  s.advance(35_000);
+  assert.match(s.text(1)!, /55 seconds elapsed/);
+  assert.equal(s.text(2), undefined);
+  s.advance(20_000);
+  assert.match(s.text(2)!, /75 seconds elapsed/);
+  assert.equal(s.children.length, 1);
+  s.finish();
+  s.call(4, { check: "unit" });
+  assert.match(s.text(4)!, /Verdict is current/);
+  assert.equal(s.children.length, 1);
 });
 
 test("runner bytes are forwarded separately from verdict diagnostics", async () => {
@@ -111,13 +134,27 @@ test("runner bytes are forwarded separately from verdict diagnostics", async () 
 test("cancellation holds the active slot until the child closes", () => {
   const s = setup();
   s.call(1);
+  s.call(4);
   s.server.receive(JSON.stringify({ method: "notifications/cancelled", params: { requestId: 1 } }));
+  assert.equal(s.text(1), undefined);
+  assert.match(s.text(4)!, /Check cancelled/);
+  assert.equal(s.timerCount(), 0);
   s.call(2);
   assert.match(s.text(2)!, /neither queued nor started.*cancelled child exits/);
   assert.equal(s.children.length, 1);
   s.finish();
   s.call(3);
   assert.equal(s.children.length, 2);
+});
+
+test("disconnect kills an active check after its progress response", () => {
+  const s = setup();
+  s.call(1);
+  s.advance(RESPONSE_MS);
+  let killed = false;
+  s.children[0]!.kill = () => { killed = true; };
+  s.server.disconnect();
+  assert.equal(killed, true);
 });
 
 test("cancelling a completed progress request does not cancel its shared check", () => {
@@ -220,16 +257,9 @@ test("a failed check's mutation diagnostic reaches the Codex verdict", async () 
   assert.equal(s.answers.get(1).isError, true);
 });
 
-test("fast verdict and freshness for attached and completed calls", () => {
+test("a fast verdict clears its deadline", () => {
   const fast = setup();
   fast.call(1); fast.finish(); fast.advance(RESPONSE_MS);
   assert.match(fast.text(1)!, /Verdict is current/);
-  const attached = setup();
-  attached.call(1); attached.advance(RESPONSE_MS); attached.edit("new"); attached.call(2); attached.finish();
-  assert.match(attached.text(2)!, /stale/);
-  const completed = setup();
-  completed.call(1); completed.advance(RESPONSE_MS); completed.finish(); completed.edit("new"); completed.call(2);
-  assert.equal(completed.children.length, 2);
-  completed.finish(1, "new");
-  assert.match(completed.text(2)!, /earlier verdict was dropped/);
+  assert.equal(fast.timerCount(), 0);
 });

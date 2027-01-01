@@ -12,14 +12,6 @@ import { CheckProgress, RESPONSE_MS } from "./codex-check-progress.ts";
 type Verdict = { output: string; isError: boolean; tree?: string };
 type Pending = { verdict?: Verdict; dropped: boolean; attachments: Map<unknown, string | undefined>; observations: (string | undefined)[] };
 
-export function attachRunning<T extends { waiting: Set<unknown>; ids: Set<unknown> }>(
-  invocation: T, id: unknown, running: Map<unknown, T>,
-) {
-  invocation.waiting.add(id);
-  invocation.ids.add(id);
-  running.set(id, invocation);
-}
-
 /** Repeat calls share a running invocation, but completed results are retained only for the tree they checked. */
 export class CheckVerdicts {
   private pending = new Map<string, Pending>();
@@ -31,15 +23,12 @@ export class CheckVerdicts {
     let dropped = false;
     if (pending?.verdict) {
       const current = this.tree();
-      if (pending.verdict.tree && pending.observations.some((observed) => observed !== undefined && observed !== pending!.verdict!.tree)) {
-        this.pending.delete(key);
-        return { kind: "result", pending, verdict: this.describe(pending, pending.verdict, current) };
-      } else if (pending.verdict.tree && current && pending.verdict.tree !== current) {
-        this.pending.delete(key);
+      const edited = pending.verdict.tree && pending.observations.some((observed) => observed !== undefined && observed !== pending!.verdict!.tree);
+      this.pending.delete(key);
+      if (!edited && pending.verdict.tree && current && pending.verdict.tree !== current) {
         pending = undefined;
         dropped = true;
       } else {
-        this.pending.delete(key);
         return { kind: "result", pending, verdict: this.describe(pending, pending.verdict, current) };
       }
     }
@@ -74,16 +63,6 @@ export class CheckVerdicts {
     }
     return { ...verdict, output: `${pending.dropped ? "The earlier verdict was dropped because the files changed.\n" : ""}${verdict.output}\nChecked tree: ${tree ?? "unknown or mixed"}. ${freshness}` };
   }
-}
-
-export function selectCheck<T>(verdicts: CheckVerdicts, key: string, id: unknown, start: () => T, wait: () => void) {
-  const selected = verdicts.attach(key, id);
-  if (selected.kind === "wait") wait();
-  if (selected.kind === "start") {
-    try { return { selected, invocation: start() }; }
-    catch (error) { verdicts.remove(key, selected.pending); throw error; }
-  }
-  return { selected };
 }
 
 export function serve(options?: {
@@ -145,12 +124,10 @@ const answer = options?.answer ?? ((message: object) => process.stdout.write(`${
 process.stdout.on("error", () => {});
 
 type Invocation = {
-  child: ChildProcess;
-  waiting: Set<unknown>;
-  ids: Set<unknown>;
+  child?: ChildProcess;
+  key?: string;
   chunks: Buffer[];
   owed: boolean;
-  result?: { output: string; isError: boolean };
   pending?: Pending;
   tree?: string;
   progress: CheckProgress;
@@ -159,20 +136,18 @@ type Invocation = {
   cancelled?: boolean;
 };
 const running = new Map<unknown, Invocation>();
-const checks = new Map<string, Invocation>();
 const verdicts = new CheckVerdicts(options?.observe ?? (() => filesTree(read("attempt.json").worktree, runDir)));
 const now = options?.now ?? Date.now;
 const setTimer = options?.setTimer ?? setTimeout;
 const clearTimer = options?.clearTimer ?? clearTimeout;
-let active: { key: string; invocation: Invocation } | undefined;
+let active: Invocation | undefined;
 const result = (id: unknown, output: string, isError: boolean) =>
   answer({ id, result: { content: [{ type: "text", text: output }], isError } });
 function deadline(invocation: Invocation, id: unknown, args: unknown) {
+  running.set(id, invocation);
   invocation.timers.set(id, setTimer(() => {
     invocation.timers.delete(id);
-    if (!invocation.waiting.delete(id)) return;
     running.delete(id);
-    invocation.ids.delete(id);
     invocation.owed = true;
     result(id, invocation.progress.render(now(), args), false);
   }, RESPONSE_MS));
@@ -187,9 +162,9 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
     const { worktree } = read("attempt.json");
     const args = commandOf(params.name, params.arguments, worktree);
     const key = params.name === "churn_check" ? JSON.stringify(args) : undefined;
-    if (key && active && (active.key !== key || active.invocation.cancelled)) {
-      const retry = active.invocation.cancelled ? "the cancelled child exits" : "collecting the original verdict";
-      result(id, `Check ${active.invocation.progress.name ?? active.invocation.description} is active. The requested check was neither queued nor started; retry after ${retry}.`, true);
+    if (key && active && (active.key !== key || active.cancelled)) {
+      const retry = active.cancelled ? "the cancelled child exits" : "collecting the original verdict";
+      result(id, `Check ${active.progress.name ?? active.description} is active. The requested check was neither queued nor started; retry after ${retry}.`, true);
       return;
     }
     const start = () => {
@@ -202,39 +177,29 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
       };
       return spawn(churn, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe", ...(key ? ["ipc" as const] : [])] });
     };
-    let initialTimer: ReturnType<typeof setTimeout> | undefined;
-    const progress = new CheckProgress(now());
-    let invocation!: Invocation;
-    const startCheck = () => {
-      initialTimer = setTimer(() => {
-        if (!invocation || !invocation.waiting.delete(id)) return;
-        invocation.timers.delete(id);
-        running.delete(id);
-        invocation.ids.delete(id);
-        invocation.owed = true;
-        result(id, progress.render(now(), params.arguments), false);
-      }, RESPONSE_MS);
-      try { return start(); } catch (error) { clearTimer(initialTimer); throw error; }
-    };
-    const decision = key === undefined ? undefined : selectCheck(verdicts, key, id, startCheck, () => {
-      const existing = checks.get(key);
-      if (existing) { attachRunning(existing, id, running); deadline(existing, id, params.arguments); }
-    });
-    const selected = decision?.selected;
+    const selected = key === undefined ? undefined : verdicts.attach(key, id);
     if (selected?.kind === "result") {
-      checks.delete(key!);
       result(id, selected.verdict!.output, selected.verdict!.isError);
       return;
     }
     if (selected?.kind === "wait") {
+      deadline(active!, id, params.arguments);
       return;
     }
-    const child = decision?.invocation ?? start();
-    invocation = { child, waiting: new Set([id]), ids: new Set([id]), chunks: [], owed: false, pending: selected?.pending,
-      progress, timers: new Map(), description: JSON.stringify(params.arguments ?? {}) };
+    const invocation: Invocation = { key, chunks: [], owed: false, pending: selected?.pending,
+      progress: new CheckProgress(now()), timers: new Map(), description: JSON.stringify(params.arguments ?? {}) };
     const current = invocation;
-    if (key) { checks.set(key, current); active = { key, invocation: current }; current.timers.set(id, initialTimer!); }
-    running.set(id, invocation);
+    if (key) { active = current; deadline(current, id, params.arguments); }
+    else running.set(id, current);
+    let child: ChildProcess;
+    try { child = start(); current.child = child; }
+    catch (error) {
+      clearDeadlines(current);
+      running.delete(id);
+      if (key && selected) verdicts.remove(key, selected.pending);
+      if (active === current) active = undefined;
+      throw error;
+    }
     for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk: Buffer) => { current.chunks.push(chunk); });
     child.on("error", () => invocation.chunks.push(Buffer.from("churn could not be run")));
     child.on("message", (message: any) => {
@@ -251,20 +216,17 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
       if (message?.type === "check-files-completed" && Number.isSafeInteger(message.count) && message.count >= 0) invocation.progress.completed = message.count;
     });
     child.on("close", (code) => {
+      const waiting = key ? [...invocation.timers.keys()] : [id].filter((request) => running.get(request) === invocation);
       clearDeadlines(invocation);
-      if (active?.invocation === invocation) active = undefined;
+      if (active === invocation) active = undefined;
       const output = Buffer.concat(invocation.chunks).toString();
       const answers = key && invocation.pending
-        ? verdicts.finish(key, invocation.pending, { output, isError: code !== 0, tree: invocation.tree }, [...invocation.waiting], invocation.owed)
+        ? verdicts.finish(key, invocation.pending, { output, isError: code !== 0, tree: invocation.tree }, waiting, invocation.owed)
         : undefined;
-      for (const waiting of invocation.waiting) {
-        const verdict = answers?.get(waiting);
-        result(waiting, verdict?.output ?? output, verdict?.isError ?? code !== 0);
-      }
-      for (const request of invocation.ids) running.delete(request);
-      if (key && checks.get(key) === invocation) {
-        if (invocation.owed && invocation.waiting.size === 0) invocation.result = { output, isError: code !== 0 };
-        else checks.delete(key);
+      for (const request of waiting) {
+        const verdict = answers?.get(request);
+        result(request, verdict?.output ?? output, verdict?.isError ?? code !== 0);
+        running.delete(request);
       }
     });
   } catch (error) {
@@ -284,17 +246,14 @@ function receive(line: string) {
     const invocation = running.get(params?.requestId);
     if (invocation) {
       invocation.cancelled = true;
-      for (const [key, check] of checks) if (check === invocation) {
-        checks.delete(key);
-        if (invocation.pending) verdicts.remove(key, invocation.pending);
-      }
-      invocation.child.kill("SIGTERM");
-      clearDeadlines(invocation);
-      for (const request of invocation.waiting) {
+      if (invocation.key && invocation.pending) verdicts.remove(invocation.key, invocation.pending);
+      invocation.child?.kill("SIGTERM");
+      const requests = invocation.key ? [...invocation.timers.keys()] : [params?.requestId];
+      for (const request of requests) {
         if (request !== params?.requestId) result(request, "Check cancelled.", true);
+        running.delete(request);
       }
-      for (const request of invocation.ids) running.delete(request);
-      invocation.waiting.clear();
+      clearDeadlines(invocation);
       invocation.owed = false;
     }
   }
@@ -316,8 +275,8 @@ function receive(line: string) {
 }
 function disconnect() {
   const invocations = new Set(running.values());
-  if (active) invocations.add(active.invocation);
-  for (const invocation of invocations) invocation.child.kill("SIGTERM");
+  if (active) invocations.add(active);
+  for (const invocation of invocations) invocation.child?.kill("SIGTERM");
   for (const invocation of invocations) clearDeadlines(invocation);
   running.clear();
 }
