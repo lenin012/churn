@@ -30,7 +30,7 @@ import { homeProblems } from "./project-home.ts";
 import { assertCutOwner, cutRelease } from "./release-cut.ts";
 import { enter, leave } from "./release-guard.ts";
 import { definitionInfo } from "./release-prepare.ts";
-import { schemaOf } from "./release-state.ts";
+import { installedReleases, schemaOf } from "./release-state.ts";
 import { update } from "./release-update.ts";
 import { validateDefinition } from "./validate-definition.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
@@ -54,6 +54,7 @@ const usage = `usage:
   churn hold <order id> [--until <order id>]
   churn release <order id>
   churn release cut <version>
+  churn releases
   churn cancel <order id> [--yes]
   churn retire-task <order id> <task number> --reason <text>
   churn wake <order id>
@@ -319,6 +320,10 @@ async function main() {
     await say(first, values["text-file"], values.key);
   } else if (command === "hold" && first && !second && values.until !== "") {
     await hold(first, values.until);
+  } else if (command === "releases" && positionals.length === 1 && !Object.keys(values).length) {
+    for (const release of installedReleases(resolve(statePaths(process.env).top))) {
+      console.log(`${release.current ? "*" : " "} ${release.version ?? "unversioned"} ${release.commit} ${release.id} ${release.takenAt}`);
+    }
   } else if (command === "release" && first === "cut" && second && positionals.length === 3 && !Object.keys(values).length) {
     await cutRelease(second);
   } else if (command === "release" && first && positionals.length === 2) {

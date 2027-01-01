@@ -35,6 +35,7 @@ async function back(top: string, restore: boolean) {
   });
   console.log(`left ${selection?.current.commit}, took ${current.commit}`);
   for (const path of restored) console.log(`restored ${path}`);
+  console.log("Git history and work stay in place.");
 }
 
 export async function forward(top: string, rev?: string, preview = false, ops = { prepareRelease, take, assertQuiet }) {
@@ -55,10 +56,10 @@ export async function forward(top: string, rev?: string, preview = false, ops = 
   mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
   const candidate = await ops.prepareRelease(top, source, commit);
   try {
-    await ops.take(top, candidate, source, selection);
+    await ops.take(top, { ...candidate, ...(name === "unversioned" ? {} : { version: name }) }, source, selection);
   } catch (error) {
     // It may be selected already, if only the shim could not be written.
-    if (!selectionText(top)?.includes(candidate.id)) {
+    if (readSelection(top)?.current.id !== candidate.id) {
       rmSync(runtimeDir(top, candidate.id), { recursive: true, force: true });
     }
     throw error;

@@ -8,7 +8,7 @@ import { statePaths } from "@churn/journal";
 import { migrations, openAsIs, schemaVersion } from "./db.ts";
 import { withSwitch } from "./release-guard.ts";
 import {
-  mainOf, readSelection, releasesDir, type RuntimeRelease, runtimeDir, schemaOf, type Selection, writeSelection,
+  inventoryOf, mainOf, readSelection, releasesDir, type RuntimeRelease, runtimeDir, schemaOf, type Selection, writeSelection,
 } from "./release-state.ts";
 import { writeShim } from "./start.ts";
 import { dbDirs } from "./state.ts";
@@ -113,12 +113,14 @@ export function take(
 To return to an earlier release, run \`churn update --rollback\``);
       }
     }
+    const current = { ...candidate, takenAt: new Date().toISOString() };
     const selection: Selection = {
       version: 1,
       source,
-      current: { ...candidate, takenAt: new Date().toISOString() },
+      current,
       previous: expected?.current ?? null,
       backup: await backUp(top),
+      inventory: [...inventoryOf(expected).filter(({ id }) => id !== current.id), current],
     };
     return publish(top, selection);
   });
@@ -201,18 +203,21 @@ since is lost`);
       if (databases.length) await writeSelection(top, { ...selection, restoring });
     }
     if (restoring.databases.length) {
+      console.log(`Restoring ${restoring.databases.join(", ")} will discard newer records in those databases.`);
       for (const { path, file, version } of restorable(top, selection.backup, previous, restoring.databases).files) {
         await restoreOne(file, path);
         const restored = checkedVersion(path);
         if (restored !== version) throw new Error(`${path} has schema version ${restored} after its restore, not ${version}`);
       }
     }
+    const selected = { ...previous, takenAt: new Date().toISOString() };
     return publish(top, {
       version: 1,
       source,
-      current: { ...previous, takenAt: new Date().toISOString() },
+      current: selected,
       previous: current,
       backup: restoring.saved,
+      inventory: [...inventoryOf(selection).filter(({ id }) => id !== selected.id), selected],
     });
   });
 }

@@ -14,6 +14,7 @@ export interface RuntimeRelease {
   commit: string;
   takenAt: string;
   schema: string[];
+  version?: string;
 }
 
 export interface Selection {
@@ -23,6 +24,7 @@ export interface Selection {
   previous: RuntimeRelease | null;
   /** A name under `releases/backups/`. */
   backup: string | null;
+  inventory?: RuntimeRelease[];
   /**
    * Set while a rollback copies `backup` over databases, named by their paths from the state folder. `saved` is the set
    * made of them just before.
@@ -42,8 +44,9 @@ export const schemaOf = (migrations: string[]) =>
 export const selectionFile = (top: string) => join(releasesDir(top), "current.json");
 
 const isRelease = (value: unknown) => {
-  const { id, commit, takenAt, schema } = (value ?? {}) as Partial<RuntimeRelease>;
+  const { id, commit, takenAt, schema, version } = (value ?? {}) as Partial<RuntimeRelease>;
   return [id, commit, takenAt].every((field) => typeof field === "string" && field !== "") &&
+    (version === undefined || (typeof version === "string" && version !== "")) &&
     Array.isArray(schema) && schema.every((entry) => typeof entry === "string");
 };
 
@@ -63,17 +66,32 @@ export function readSelection(top: string): Selection | undefined {
   } catch (error) {
     throw new Error(`${file} is not valid JSON: ${(error as Error).message}`);
   }
-  const { version, source, current, previous, backup, restoring } = selection;
+  const { version, source, current, previous, backup, restoring, inventory } = selection;
   if (version !== 1) throw new Error(`${file} has version ${JSON.stringify(version)}, and this Churn reads only 1`);
   if (
     typeof source !== "string" || !isRelease(current) || !(previous === null || isRelease(previous)) ||
     !(backup === null || typeof backup === "string") ||
+    !(inventory === undefined || (Array.isArray(inventory) && inventory.every(isRelease))) ||
     !(restoring === undefined || (typeof restoring?.saved === "string" && Array.isArray(restoring.databases) &&
       restoring.databases.every((path) => typeof path === "string")))
   ) {
     throw new Error(`${file} has a missing or wrong field`);
   }
   return selection as Selection;
+}
+
+/** Include legacy entries when a selection is next published. */
+export function inventoryOf(selection: Selection | undefined): RuntimeRelease[] {
+  if (!selection) return [];
+  return [...new Map([...(selection.inventory ?? []), selection.previous, selection.current]
+    .filter((release): release is RuntimeRelease => release !== null)
+    .map((release) => [release.id, release])).values()];
+}
+
+export function installedReleases(top: string) {
+  const selection = readSelection(top);
+  return inventoryOf(selection).filter(({ id }) => existsSync(mainOf(runtimeDir(top, id))))
+    .map((release) => ({ ...release, current: release.id === selection?.current.id }));
 }
 
 export function writeSelection(top: string, selection: Selection) {
