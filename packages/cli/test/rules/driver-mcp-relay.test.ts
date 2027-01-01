@@ -1,10 +1,13 @@
+// First, because the fixtures stand in for processes before anything of `src` loads.
+import { granted } from "./orders-31-45-fixtures.ts";
+import { commands } from "./no-process.ts";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDriverMcpHandler, readDriverOrder, relayDriver } from "../../src/driver-mcp.ts";
-import { createOrder, createRequest, finishRequest, grantOperations, holdOrder, openDb, orderRevision, requestRevision, requestRows } from "../../src/db.ts";
+import { addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, holdOrder, latestQualifyingReply, openDb, orderRevision, ownerHold, requestRevision, requestRows, setTerminal } from "../../src/db.ts";
 import { driverAuthority, issueDriverGrant, revokeDriverGrant } from "../../src/driver-grant.ts";
 import { statePaths } from "@churn/journal";
 import { holdDriver, releaseDriver } from "../../src/driver-relay.ts";
@@ -181,4 +184,83 @@ test("relay refuses merge without a dispatch or audit", async () => {
     assert.equal(db.prepare("SELECT count(*) AS n FROM test_line").get()!.n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM operations WHERE action = 'merge'").get()!.n, 0);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+/** `relayDriver` on the project of `granted`, under a driver grant, with its real wakes, stops and factory. */
+async function relaying(t: TestContext) {
+  const l = await granted(t);
+  const authority = driverAuthority(l.authority);
+  const grant = issueDriverGrant(l.db, authority, "2099-01-01T00:00:00Z");
+  type Deps = NonNullable<Parameters<typeof relayDriver>[3]>;
+  const deps: Deps = {
+    admit: (async () => ({ repo: l.repo, saved: false })) as Deps["admit"],
+    signIn: (async () => {}) as Deps["signIn"],
+    project: (async () => ({ repo: l.repo, authority })) as unknown as Deps["project"],
+    wakeInTurn: (async () => { throw new Error("unexpected wake"); }) as Deps["wakeInTurn"],
+  };
+  const project = { repo: l.repo } as Parameters<typeof createDriverMcpHandler>[0];
+  const call = (args: object, overrides = deps) => relayDriver(project, args as Parameters<typeof relayDriver>[1],
+    { request: () => l.paths, order: () => l.paths }, overrides);
+  commands.length = 0;
+  return { ...l, grant, call };
+}
+
+test("production relay refuses every action on a target of another project", async (t) => {
+  const l = await relaying(t);
+  const other = l.repository("other");
+  const order = l.order("foreign", { repo: other }).orderId;
+  const request = createRequest(l.db, { repo: other, text: "request", origin: "external" });
+  finishRequest(l.db, request, { kind: "questions", questions: [{ question: "Behavior?", kind: "behavior" }] } as never);
+  const records = () => [requestRows(l.db), orderRevision(l.db, order), grantOperations(l.db, l.grant.grantId), [...commands]];
+  const before = records();
+  const reached = () => { throw new Error("unexpected dependency"); };
+  type Deps = NonNullable<Parameters<typeof relayDriver>[3]>;
+  const untouched = { admit: reached, signIn: reached, project: reached, wakeInTurn: reached } as unknown as Deps;
+  for (const args of [
+    { operation: "answer", id: request, text: "answer" }, { operation: "hand-in", id: request },
+    { operation: "reply", id: order, text: "reply" }, { operation: "hold", id: order },
+    { operation: "release", id: order }, { operation: "retire-task", id: order, task: 1, reason: "reason" },
+  ]) {
+    await assert.rejects(l.call({ ...args, key: args.operation, revision: "rev" }, untouched), /outside the bound project/);
+  }
+  assert.deepEqual(records(), before);
+});
+
+test("production relay records a reply under the grant and wakes its order", async (t) => {
+  const l = await relaying(t);
+  const id = l.order("replied").orderId;
+  blockOrder(l.db, id, "waiting");
+  await l.call({ operation: "reply", id, key: "reply", revision: orderRevision(l.db, id)!, text: "Go on." });
+  const event = latestQualifyingReply(l.db, id)!;
+  const payload = JSON.parse(event.payload as string);
+  assert.deepEqual([payload.text, payload.delegated], ["Go on.", l.grant.grantId]);
+  assert.deepEqual(commands, [`wake-run ${id}`]);
+});
+
+test("production relay ends the attempts that its hold stops", async (t) => {
+  const l = await relaying(t);
+  const { orderId: id, eventId } = l.withTask("held");
+  const attempt = l.started(id, eventId);
+  setTerminal(l.db, attempt, "t9");
+  await l.call({ operation: "hold", id, key: "hold", revision: orderRevision(l.db, id)! });
+  assert.equal(ownerHold(l.db, id)?.by, "driver");
+  const stopped = l.db.prepare("SELECT result, ended_at FROM attempts WHERE attempt_id = ?").get(attempt)!;
+  assert.equal(stopped.result, "stopped");
+  assert.ok(stopped.ended_at);
+});
+
+test("production relay takes the review roles from the factory and wakes a retirement", async (t) => {
+  const l = await relaying(t);
+  const id = l.order("retiring").orderId;
+  addTask(l.db, id, { role: "reviewer", brief: "b", checks: [] });
+  addTask(l.db, id, { role: "implementer", brief: "b", checks: [] });
+  l.db.prepare("UPDATE tasks SET state = 'failed' WHERE order_id = ?").run(id);
+  const retire = (task: number) => l.call({
+    operation: "retire-task", id, key: `retire-${task}`, revision: orderRevision(l.db, id)!, task, reason: "Superseded.",
+  });
+  await assert.rejects(retire(1), /is a review/);
+  await retire(2);
+  const task = l.db.prepare("SELECT retired_by, retired_reason FROM tasks WHERE order_id = ? AND n = 2").get(id)!;
+  assert.deepEqual([task.retired_by, task.retired_reason], ["driver", "Superseded."]);
+  assert.deepEqual(commands, [`wake-run ${id}`]);
 });
