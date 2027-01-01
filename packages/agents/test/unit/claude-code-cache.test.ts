@@ -50,6 +50,74 @@ test("fresh and resumed launches of every role return Bash to the worktree after
   }
 });
 
+// Guards what the launch gives Claude Code. Only a provider's usage can show a cache hit.
+test("a later step, a continue and a report keep the cache inputs of the fresh launch", async () => {
+  const worker: Role = {
+    ...role,
+    name: "implementer",
+    kind: "implement",
+    permissions: { ...role.permissions, access: "write" },
+    guidance: [{ path: "AGENTS.md", text: "Write small code." }],
+    skills: [{ name: "style", files: { "SKILL.md": "Keep it short.\n" } }],
+    mcpServers: { docs: { command: "docs-server" } },
+    hooks: [{ format: "claude-code", path: ".factory/hooks", events: { Stop: [] } }],
+  };
+
+  for (const promptCacheTtl of [undefined, "5m", "1h"] as const) {
+    const { request, adapter } = sandbox({ ...worker, ...(promptCacheTtl && { promptCacheTtl }) });
+    const launch = async (given: typeof request) => {
+      const { argv, env, transcriptPath } = await adapter.prepare(given);
+      const read = (file: string) => readFileSync(join(given.runDir, file), "utf8");
+      const withoutRun = (text: string) => text.replaceAll(given.runDir, "<run>");
+      return {
+        argv,
+        env,
+        transcriptPath,
+        shape: argv.slice(0, -1).map(withoutRun),
+        message: argv.at(-1),
+        settings: JSON.parse(withoutRun(read("settings.json"))),
+        files: ["mcp.json", "instructions.md", "plugin/skills/style/SKILL.md"].map(read),
+      };
+    };
+
+    const fresh = await launch(request);
+    const unstarted = await launch({ ...request, message: "next" });
+    assert.ok(unstarted.argv.includes("--session-id"));
+    assert.equal(unstarted.message, fresh.message);
+
+    mkdirSync(dirname(fresh.transcriptPath!), { recursive: true });
+    writeFileSync(fresh.transcriptPath!, "");
+
+    const runDir = join(dirname(request.runDir), "implement-2");
+    const briefPath = join(runDir, "brief.md");
+    mkdirSync(runDir);
+    writeFileSync(briefPath, "# Run churn-1/implement/2\n");
+
+    for (const [given, opening] of [
+      [{ ...request, message: "continue" }, `You were stopped. Read the brief at ${request.briefPath} again`],
+      [{ ...request, message: "report" }, `You have not reported yet. Read ${request.briefPath} again`],
+      [{ ...request, message: "next", runDir, briefPath }, `Your next task is in the brief at ${briefPath}.`],
+    ] as const) {
+      const resumed = await launch(given);
+
+      assert.deepEqual(resumed.files, fresh.files);
+      assert.deepEqual(resumed.settings, fresh.settings);
+      assert.deepEqual(resumed.env, fresh.env);
+      assert.deepEqual(resumed.shape, fresh.shape.map((arg) => (arg === "--session-id" ? "--resume" : arg)));
+      assert.ok(resumed.message!.startsWith(opening), resumed.message);
+      assert.equal(resumed.settings.promptCacheTtl, promptCacheTtl);
+      assert.equal(resumed.settings.subagentPromptCacheTtl, promptCacheTtl);
+      for (const rule of ["Read(/<run>/brief.md)", "Read(/<run>/plugin/**)"]) {
+        assert.ok(resumed.settings.permissions.allow.includes(rule), rule);
+      }
+      if (given.runDir !== request.runDir) {
+        const written = readFileSync(join(given.runDir, "settings.json"), "utf8");
+        assert.ok(![...resumed.argv, written].some((text) => text.includes(request.runDir)));
+      }
+    }
+  }
+});
+
 test("a launch leaves out unused features, and a cache request changes only the two cache settings", async () => {
   const { request, adapter } = sandbox(role);
   const settings = () => JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8"));
