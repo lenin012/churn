@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { attachRunning, CheckVerdicts, selectCheck } from "../../src/codex-worker-actions.ts";
-import { CheckedTree, runWithCheckedTree, selectCheckedTree } from "../../src/check.ts";
+import { CheckedTree, runSelectedCheck, withCheckedTree } from "../../src/check.ts";
 
 test("checked tree requires agreement across every check and observation", () => {
   const stable = new CheckedTree();
@@ -23,16 +23,40 @@ test("a check reports its checked tree after a wait, or unknown metadata", async
   const checks = new CheckVerdicts(() => tree);
   const first = checks.attach("a", 1);
   const checked = new CheckedTree();
-  const selection = await selectCheckedTree(async () => ({ tree: tree!, picked: ["file"] }), async () => { tree = "new"; }, () => true);
   let used: string | undefined;
-  await runWithCheckedTree(checked, selection.tree, () => tree, async () => { used = selection.tree; });
+  let metadata: { type: "checked-tree"; tree?: string } | undefined;
+  await withCheckedTree(checked, async () => {
+    await runSelectedCheck(checked, async () => ({ tree: tree!, picked: ["file"] }), async () => { tree = "new"; },
+      () => true, () => tree, async (selection) => { used = selection.tree; });
+  }, async (message) => { metadata = message; });
   assert.equal(used, "new");
-  const answer = checks.finish("a", first.pending, { output: "passed", isError: false, tree: checked.value() }, [1], false).get(1)!;
+  assert.equal(metadata?.type, "checked-tree");
+  const answer = checks.finish("a", first.pending, { output: "passed", isError: false, tree: metadata?.tree }, [1], false).get(1)!;
   assert.match(answer.output, /Checked tree: new.*current/);
   const second = checks.attach("a", 2);
   const unknown = checks.finish("a", second.pending, { output: "failed", isError: true }, [2], false).get(2)!;
   assert.match(unknown.output, /unknown or mixed.*unknown/);
   assert.equal(unknown.isError, true);
+});
+
+test("an unchanged running repeat followed by an edit after completion starts one replacement", () => {
+  let tree = "old";
+  let starts = 0;
+  const checks = new CheckVerdicts(() => tree);
+  const invocation = { waiting: new Set<unknown>(), ids: new Set<unknown>() };
+  const running = new Map<unknown, typeof invocation>();
+  const call = (id: number) => selectCheck(checks, "a", id, () => { starts++; return invocation; }, () => attachRunning(invocation, id, running));
+  const first = call(1);
+  assert.equal(call(2).selected.kind, "wait");
+  invocation.waiting.delete(2);
+  checks.finish("a", first.selected.pending, { output: "original", isError: false, tree }, [], true);
+  tree = "new";
+  const replacement = call(3);
+  assert.equal(replacement.selected.kind, "start");
+  assert.equal(starts, 2);
+  const answer = checks.finish("a", replacement.selected.pending, { output: "replacement", isError: false, tree }, [3], false).get(3)!;
+  assert.match(answer.output, /earlier verdict was dropped.*files changed/);
+  assert.match(answer.output, /replacement[\s\S]*Checked tree: new.*current/);
 });
 
 test("failed startup rolls back the pending request", () => {

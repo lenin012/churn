@@ -40,6 +40,26 @@ export async function runWithCheckedTree<T>(checked: CheckedTree, tree: string, 
   return result;
 }
 
+export async function runSelectedCheck<T, R>(
+  checked: CheckedTree | undefined, look: () => Promise<{ tree: string; picked: T }>, wait: () => Promise<void>,
+  waits: (picked: T) => boolean, observe: () => string | undefined,
+  run: (selection: { tree: string; picked: T }) => Promise<R>,
+) {
+  const selection = await selectCheckedTree(look, wait, waits);
+  return checked ? runWithCheckedTree(checked, selection.tree, observe, () => run(selection)) : run(selection);
+}
+
+export async function withCheckedTree<T>(checked: CheckedTree, run: () => Promise<T>, send: (message: { type: "checked-tree"; tree?: string }) => Promise<void>) {
+  let completed = false;
+  try {
+    const result = await run();
+    completed = true;
+    return result;
+  } finally {
+    try { await send({ type: "checked-tree", tree: completed ? checked.value() : undefined }); } catch { /* Metadata must not change the verdict. */ }
+  }
+}
+
 export async function check(name?: string, files: string[] = []): Promise<void> {
   const { CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: checkEnv } = process.env;
   if (!runDir || !checkEnv) throw new Error("`churn check` works only inside an attempt");
@@ -67,11 +87,11 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
   const unlock = lock(join(runDir, "check.lock"));
   let turn: Awaited<ReturnType<typeof takeTurn>> | undefined;
   const checkedTree = new CheckedTree();
-  let completed = false;
   const observe = () => {
     try { return filesTree(record.worktree, runDir); } catch { return undefined; }
   };
   try {
+    await withCheckedTree(checkedTree, async () => {
     // Before anything runs, so that the attempt's end has the selection even when this call is cut off.
     if (name !== undefined && checks[0]!.runFiles && !changedOnly) {
       if (files.length) assertNamed(checks[0]!, record.worktree, filesTree(record.worktree, runDir), files);
@@ -96,8 +116,8 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       // With layered checks only a `full` check waits, and the `integration` of an implementer, and not one without a
       // file to run.
       const waits = check.level === "full" || changedOnly || (record.integrating && check.name !== "typecheck");
-      const { tree, picked } = await selectCheckedTree(look, wait,
-        (picked) => !!record.layered && !!waits && (!picked || picked.length > 0));
+      const { picked, results } = await runSelectedCheck(record.harness === "codex" ? checkedTree : undefined, look, wait,
+        (picked) => !!record.layered && !!waits && (!picked || picked.length > 0), observe, async ({ tree, picked }) => {
       // By tree, so that a run on other files leaves the log of a recorded pass.
       const logDir = join(runDir, "checks", tree.slice(0, 7));
       const checkIn = record.harness === "codex" && record.commandCheckInMinutes !== undefined
@@ -145,7 +165,9 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
         worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: true,
         onStart: turn?.onStart, checkIn,
       });
-      const results = record.harness === "codex" ? await runWithCheckedTree(checkedTree, tree, observe, run) : await run();
+      const results = await run();
+      return { picked, results };
+      });
       if (record.layered) {
         await turn?.release();
         turn = undefined;
@@ -167,14 +189,14 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       process.exitCode = 1;
       break;
     }
-    completed = true;
+    }, async (message) => {
+      if (record.harness === "codex" && process.connected && process.send) {
+        await new Promise<void>((resolve) => {
+          try { process.send!(message, () => resolve()); } catch { resolve(); }
+        });
+      }
+    });
   } finally {
-    if (record.harness === "codex" && process.connected && process.send) {
-      await new Promise<void>((resolve) => {
-        try { process.send!({ type: "checked-tree", tree: completed ? checkedTree.value() : undefined }, () => resolve()); }
-        catch { resolve(); }
-      });
-    }
     await turn?.release();
     unlock();
     db.close();
