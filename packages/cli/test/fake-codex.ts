@@ -144,6 +144,10 @@ function exec() {
     console.log(JSON.stringify({ type: "thread.started", thread_id: own.id }));
     if (fs.existsSync(at("calls.json"))) await useTools(JSON.parse(told("calls.json")));
     while (!fs.existsSync(at("go"))) wait();
+    if (fs.existsSync(at("write.json"))) {
+      const { file, content } = JSON.parse(told("write.json"));
+      fs.writeFileSync(file, content);
+    }
     own.write();
     console.log(JSON.stringify({ type: "turn.started" }));
     // The session is written, and the agent goes on while the file \`hold\` is there.

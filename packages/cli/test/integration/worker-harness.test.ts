@@ -199,7 +199,12 @@ if (argv[0] === "-p") {
     if (fs.existsSync(root + "/gate-" + slug)) return setTimeout(work, 50);
     const leave = fs.existsSync(root + "/leave-" + slug);
     if (leave) fs.writeFileSync("dirty", "half done\\n");
-    const text = leave ? "Stuck." : "The plan of " + slug + ".\\n" + (slug === "hand" ? "COMMIT: fix: finish inherited work\\n" : "") + "OUTCOME: done";
+    if (fs.existsSync(root + "/claude-write.json")) {
+      const { file, content } = JSON.parse(fs.readFileSync(root + "/claude-write.json"));
+      fs.writeFileSync(file, content);
+    }
+    const text = fs.existsSync(root + "/claude-report") ? fs.readFileSync(root + "/claude-report", "utf8") :
+      leave ? "Stuck." : "The plan of " + slug + ".\\n" + (slug === "hand" ? "COMMIT: fix: finish inherited work\\n" : "") + "OUTCOME: done";
     const dir = path.join(process.env.HOME, ".claude/projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
     fs.mkdirSync(dir, { recursive: true });
     const message = { id: "m", content: [{ type: "text", text }] };
@@ -274,8 +279,51 @@ const settled = (slug: string) =>
 /** One attempt of a direct start, run to its end. */
 async function attempt(role: string, slug: string) {
   const { terminal, runDir } = started(role, slug, "unused");
-  await finished(terminal);
-  return { record: json(runDir, "attempt.json"), brief: readFileSync(join(runDir, "brief.md"), "utf8") };
+  const done = await finished(terminal);
+  return { record: json(runDir, "attempt.json"), brief: readFileSync(join(runDir, "brief.md"), "utf8"), done };
+}
+
+for (const harness of ["claude-code", "codex"] as const) {
+  for (const [kind, subject] of [["valid", "feat(harness): record adapter work"], ["missing", undefined], ["malformed", "fix(): invalid"]] as const) {
+    test(`${harness} completion with a ${kind} subject`, options, async () => {
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, name), text);
+      writeFileSync(config, accounts);
+      writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
+      writeFileSync(fake("go"), "");
+      status([harness]);
+      if (harness === "codex") meter(10);
+      else usage(10);
+      const slug = `${harness}-${kind}`;
+      const write = harness === "codex" ? fake("write.json") : join(root, "claude-write.json");
+      const report = harness === "codex" ? fake("ending") : join(root, "claude-report");
+      const text = `Done.\n${subject === undefined ? "" : `COMMIT: ${subject}\n`}OUTCOME: done`;
+      writeFileSync(write, JSON.stringify({ file: "adapter-file", content: "adapter edit\n" }));
+      writeFileSync(report, harness === "codex" ? JSON.stringify({ last_agent_message: text }) : text);
+      try {
+        const base = git(repo, "rev-parse", "main");
+        const { record, done } = await attempt("implementer", slug);
+        const head = git(repo, "rev-parse", `churn/${slug}`);
+        assert.equal(readFileSync(join(record.worktree, "adapter-file"), "utf8"), "adapter edit\n");
+        if (kind === "valid") {
+          assert.equal(done.exit_code, 0);
+          assert.equal(git(repo, "log", "-1", "--format=%B", head),
+            `${subject}\n\nWork order ${slug}, attempt ${record.id}.`);
+          assert.notEqual(head, base);
+        } else {
+          assert.equal(done.exit_code, 1);
+          assert.equal(head, base);
+          assert.deepEqual(project("SELECT state FROM tasks WHERE order_id = ?", `t/${slug}`).map((row) => row.state), ["failed"]);
+          const events = project("SELECT payload FROM events WHERE order_id = ? AND kind = 'attempt_ended'", `t/${slug}`);
+          assert.match(JSON.parse(events[0].payload).error, /Report a conventional `COMMIT:` subject.*Retry with the changes already in the worktree/);
+          assert.deepEqual(project("SELECT * FROM proofs WHERE order_id = ?", `t/${slug}`), []);
+        }
+      } finally {
+        rmSync(write, { force: true });
+        rmSync(report, { force: true });
+        status(["claude-code"]);
+      }
+    });
+  }
 }
 
 test("a Claude hold alone keeps the choice, and the switch starts on Codex what it held", options, async () => {
