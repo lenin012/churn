@@ -254,3 +254,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0120](0120-enforce-the-codex-worker-launch-boundary.md) | A Codex worker starts only with a hook that Codex trusts and after the runner's setup, cannot reach the login file or another protected path through a link, a wildcard or a recursive read, and has only `churn_check` and `churn_rm` outside the sandbox | proposed |
 | [0121](0121-gate-codex-workers-on-recorded-allowance.md) | Codex workers start according to the allowance that their sessions recorded, with a hold at 95 % (0122 supersedes in part, that the roster and dashboard show no Codex hold) | proposed |
 | [0122](0122-switch-project-worker-harness.md) | Only the owner switches a whole project's future worker starts between each role's declared harness and its alternate harness on Codex | proposed |
+| [0123](0123-worker-command-check-ins.md) | Workers get an optional check-in when a check command runs long | proposed |

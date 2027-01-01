@@ -40,6 +40,8 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
 
   const factory = documents.find((d) => d.kind === "factory")!.data;
   const xchurn = factory["x-churn"];
+  if (xchurn.commandCheckInMinutes !== undefined && !Number.isFinite(xchurn.commandCheckInMinutes))
+    report("factory.yaml", "/x-churn/commandCheckInMinutes", "must be finite");
   const repository = { owner: factory.repositories[0].owner, name: factory.repositories[0].name };
   if (factory.codeForges?.length > 1 && factory.repositories[0].codeForge === undefined)
     report("factory.yaml", "/repositories/0", "codeForge is required when there is more than one code forge");
@@ -129,6 +131,7 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     ...(xchurn.generatedPaths && { generatedPaths: xchurn.generatedPaths }),
     curator: { mustAsk: xchurn.curator?.mustAsk ?? ["public_name", "breaking"], publicNames },
     checks: toChecks(xchurn.checks),
+    ...(xchurn.commandCheckInMinutes !== undefined && { commandCheckInMinutes: xchurn.commandCheckInMinutes }),
     // Only when declared, so that the hash of a definition without it does not change.
     ...(xchurn.layeredChecks && {
       layeredChecks: xchurn.layeredChecks.enabled

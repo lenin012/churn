@@ -14,6 +14,7 @@ export interface FactoryDefinition {
   generatedPaths?: string[]; // gitignore-style patterns; a first review lists these files, not their patches. Absent when not declared
   curator: CuratorRules;
   checks: Record<string, CheckSpec>;
+  commandCheckInMinutes?: number;
   layeredChecks?: { enabled: boolean; fullEveryMerges?: number }; // when enabled, every check has a level and fullEveryMerges is set
   roles: Record<string, Role>;
   foreman: string; // key in roles

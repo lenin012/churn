@@ -40,6 +40,7 @@
           }
         },
         "checks": { "$ref": "#/$defs/checks" },
+        "commandCheckInMinutes": { "type": "number", "exclusiveMinimum": 0 },
         "layeredChecks": {
           "type": "object",
           "required": ["enabled"],
