@@ -19,7 +19,7 @@ import { finishStop } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, pathsForNew, pathsOfOrder } from "./state.ts";
 
-const isSlug = /^[a-z0-9][a-z0-9_-]*$/;
+export const isSlug = /^[a-z0-9][a-z0-9_-]*$/;
 
 export const slugOf =(title: string) =>
   title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "order";

@@ -14,6 +14,7 @@ export interface LaunchRequest {
   fileDiffs?: { from: string; to: string; paths: string[] };
   churnPath: string; // absolute path of the `churn` executable
   actionsServer?: string; // absolute path of the module that serves the `churn` tools, where a harness needs them
+  isolated?: boolean; // this launch has a run identity and no order attempt
   account: Account; // only `env` may be used, for example to find the transcript folder
   home?: string; // real path of the project home, which the agent may not edit
   namesFilesOf?: ("unit" | "integration")[]; // an implementer's checks with files, for which it may name test files

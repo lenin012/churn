@@ -176,7 +176,7 @@ export function createCodexAdapter(env: NodeJS.ProcessEnv = process.env): LateSe
       const roots = [dirname(dirname(request.churnPath)), config, codexHome({ HOME: home, ...request.account.env })] as const;
       const [state, configDir, codex] = roots.map(real);
       const actions: HookRules["actions"] = {
-        check: role.kind === "review" ? false : role.kind === "implement" ? (request.namesFilesOf ?? []) : "any",
+        check: request.isolated || role.kind === "review" ? false : role.kind === "implement" ? (request.namesFilesOf ?? []) : "any",
         rm: access === "write",
       };
       const rules: HookRules = {
@@ -192,6 +192,7 @@ export function createCodexAdapter(env: NodeJS.ProcessEnv = process.env): LateSe
         allow: [...allow, ...diffs],
         deny,
         actions,
+        ...(request.isolated ? { isolatedRun: { id: request.runId, worktree } } : {}),
       };
       const { actionsServer } = request;
       const tools = actionsServer ? actionTools(actions) : [];

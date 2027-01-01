@@ -3,7 +3,7 @@
 export { attemptByEvent, type Claim, claimAttempt, type Claimed, type StartAllowance } from "./db/attempt-claims.ts";
 export {
   allowanceEndedBefore, addPiRun, attemptOrder, endedReview, failRun, finishAttempt, isLaunched, isStopped, latestReview,
-  markStopped, newestAttempt, newestPassedReport, newestPassedRun, orderTitle, type PiRun, recordResult, setAttemptGroup,
+  clearSetupGroup, markStopped, newestAttempt, newestPassedReport, newestPassedRun, orderTitle, type PiRun, recordResult, setAttemptGroup,
   setBaseCommit, setHeadCommit, setLaunched, setNotStarted, setPreTurn, setStarter, setTerminal, settleLost,
   settleNotStarted, settleRejected, settleStopped, settleUnbegun, stageReports, type StopCause, type Usage,
   pendingStops, unfinishedAttempts, earlierFindings, previousAttempt, reviewReport, reviewState, setLateSession, setSession,
@@ -47,6 +47,8 @@ export {
   setRestoredMetric, setRestoredUsage, usageToRestore,
 } from "./db/metrics.ts";
 export { migrations } from "./db/migrations.ts";
+export { reserveIsolatedRun, recheckIsolatedRun, startIsolatedRun, releaseIsolatedRun, isolatedCheckoutIntent,
+  isolatedLaunchState, isolatedDiagnostic, formatIsolatedRecovery } from "./db/isolated-runs.ts";
 export {
   type BlockCause, blockOrder, createOrder, foremanOrder, hasOrder, hasRecords, mergedCommit, type Order, orderById,
   orderFiles, orderOfAttempt, orderPin, orderRevision, ordersInLane, type OwnerAction, type OwnerStep, type Provenance,

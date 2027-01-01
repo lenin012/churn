@@ -15,10 +15,10 @@ import { assertAttemptAdmitted } from "./admission.ts";
 import { definitionAt, filesTree, passOrRun, pickFiles, readSelections, runCheck, shortEnvironment } from "./checks.ts";
 import { keepCodexMeter } from "./codex-meter.ts";
 import {
-  approveHomePatch, attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder,
+  approveHomePatch, attemptOrder, clearSetupGroup, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder,
   isLastTask, isStopped, laneDefinitionOf, lock,
   openDb, orderOfAttempt, orderTitle, proposeHomePatch, recordProof, recordResult, setAttemptGroup, setHeadCommit,
-  setLateSession, setPreTurn, settleNotStarted, workOf,
+  setLateSession, setPreTurn, settleNotStarted, workOf, recheckClaim, workerHarness,
 } from "./db.ts";
 import { boundOf, claimLaunch, currentAuthority, settleLaunch } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
@@ -29,8 +29,10 @@ import { orderGit } from "./order-git.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
 import { type Finding, readFindings } from "./review-findings.ts";
 import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
-import type { AdapterOf, AttemptRecord } from "./start.ts";
+import { loadFactory, type AdapterOf, type AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
+import { startAllowances } from "./worker-allowance.ts";
+import { onChosenHarness } from "./worker-harness.ts";
 import { takeTurn } from "./test-line.ts";
 import { transcriptReader, workerAdapter } from "./worker-adapter.ts";
 
@@ -46,7 +48,7 @@ const LAST_STATUS_MS = Number(process.env.CHURN_LAST_STATUS_MS) || 500;
 const REPORT_QUIET_MS = Number(process.env.CHURN_REPORT_QUIET_MS) || 60_000;
 const REPORT_POLL_MS = Math.min(1_000, REPORT_QUIET_MS / 10);
 
-type AgentEnd = {
+export type AgentEnd = {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   timedOut: boolean;
@@ -62,6 +64,8 @@ type AgentEnd = {
   failure?: string;
   /** Another wrapper has taken this attempt's launch, so this one records nothing. */
   duplicate?: true;
+  /** The caller refused admission immediately before spawn. */
+  admissionRefused?: true;
   /** Set if the agent was ended because it had reported, then stayed quiet while hc showed no status. */
   endReason?: "transcript_quiet";
   /** Set if a late-bound agent ran and no session of it is recorded. */
@@ -83,10 +87,23 @@ export function settlementReport(message: string | undefined, review: AttemptRec
 }
 
 /** What the wrapper of a late-bound start does with the agent's stdout. */
-type LateBinding = {
+export type LateBinding = {
   announced: (line: string, env: NodeJS.ProcessEnv) => AnnouncedSession | undefined;
   keepSession: (session: AnnouncedSession) => Promise<void>;
 };
+
+export function lateSessionBinding(
+  adapter: ReturnType<AdapterOf>,
+  keepSession: (session: AnnouncedSession) => Promise<void>,
+): LateBinding {
+  return {
+    announced: (line, env) => {
+      const session = "announcedSession" in adapter ? adapter.announcedSession(line, env) : undefined;
+      return session?.sessionId && isAbsolute(session.transcriptPath) ? session : undefined;
+    },
+    keepSession,
+  };
+}
 
 const atPrompt = (prompt: string | undefined) => (prompt ? `, while it waited at a startup prompt (${prompt})` : "");
 const closedEarly = (prompt: string | undefined, did = "began a turn") =>
@@ -174,14 +191,17 @@ const groupSignal = (group: number) => (signal: NodeJS.Signals) => {
  * begun while that is so at a prompt or a closed terminal, and `null` when the prompt goes or a turn turns out to have
  * begun. `grouped` is told the agent's process group as soon as there is one.
  */
-async function runAgent(
+export async function runAgent(
   record: AttemptRecord,
   runDir: string,
   hc: HcDriver,
   note: (reason: string | null) => void,
   grouped: (group: number) => void,
+  setupFinished: (group: number) => void,
   claim: () => Promise<boolean>,
+  admit: () => Promise<boolean>,
   late?: LateBinding,
+  cancellation?: AbortSignal,
 ): Promise<AgentEnd> {
   // Before any secret is read.
   await assertAttemptAdmitted(record);
@@ -210,6 +230,30 @@ async function runAgent(
     env.CHURN_ATTEMPT = runDir;
     env.CHURN_CHECK_ENV = checkEnv;
   }
+  return executeRoleProcess({ record, runId: record.id, runDir, hc, note, grouped, setupFinished, claim, admit, late, config, env, checkEnv, cancellation });
+}
+
+export async function executeRoleProcess({ record, runId, runDir, hc, note, grouped, setupFinished = () => {}, claim, admit, late, config, env, checkEnv, cancellation,
+  spawnAgent = spawn, signalForGroup = groupSignal, runSetup = runCheck, confirmHook = confirmCodexHook }: {
+  record: Pick<AttemptRecord, "argv" | "harness" | "limits" | "sessionId" | "transcriptPath" | "transcriptOffset" | "review" | "worktree" | "setup" | "account" | "secrets">;
+  runId: string;
+  runDir: string;
+  hc: HcDriver;
+  note: (reason: string | null) => void;
+  grouped: (group: number) => void;
+  setupFinished?: (group: number) => void;
+  claim: () => Promise<boolean>;
+  admit: () => Promise<boolean>;
+  late?: LateBinding;
+  config: Awaited<ReturnType<typeof loadUserConfig>>;
+  env: NodeJS.ProcessEnv;
+  checkEnv: string;
+  cancellation?: AbortSignal;
+  spawnAgent?: typeof spawn;
+  signalForGroup?: typeof groupSignal;
+  runSetup?: typeof runCheck;
+  confirmHook?: typeof confirmCodexHook;
+}): Promise<AgentEnd> {
   /** The file that this wrapper wrote for them. */
   let handedOver: string | undefined;
 
@@ -329,12 +373,14 @@ async function runAgent(
     }
   };
   let failure: string | undefined;
+  let boundSession = false;
   /** Says whether this line ends the search for the agent's session. */
   const bind = async (line: string) => {
     const session = late!.announced(line, env);
     if (!session) return false;
     try {
       await late!.keepSession(session);
+      boundSession = true;
     } catch (error) {
       failure = `the announced session could not be recorded: ${(error as NodeJS.ErrnoException).code ?? "unknown error"}`;
       console.error(failure);
@@ -345,15 +391,20 @@ async function runAgent(
     if (alive) watchReport(session.transcriptPath).catch((error: Error) => console.error(error.message));
     return true;
   };
-  process.on("SIGHUP", close);
-  process.on("SIGTERM", close);
+  if (cancellation) {
+    cancellation.addEventListener("abort", close);
+    if (cancellation.aborted) close();
+  } else {
+    process.on("SIGHUP", close);
+    process.on("SIGTERM", close);
+  }
 
   try {
     if (process.env.HC_TERMINAL_ID) {
       // Watched from before the agent starts, so that the start of its first turn is not missed.
       let ready = () => {};
       const watched = new Promise<void>((resolve) => (ready = resolve));
-      watchStatus(hc, record.id, watching.signal, observe, ready).catch((error: Error) => console.error(error.message));
+      watchStatus(hc, runId, watching.signal, observe, ready).catch((error: Error) => console.error(error.message));
       await Promise.race([watched, wait(WATCH_LIMIT_MS)]);
     }
     const unrun = () => ({ exitCode: null, signal: null, timedOut, worked, closed, preTurn: true });
@@ -364,7 +415,7 @@ async function runAgent(
       if (record.sessionId !== undefined) return { ...unrun(), duplicate: true };
       // Found once, so that the binary that is asked is the one that runs.
       program = executable(program!, env.PATH);
-      await confirmCodexHook({
+      await confirmHook({
         codex: program,
         argv: record.argv,
         env,
@@ -379,24 +430,28 @@ async function runAgent(
       const prepared = shortEnvironment(checkEnvironment(config, record));
       // Without a listener of the wrapper's, the command's own would end the wrapper.
       const interrupt = () => signalGroup("SIGINT");
-      process.on("SIGINT", interrupt);
+      if (!cancellation) process.on("SIGINT", interrupt);
       // A closed terminal fails the writes of the commands' output.
       for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
       for (const [i, run] of setup.entries()) {
         const log = join(runDir, "setup", `${i + 1}.log`);
         const command = { name: "setup", run, timeoutMinutes: record.limits.minutes, required: true };
-        const { passed } = await runCheck(command, record.worktree, log, prepared, {
+        let setupGroup: number | undefined;
+        const { passed } = await runSetup(command, record.worktree, log, prepared, {
           whole: true,
           onStart: (group) => {
+            setupGroup = group;
             grouped(group);
-            signalGroup = groupSignal(group);
+            signalGroup = signalForGroup(group);
+            if (closed || timedOut) end();
           },
         });
         signalGroup = () => {};
+        if (setupGroup !== undefined) setupFinished(setupGroup);
         if (closed || timedOut) return unrun();
         if (!passed) throw new Error(`setup command ${i + 1} of ${setup.length} failed; its log is ${log}`);
       }
-      process.off("SIGINT", interrupt);
+      if (!cancellation) process.off("SIGINT", interrupt);
     }
     if (!(await claim())) return { ...unrun(), duplicate: true };
     // The claim reads the config, during which the terminal may be closed.
@@ -406,15 +461,20 @@ async function runAgent(
       handedOver = codexCheckEnvFile(runDir);
       writeFileSync(handedOver, checkEnv, { mode: 0o600 });
     }
+    if (!(await admit())) return { ...unrun(), admissionRefused: true };
+    if (closed || timedOut) return unrun();
     // Its own process group, so that the agent and what it starts can be ended together.
     spawned = true;
-    const agent = spawn(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : "inherit", detached: true });
+    const agent = spawnAgent(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : "inherit", detached: true });
     await once(agent, "spawn");
     grouped(agent.pid!);
-    signalGroup = groupSignal(agent.pid!);
+    signalGroup = signalForGroup(agent.pid!);
+    if (closed || timedOut) end();
     // The terminal signals only this process's group, so pass its signals on.
-    process.on("SIGWINCH", () => signalGroup("SIGWINCH"));
-    process.on("SIGINT", () => signalGroup("SIGINT"));
+    if (!cancellation) {
+      process.on("SIGWINCH", () => signalGroup("SIGWINCH"));
+      process.on("SIGINT", () => signalGroup("SIGINT"));
+    }
     alive = true;
     if (record.transcriptPath) {
       watchReport(record.transcriptPath).catch((error: Error) => console.error(error.message));
@@ -442,7 +502,7 @@ async function runAgent(
       await Promise.race([relayed, wait(WATCH_LIMIT_MS)]);
       agent.stdout!.destroy();
     }
-    const unannounced = (late && record.sessionId === undefined) || undefined;
+    const unannounced = (late && !boundSession) || undefined;
     return { ...ended, worked, prompt, preTurn: looked || noted, failure, unannounced };
   } finally {
     alive = false;
@@ -453,11 +513,14 @@ async function runAgent(
     watching.abort();
     // The agent is gone, and its work is still to be recorded, so SIGHUP and SIGTERM no longer end anything. The new
     // listener goes on before the old one comes off, so that no signal finds none.
-    for (const signal of ["SIGHUP", "SIGTERM"] as const) {
-      process.on(signal, () => {});
-      process.off(signal, close);
+    if (cancellation) cancellation.removeEventListener("abort", close);
+    else {
+      for (const signal of ["SIGHUP", "SIGTERM"] as const) {
+        process.on(signal, () => {});
+        process.off(signal, close);
+      }
+      for (const signal of ["SIGWINCH", "SIGINT"]) process.removeAllListeners(signal);
     }
-    for (const signal of ["SIGWINCH", "SIGINT"]) process.removeAllListeners(signal);
     // A closed terminal fails the writes of the checks' output, which must not end the wrapper either.
     for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   }
@@ -495,6 +558,44 @@ function changedLines(worktree: string, base: string): number {
     if (file) lines += lineCount(join(worktree, file));
   }
   return lines;
+}
+
+/** Reads a completed role's observations without settling an order or running checks. */
+export async function observeRoleSettlement(
+  record: Pick<AttemptRecord, "harness" | "transcriptPath" | "transcriptOffset" | "review" | "worktree" | "base" | "limits">,
+  ended: AgentEnd,
+  startedAt: string,
+  { read = transcriptReader, changed = changedLines, observeAllowance = async () => {} }: {
+    read?: typeof transcriptReader;
+    changed?: typeof changedLines;
+    observeAllowance?: () => Promise<void>;
+  } = {},
+) {
+  const direction = record.transcriptPath
+    ? await read(record.harness)?.settlement(record.transcriptPath, record.transcriptOffset)
+    : undefined;
+  await observeAllowance();
+  const { report, feedback } = settlementReport(direction?.lastMessage, record.review);
+  const lines = changed(record.worktree, record.base);
+  const worked = ended.worked || ended.endReason !== undefined || Boolean(direction?.apiError) ||
+    direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
+  const notStarted = ended.unannounced || (!worked && ended.preTurn) ? unbegun(ended, record.limits.minutes) : undefined;
+  let result = notStarted ? "not_started" : ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
+  if (result === "reported" && record.limits.diffLines !== undefined && lines > record.limits.diffLines) result = "over_diff";
+  const { commit, ...said } = report ?? {};
+  const summary = {
+    result,
+    ...said,
+    ...(direction?.apiError && { summary: "The session ended on an API error." }),
+    denied: direction?.denied ?? [],
+    changedLines: lines,
+    exitCode: ended.exitCode,
+    signal: ended.signal,
+    ...(ended.endReason && { endReason: ended.endReason }),
+    startedAt,
+    endedAt: new Date().toISOString(),
+  };
+  return { direction, feedback, commit, notStarted, result, summary };
 }
 
 /** Commits the work and records a proof of each check against that commit. */
@@ -622,6 +723,7 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
   };
   const note = (reason: string | null) => keep((db) => setPreTurn(db, record.id, reason));
   const grouped = (group: number) => keep((db) => setAttemptGroup(db, record.id, group));
+  const setupFinished = (group: number) => withDb((db) => clearSetupGroup(db, record.id, process.env.HC_TERMINAL_ID ?? null, group));
   // Taken right before the agent is spawned. Work that is not delegated has nothing to take.
   const claim = async () => {
     // A bound session says that the agent of this launch has run.
@@ -636,64 +738,48 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
       db.close();
     }
   };
-  const lateBinding = (): LateBinding => {
-    const adapter = adapterOf(record.harness!);
-    return {
-      announced: (line, env) => {
-        const session = "announcedSession" in adapter ? adapter.announcedSession(line, env) : undefined;
-        return session?.sessionId && isAbsolute(session.transcriptPath) ? session : undefined;
-      },
+  const admit = async () => {
+    const db = openDb(paths.db);
+    try {
+      const factory = onChosenHarness(await loadFactory(record.repo, record.homeCommit, { wt: false, lane: orderOfAttempt(db, record.id).lane }),
+        workerHarness(db, record.repo)?.harness);
+      const allowance = (await startAllowances(factory, record.repo, paths.top, [record.role]))[record.role];
+      const refusal = allowance && recheckClaim(db, record.id, allowance, process.env.HC_TERMINAL_ID ?? null);
+      if (!refusal) return true;
+      console.error(`did not start ${record.id}: ${refusal}`);
+      await wakeQueued(db, paths, { except: [orderOfAttempt(db, record.id).orderId] });
+      return false;
+    } finally {
+      db.close();
+    }
+  };
+  const lateBinding = (): LateBinding =>
+    lateSessionBinding(adapterOf(record.harness!),
       // The file first: it is what a reconcile completes the row from.
-      keepSession: async ({ sessionId, transcriptPath }) => {
+      async ({ sessionId, transcriptPath }) => {
         const bound = { ...record, sessionId, transcriptPath };
         await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(bound, null, 2)}\n`);
         Object.assign(record, bound);
         keep((db) => setLateSession(db, record.id, { sessionId, transcriptPath }));
-      },
-    };
-  };
+      });
   let ungranted = false;
   const late = record.lateSession ? lateBinding() : undefined;
-  const ended = await runAgent(record, runDir, hc, note, grouped, claim, late).catch((error: Error): AgentEnd => {
+  const ended = await runAgent(record, runDir, hc, note, grouped, setupFinished, claim, admit, late).catch((error: Error): AgentEnd => {
     ungranted = error instanceof DelegationError;
     console.error(error.message);
     const failure = startFailure(error);
     return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, preTurn: true, failure };
   });
-  if (ended.duplicate) {
-    console.error(`the agent of ${record.id} has been launched already`);
+  if (ended.duplicate || ended.admissionRefused) {
+    if (ended.duplicate) console.error(`the agent of ${record.id} has been launched already`);
     await hc.close();
     process.exitCode = 1;
     return;
   }
 
-  const direction = record.transcriptPath
-    ? await transcriptReader(record.harness)?.settlement(record.transcriptPath, record.transcriptOffset)
-    : undefined;
-  // Before the attempt is settled, so that the wake that follows sees the reading.
-  await keepCodexMeter(paths.top, record);
-  const { report, feedback } = settlementReport(direction?.lastMessage, record.review);
-  const changed = changedLines(record.worktree, record.base);
-  const worked = ended.worked || ended.endReason !== undefined || Boolean(direction?.apiError) ||
-    direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
-  const notStarted = ended.unannounced || (!worked && ended.preTurn) ? unbegun(ended, record.limits.minutes) : undefined;
-  let result = notStarted ? "not_started" : ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
-  if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
-
-  const { commit, ...said } = report ?? {};
-  const summary = {
-    result,
-    ...said,
-    // The error's own text is not repeated: it is the provider's, not the worker's.
-    ...(direction?.apiError && { summary: "The session ended on an API error." }),
-    denied: direction?.denied ?? [],
-    changedLines: changed,
-    exitCode: ended.exitCode,
-    signal: ended.signal,
-    ...(ended.endReason && { endReason: ended.endReason }),
-    startedAt,
-    endedAt: new Date().toISOString(),
-  };
+  // Before the attempt is settled, so that the wake that follows sees the allowance reading.
+  const { direction, feedback, commit, notStarted, result, summary } = await observeRoleSettlement(record, ended, startedAt,
+    { observeAllowance: () => keepCodexMeter(paths.top, record) });
   const db = openDb(paths.db);
   // In case the write of the row failed while the agent ran.
   const { sessionId, transcriptPath } = record;

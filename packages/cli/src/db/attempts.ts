@@ -128,6 +128,12 @@ export function setAttemptGroup(db: Db, attemptId: string, group: number) {
   ).run(group, startTime(group) ?? null, attemptId);
 }
 
+/** Forget only the setup process that this terminal has observed exit. */
+export function clearSetupGroup(db: Db, attemptId: string, terminal: string | null, group: number) {
+  db.prepare("UPDATE attempts SET group_pid = NULL, group_started = NULL WHERE attempt_id = ? AND result = 'running' AND terminal IS ? AND group_pid = ?")
+    .run(attemptId, terminal, group);
+}
+
 /**
  * Keeps in the summary of a running attempt why its agent, as far as is known, has not begun a turn, so that a lost
  * wrapper leaves that behind. `null` takes it back.

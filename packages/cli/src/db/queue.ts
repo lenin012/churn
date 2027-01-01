@@ -12,16 +12,16 @@ import { runtimeWait } from "./runtime-waits.ts";
  * Ends an attempt that was claimed but not launched, without spending a retry, and queues its start again for its event
  * in its old place, if the order is open and has no start queued. Says whether it ended it.
  */
-export function putBack(db: Db, attemptId: string, reason: string, key: string | null): boolean {
+export function putBack(db: Db, attemptId: string, reason: string, key: string | null, terminal: string | null = null): boolean {
   return transaction(db, () => {
     const row = db
       .prepare(
         `SELECT attempts.order_id, n, note, attempts.event_id, COALESCE(queued_at, started_at) AS queued_at, orders.state
          FROM attempts JOIN tasks USING (task_id) JOIN orders ON orders.order_id = attempts.order_id
          JOIN events ON events.event_id = attempts.event_id
-         WHERE attempt_id = ? AND result = 'running' AND terminal IS NULL AND group_pid IS NULL`,
+         WHERE attempt_id = ? AND result = 'running' AND terminal IS ? AND group_pid IS NULL`,
       )
-      .get(attemptId);
+      .get(attemptId, terminal);
     if (!row) return false;
     setNotStarted(db, attemptId, reason);
     // An event starts one attempt, so this one gives it up.
@@ -40,11 +40,15 @@ export function putBack(db: Db, attemptId: string, reason: string, key: string |
  * Checks the allowance again before a claimed attempt is launched, and puts it back if it refuses. The attempt itself
  * does not count against slow. Returns why it refuses, also for an attempt that cannot be put back.
  */
-export function recheckClaim(db: Db, attemptId: string, allowance: StartAllowance): string | undefined {
+export function recheckClaim(db: Db, attemptId: string, allowance: StartAllowance, terminal: string | null = null): string | undefined {
   return transaction(db, () => {
     const { order_id, task_id } = db.prepare("SELECT order_id, task_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
     const reason = allowanceRefusal(db, order_id as string, allowance, task_id as string);
-    if (reason) putBack(db, attemptId, reason, allowance.key);
+    if (reason && !putBack(db, attemptId, reason, allowance.key, terminal) && terminal !== null) {
+      const direct = db.prepare(`SELECT 1 FROM attempts WHERE attempt_id = ? AND result = 'running'
+        AND terminal = ? AND group_pid IS NULL AND event_id IS NULL AND direct = 1`).get(attemptId, terminal);
+      if (direct) setNotStarted(db, attemptId, reason);
+    }
     return reason;
   });
 }
@@ -94,7 +98,7 @@ export function claimTask(
     const queued = db.prepare("SELECT n, queued_at FROM queued_starts WHERE order_id = ?").get(claim.orderId);
     // The foreman does what a refusal allows, so this one tells it to stop rather than block the order.
     if (queued && !claim.fromQueue) return refused(`task ${queued.n} already waits for a free worker and starts by itself. Stop now.`);
-    const busy = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state = 'running'").get()!;
+    const busy = db.prepare("SELECT (SELECT COUNT(*) FROM tasks WHERE state = 'running') + (SELECT COUNT(*) FROM isolated_runs WHERE state != 'released') AS n").get()!;
     const allowance = claim.allowance?.[role];
     const wait = runtimeWait(db, order.repo);
     const why = wait ? waitMessage(wait) : allowanceRefusal(db, claim.orderId, allowance);
@@ -184,7 +188,7 @@ export function queuedCandidates(db: Db): QueuedCandidate[] {
 /** The factory of each running task. */
 export function runningFactories(db: Db): string[] {
   return db
-    .prepare("SELECT factory FROM tasks JOIN orders USING (order_id) WHERE tasks.state = 'running'")
+    .prepare("SELECT factory FROM tasks JOIN orders USING (order_id) WHERE tasks.state = 'running' UNION ALL SELECT factory FROM isolated_runs WHERE state != 'released'")
     .all()
     .map((row) => row.factory as string);
 }

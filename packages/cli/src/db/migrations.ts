@@ -797,4 +797,20 @@ export const migrations = [
    CREATE TRIGGER hold_coverage_on_order AFTER INSERT ON orders BEGIN
      INSERT INTO hold_coverage VALUES (NEW.order_id, NEW.created_at);
    END;`,
+  `CREATE TABLE isolated_runs (
+     run_id TEXT PRIMARY KEY,
+     factory TEXT NOT NULL,
+     repo TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('reserved', 'running', 'released')),
+     created_at TEXT NOT NULL,
+     released_at TEXT
+   );`,
+  `CREATE TABLE isolated_run_lifecycle (
+     run_id TEXT PRIMARY KEY REFERENCES isolated_runs,
+     owner_pid INTEGER NOT NULL,
+     owner_started TEXT NOT NULL,
+     checkout TEXT,
+     launch_state TEXT NOT NULL CHECK (launch_state IN ('never', 'pending', 'exited')),
+     diagnostic TEXT
+   );`,
 ];

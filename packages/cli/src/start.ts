@@ -269,11 +269,13 @@ export function attemptBriefSections(sections: BriefSections, harness: string, c
 }
 
 /** The adapter of the role, after checking that its agent may work in the repository. */
-async function trustedAdapter(
+export async function trustedAdapter(
   { definition, config }: Factory, roleName: string, repo: string, adapterOf: AdapterOf = workerAdapter,
+  effectiveRole?: FactoryDefinition["roles"][string],
 ) {
-  const role = Object.hasOwn(definition.roles, roleName) ? definition.roles[roleName]! : undefined;
+  const role = Object.hasOwn(definition.roles, roleName) ? effectiveRole ?? definition.roles[roleName]! : undefined;
   if (!role) throw new Error(`unknown role "${roleName}"; the roles are: ${Object.keys(definition.roles).join(", ")}`);
+  if (role.name !== roleName) throw new Error(`effective role does not match "${roleName}"`);
   if (roleName === definition.foreman) {
     throw new Error(`"${roleName}" is the foreman: it is not started as a worker. Hand it work with \`churn order\` or \`churn say\`.`);
   }
@@ -300,6 +302,32 @@ async function trustedAdapter(
     throw new Error(`${repo} is not trusted. Run \`cd ${quoted(repo)} && ${env}claude\`, accept the trust dialog, and start again.`);
   }
   return { role, account, adapter };
+}
+
+/** Render the trusted effective role for the checkout that will actually run it. */
+export async function prepareRoleLaunch(
+  factory: Factory,
+  trusted: Awaited<ReturnType<typeof trustedAdapter>>,
+  request: Omit<LaunchRequest, "role" | "account" | "sessionId">,
+  sessionId?: string,
+) {
+  factory.assertAccount(request.worktree);
+  const asked = { ...request, role: trusted.role, account: trusted.account };
+  if ("announcedSession" in trusted.adapter) return trusted.adapter.prepare(asked);
+  if (sessionId === undefined) throw new Error("a session is required for this adapter");
+  return trusted.adapter.prepare({ ...asked, sessionId });
+}
+
+/** Prepare an isolated launch with a caller-owned run identity and a fresh session. */
+export async function prepareFreshRoleLaunch(
+  factory: Factory,
+  trusted: Awaited<ReturnType<typeof trustedAdapter>>,
+  request: Omit<LaunchRequest, "role" | "account" | "sessionId" | "runId">,
+  identity: () => { runId: string; sessionId: string },
+) {
+  const { runId, sessionId } = identity();
+  const launch = await prepareRoleLaunch(factory, trusted, { ...request, runId, isolated: true }, sessionId);
+  return { runId, sessionId: "announcedSession" in trusted.adapter ? undefined : sessionId, launch };
 }
 
 export interface ClaimedAttempt {
@@ -395,7 +423,8 @@ export async function launchAttempt(
     if (wait) throw new RuntimeUpdatePending(waitMessage(wait));
   };
   try {
-    const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo, adapterOf);
+    const trusted = await trustedAdapter(factory, attempt.role, repo, adapterOf);
+    const { role, adapter } = trusted;
     const reviewing = role.name === reviewRole(definition);
     const current = orderOfAttempt(db, id);
     const { orderId, goal } = current;
@@ -572,9 +601,8 @@ export async function launchAttempt(
       ? selected.filter((name) => checks.some((check) => check.name === name))
       : [];
     const fileDiffs = listed ?? omitted;
-    const asked: Omit<LaunchRequest, "sessionId"> = {
+    const asked: Omit<LaunchRequest, "role" | "account" | "sessionId"> = {
       runId: id,
-      role,
       worktree: worktree.path,
       repo,
       runDir,
@@ -582,7 +610,6 @@ export async function launchAttempt(
       message: session?.resumes ? "next" : "start",
       churnPath: paths.churn,
       actionsServer: fileURLToPath(new URL("./codex-worker-actions.ts", import.meta.url)),
-      account,
       home: factory.home,
       namesFilesOf: named.length ? named : undefined,
       // A file with its own diff in the brief has no command.
@@ -592,9 +619,7 @@ export async function launchAttempt(
         paths: fileDiffs.files.filter((file) => file.diff === undefined).map((file) => file.path),
       },
     };
-    const launch = "announcedSession" in adapter
-      ? await adapter.prepare(asked)
-      : await adapter.prepare({ ...asked, sessionId: session!.sessionId });
+    const launch = await prepareRoleLaunch(factory, trusted, asked, session?.sessionId);
     const record: AttemptRecord = {
       id,
       role: role.name,

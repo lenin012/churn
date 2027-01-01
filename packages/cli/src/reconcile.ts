@@ -18,6 +18,7 @@ import { loadFactory } from "./start.ts";
 import { lostReading, settleRejection } from "./rejection.ts";
 import { keepCodexMeter } from "./codex-meter.ts";
 import { endGroup, sweepLines } from "./test-line.ts";
+import { recoverIsolatedReservations } from "./worker-allowance.ts";
 
 /**
  * Ends the attempts that no terminal runs any more and wakes their orders, wakes the orders whose wake after a merge
@@ -64,7 +65,7 @@ export async function reconcile(
   // Only here, because what follows with `unhandled` wakes all that a cleared wait held back.
   if (unhandled) await resume(db, paths);
   await reconcileFullChecks(db, paths);
-  let freed = false;
+  let freed = await recoverIsolatedReservations(db, paths);
   for (const { attemptId } of pendingStops(db)) {
     if (await finishStop(db, hc, paths, attemptId, { fill: false })) freed = true;
   }

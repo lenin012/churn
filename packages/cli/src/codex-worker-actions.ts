@@ -5,9 +5,10 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { actionTools, codexCheckEnvFile, type HookRules } from "@churn/agents";
+import { actionTools, codexCheckEnvFile, judge, type HookRules } from "@churn/agents";
 import { filesTree } from "./checks.ts";
 import { CheckProgress, RESPONSE_MS } from "./codex-check-progress.ts";
+import { rmInWorktree } from "./rm.ts";
 
 type Verdict = { output: string; isError: boolean; tree?: string };
 type Pending = { verdict?: Verdict; dropped: boolean; attachments: Map<unknown, string | undefined>; observations: (string | undefined)[] };
@@ -74,7 +75,11 @@ export function serve(options?: {
 
 const [churn, runDir] = process.argv.slice(2) as [string, string];
 const read = options?.read ?? ((name: string) => JSON.parse(readFileSync(join(runDir, name), "utf8")));
-const { actions }: HookRules = read("codex-rules.json");
+const rules: HookRules = read("codex-rules.json");
+const { actions, isolatedRun } = rules;
+if (isolatedRun && (!isolatedRun.id || !isolatedRun.worktree || isolatedRun.worktree !== rules.worktree)) {
+  throw new Error("invalid isolated run identity or checkout");
+}
 
 const text = { type: "string" };
 const tools: Record<string, { description: string; inputSchema: object }> = {
@@ -91,7 +96,7 @@ const tools: Record<string, { description: string; inputSchema: object }> = {
     inputSchema: { type: "object", properties: { path: text }, required: ["path"], additionalProperties: false },
   },
 };
-const allowed = actionTools(actions);
+const allowed = actionTools(isolatedRun ? { ...actions, check: false, rm: actions.rm && rules.access === "write" } : actions);
 
 /** A name that cannot be taken for an option. */
 const isName = (value: unknown): value is string => typeof value === "string" && value !== "" && !value.startsWith("-");
@@ -136,7 +141,7 @@ type Invocation = {
   cancelled?: boolean;
 };
 const running = new Map<unknown, Invocation>();
-const verdicts = new CheckVerdicts(options?.observe ?? (() => filesTree(read("attempt.json").worktree, runDir)));
+const verdicts = new CheckVerdicts(options?.observe ?? (() => filesTree(isolatedRun?.worktree ?? read("attempt.json").worktree, runDir)));
 const now = options?.now ?? Date.now;
 const setTimer = options?.setTimer ?? setTimeout;
 const clearTimer = options?.clearTimer ?? clearTimeout;
@@ -159,8 +164,20 @@ function clearDeadlines(invocation: Invocation) {
 
 function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
   try {
-    const { worktree } = read("attempt.json");
+    const worktree = isolatedRun?.worktree ?? read("attempt.json").worktree;
     const args = commandOf(params.name, params.arguments, worktree);
+    if (isolatedRun) {
+      const path = args[1]!;
+      if (/[\r\n]/.test(path)) throw new Error("invalid file path");
+      const problem = judge(rules, { tool_name: "apply_patch", cwd: worktree,
+        tool_input: { command: `*** Begin Patch\n*** Delete File: ${path}\n*** End Patch` } });
+      if (problem) throw new Error(problem);
+      void rmInWorktree(path, worktree, async () => {}).then(
+        () => result(id, `removed ${path}`, false),
+        (error: Error) => result(id, error.message, true),
+      );
+      return;
+    }
     const key = params.name === "churn_check" ? JSON.stringify(args) : undefined;
     if (key && active && (active.key !== key || active.cancelled)) {
       const retry = active.cancelled ? "the cancelled child exits" : "collecting the original verdict";

@@ -9,7 +9,7 @@ import { evaluateAllowance, readAllowance, refreshAllowance } from "./allowance.
 import { CODEX_FRESH_MINUTES, codexMeter, type CodexVerdict, evaluateCodexMeter } from "./codex-meter.ts";
 import {
   type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, runtimeWait, type StartAllowance,
-  workerHarness,
+  workerHarness, releaseIsolatedRun, formatIsolatedRecovery,
 } from "./db.ts";
 import { type Factory, loadFactory } from "./start.ts";
 import { onChosenHarness } from "./worker-harness.ts";
@@ -28,6 +28,42 @@ export function reasonOf(provider: "Claude" | "Codex", verdict: AllowanceVerdict
   const { window, model, until } = verdict;
   const reset = until === null ? "whose reset time is unknown" : `which resets at ${until}`;
   return `${state}: the ${window}${model === null ? "" : ` ${model}`} window, ${reset}${slow}`;
+}
+
+/** Release capacity and give the ordinary queue its next turn. */
+export async function releaseIsolatedAndWake(db: Db, paths: StatePaths, id: string, wake?: typeof import("./detach.ts").wakeQueued) {
+  if (!releaseIsolatedRun(db, id)) return false;
+  const wakeQueued = wake ?? (await import("./detach.ts")).wakeQueued;
+  await wakeQueued(db, paths);
+  return true;
+}
+
+/** Recover capacity only when the owner is gone and no launch can still be running. */
+export async function recoverIsolatedReservations(db: Db, paths: StatePaths, options: {
+  ownerGone?: (pid: number) => boolean;
+  wake?: typeof import("./detach.ts").wakeQueued;
+  report?: (message: string) => void;
+} = {}): Promise<boolean> {
+  const ownerGone = options.ownerGone ?? ((pid: number) => {
+    try { process.kill(pid, 0); return false; } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  });
+  const rows = db.prepare(`SELECT r.run_id, l.owner_pid, l.owner_started, l.launch_state
+    FROM isolated_runs r JOIN isolated_run_lifecycle l ON l.run_id = r.run_id
+    WHERE r.state != 'released'`).all();
+  let freed = false;
+  for (const row of rows) {
+    if (typeof row.owner_pid !== "number" || row.owner_pid <= 0 || typeof row.owner_started !== "string" || !row.owner_started ||
+      (row.launch_state !== "never" && row.launch_state !== "exited") || !ownerGone(row.owner_pid)) continue;
+    const id = row.run_id as string;
+    const message = formatIsolatedRecovery(db, id, { pid: row.owner_pid, started: row.owner_started, status: "gone" });
+    if (await releaseIsolatedAndWake(db, paths, id, options.wake)) {
+      freed = true;
+      (options.report ?? console.error)(message);
+    }
+  }
+  return freed;
 }
 
 /** Why the role of an order cannot start while the project runs its workers on Codex. */

@@ -56,15 +56,21 @@ export interface StartAllowance {
  * `except` is a task that does not count. Call inside a transaction.
  */
 export function allowanceRefusal(db: Db, orderId: string, allowance: StartAllowance | undefined, except?: string): string | undefined {
+  const factory = db.prepare("SELECT factory FROM orders WHERE order_id = ?").get(orderId)?.factory as string;
+  return factoryAllowanceRefusal(db, factory, allowance, { task: except });
+}
+
+export function factoryAllowanceRefusal(db: Db, factory: string, allowance: StartAllowance | undefined, except: { task?: string; run?: string } = {}): string | undefined {
   if (allowance?.level === "hold") return allowance.reason;
   if (allowance?.level !== "slow") return;
   const busy = db
     .prepare(
       `SELECT 1 FROM tasks JOIN orders USING (order_id)
        WHERE tasks.state = 'running' AND task_id IS NOT ?
-         AND factory = (SELECT factory FROM orders WHERE order_id = ?)`,
+         AND factory = ?
+       UNION ALL SELECT 1 FROM isolated_runs WHERE factory = ? AND state != 'released' AND run_id IS NOT ?`,
     )
-    .get(except ?? null, orderId);
+    .get(except.task ?? null, factory, factory, except.run ?? null);
   return busy ? allowance.reason : undefined;
 }
 

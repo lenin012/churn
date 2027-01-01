@@ -8,7 +8,11 @@ export async function rm(path: string): Promise<void> {
   const runDir = process.env.CHURN_ATTEMPT;
   if (!runDir) throw new Error("`churn rm` works only inside an attempt");
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
-  const worktree = realpathSync(record.worktree);
+  await rmInWorktree(path, record.worktree, () => assertAttemptAdmitted(record));
+}
+
+export async function rmInWorktree(path: string, root: string, admit: () => Promise<void>): Promise<void> {
+  const worktree = realpathSync(root);
   const refuse = (why: string): never => {
     throw new Error(`cannot remove ${path}: ${why}`);
   };
@@ -27,7 +31,7 @@ export async function rm(path: string): Promise<void> {
     refuse("it is a link that leads outside the worktree");
   }
 
-  await assertAttemptAdmitted(record);
+  await admit();
   unlinkSync(file);
   console.log(`removed ${relative(worktree, file)}`);
 }
