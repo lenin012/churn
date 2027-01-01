@@ -68,22 +68,6 @@
   ],
   "items": [
     {
-      "id": "foreman-session-limit",
-      "title": "A foreman's session does not outgrow its model",
-      "stage": "later",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "1 to 2 h",
-      "summary": "Estimate: 1 to 2 h. A foreman keeps one session for the whole order and every wake adds to it. On 2027-01-01 two long orders stopped with \"foreman failed: the model stopped with reason length\": the driver's MCP server order and the skill evaluation, the second after about 36 wakes and a session file of 2.5 MB. Each time the driver renamed the session file aside and sent a recap by hand. To build: before a wake would pass the model's limit, the foreman starts a fresh session from the order's records, and the owner is not asked.",
-      "detail": "Why it is here: An order that splits its steps, which is the advice for a step that fails, is the order most likely to overflow. The block names no fix that an owner can run. Why this estimate: One change where the foreman's wake is built, with a rules test on a session over the limit. The wake prompt already carries the order's tasks.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "large-feature-route",
       "title": "A large feature goes through design, build and integration in turn",
       "stage": "later",
@@ -134,12 +118,12 @@
     {
       "id": "relay-grant-limits",
       "title": "The driver's relay keeps the grant's limits",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "1 to 2 h",
       "summary": "Estimate: 1 to 2 h. From the code review of 2027-01-01. A Hand in through the relay (`packages/cli/src/driver-relay.ts`) passes any lane and does not look at defaults the curator took; the console grant refuses both. To build: the relay hands in only on the draft's own lane and refuses a draft with taken defaults the owner has not confirmed, by one rule that both routes call; a replay of a committed action whose wake did not run does the wake, and a failed start is not shown as alive; an action outside the grant's stored actions is refused; one test for each refusal and routing of the relay. The decisions are taken: an explicit lane override is refused, and keys committed before the fix stay replay-only.",
-      "detail": "Why it is here: Until it lands, the driver's grant (ADR 0132) is wider than the owner chose: the lane decides which gates apply. It must land before the grant's first live use. Why this estimate: The plan has five slices, all in the driver's relay and grant files, with rules tests. State: The owner moved it back to the backlog on 2027-01-01 before it started. The order `churn/enforce-driver-grant-limits-and-recover` is drafted and handed in, has no task yet and is held, not cancelled. To go on, run `churn release` on the order; it then waits for `churn/remove-unused-driver-merge-code-and-shar` to land.",
+      "detail": "Why it is here: Until it lands, the driver's grant (ADR 0132) is wider than the owner chose: the lane decides which gates apply. It must land before the grant's first live use. Why this estimate: The plan has five slices, all in the driver's relay and grant files, with rules tests. State: Running since 2027-01-01. The driver released the held order `churn/enforce-driver-grant-limits-and-recover` under the owner's delegation, as one of the fixes a rollout needs.",
       "sources": [
         {
           "label": "Backlog",
