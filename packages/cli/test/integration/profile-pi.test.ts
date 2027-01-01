@@ -225,6 +225,14 @@ test("an account's MCP servers change nothing for pi",{ timeout: TEST_LIMIT_MS }
     const runs = seen();
     assert.equal(runs.length, 3);
     for (const { args } of runs) assert.ok(args.includes("--no-mcp"), args.join(" "));
+    // Each foreman wake has a new session ID, which also names its session folder.
+    const foreman = runs[0]!.args;
+    const value = (flag: string) => foreman[foreman.indexOf(flag) + 1]!;
+    const id = value("--session-id");
+    assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(value("--session-dir"), join(paths().order("mcp"), "foreman", "sessions", id));
+    runs[0]!.args = foreman.map((arg, i) =>
+      ["--session-id", "--session-dir"].includes(foreman[i - 1]!) ? arg.replace(id, "<session>") : arg);
     return runs.map(({ args, links, anthropic }) => ({ args, links, anthropic }));
   };
   const mcpServers = { docs: { url: "https://example.test/mcp", tools: ["search"] } };
