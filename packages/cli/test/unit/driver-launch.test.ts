@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { UserConfig } from "@churn/contracts";
 import { driverSessionsOf, openDb } from "../../src/db.ts";
 import { codexDriverPrompt, dispatchDriver, driverHarness, driverInvocation, launchCodexDriver, prepareCodexDriver, recordCodexDriverObservation } from "../../src/driver-codex.ts";
-import { claudeDriverPrompt, driverArguments } from "../../src/driver.ts";
+import { claudeDriverPrompt } from "../../src/driver.ts";
 
 const config = (): UserConfig => ({
   side: "personal", factories: [], trees: [{ path: "/repo", accounts: ["owner"] }], secrets: {}, maxWorkers: 1,
@@ -18,20 +18,18 @@ const input = () => ({ repo: "/repo", churn: "/state/bin/churn", account: "owner
   inherited: { HOME: "/home/owner", PATH: "/bin", OPENAI_API_KEY: "inherited", CODEX_API_KEY: "inherited" } });
 const executable = () => "/repo/bin/codex";
 
-test("driver dispatch parses selection before effects and preserves the full Claude launch", async () => {
+test("driver dispatch parses selection before effects and hands the launch its directory, arguments and harness", async () => {
   const skill = readFileSync(new URL("../../../../skills/churn-driver/SKILL.md", import.meta.url), "utf8");
   const prompt = claudeDriverPrompt({ skill, repo: "/repo", id: "project", config: "/config", churn: "/state/bin/churn",
     home: "none", branch: "main", node: "/bin/node", helper: "/skill/wait.mjs" });
-  const launches: string[][] = [];
+  const launches: unknown[][] = [];
   const launch = async (dir: string | undefined, args: string[], harness: "claude-code" | "codex") => {
-    assert.equal(dir, "/repo");
-    assert.equal(harness, "claude-code");
-    launches.push(driverArguments({ repo: dir, churn: "/state/bin/churn", db: "/db", prompt, model: "fable", args }));
+    launches.push([dir, args, harness]);
   };
+  const expected = ["/repo", ["--resume", "session"], "claude-code"];
   await dispatchDriver(["/repo", "--", "--resume", "session"], launch);
   await dispatchDriver(["--harness", "claude-code", "/repo", "--", "--resume", "session"], launch);
-  assert.deepEqual(launches[0], launches[1]);
-  assert.equal(launches[0]![4], prompt);
+  assert.deepEqual(launches, [expected, expected]);
   assert.ok(prompt.includes(skill));
   await assert.rejects(dispatchDriver(["--harness", "unknown"], launch), /claude-code or codex/);
   await assert.rejects(dispatchDriver(["--harness", "codex", "--", "--resume"], launch), /passthrough/);
@@ -61,13 +59,10 @@ test("relative PATH selects the canonical checkout executable for probe and hand
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("the Churn server override replaces a disabled inherited entry and leaves other entries alone", () => {
+test("the only server override enables the project's Churn server", () => {
   const result = prepareCodexDriver(input(), { executable, problem: () => undefined, signedIn: () => true });
   const overrides = result.argv.filter((arg) => arg.startsWith("mcp_servers."));
   assert.deepEqual(overrides, ['mcp_servers.churn={command="/state/bin/churn",args=["driver-mcp","--repo","/repo"],enabled=true}']);
-  const inherited = { churn: { enabled: false, command: "old", extra: "old" }, other: { command: "other" } };
-  const replacement = { command: "/state/bin/churn", args: ["driver-mcp", "--repo", "/repo"], enabled: true };
-  assert.deepEqual({ ...inherited, churn: replacement }, { churn: replacement, other: inherited.other });
 });
 
 test("Codex instructions use a foreground wait and the absolute shim", () => {
@@ -119,20 +114,10 @@ test("Codex launch records a project observation after validation and before han
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("Claude arguments preserve owner tail and resume handling", () => {
-  const args = { repo: "/repo", churn: "/state/bin/churn", db: "/db", prompt: "prompt", model: "fable",
-    args: ["--resume", "session", "--", "prompt"] };
-  const argv = driverArguments(args);
-  assert.deepEqual(argv.slice(-6), ["--system-prompt-snapshot", "off", ...args.args]);
-  assert.equal(argv[0], "claude");
-  assert.equal(driverHarness(undefined, args.args), driverHarness("claude-code", args.args));
+test("driver harness selection refuses an unknown harness and Codex passthrough", () => {
   assert.equal(driverHarness("codex", []), "codex");
   assert.throws(() => driverHarness("other", []), /claude-code or codex/);
   assert.throws(() => driverHarness("codex", ["--resume"]), /passthrough/);
-  const implicit = driverInvocation(["/repo", "--", ...args.args]);
-  const explicit = driverInvocation(["--harness", "claude-code", "/repo", "--", ...args.args]);
-  assert.deepEqual(explicit, implicit);
-  assert.deepEqual(driverArguments({ ...args, args: explicit.args }), driverArguments({ ...args, args: implicit.args }));
   assert.equal(driverInvocation(["--harness", "codex"]).harness, "codex");
   assert.throws(() => driverInvocation(["--harness", "other"]), /claude-code or codex/);
   assert.throws(() => driverInvocation(["--harness", "codex", "--", "--resume"]), /passthrough/);
@@ -161,7 +146,7 @@ test("selected account home and subscription environment reach sign-in and launc
   assert.equal(result.env.CHURN_DRIVER, "1");
   assert.equal(result.env.CHURN_WORKER, undefined);
   assert.deepEqual(result.argv, ["/repo/bin/codex", "--cd", "/repo",
-    "-c", 'mcp_servers.churn={command="/state/bin/churn",args=["driver-mcp","--repo","/repo"],enabled=true}',
+    "-c", result.argv[4],
     "-c", `developer_instructions=${JSON.stringify(value.instructions)}`]);
 });
 

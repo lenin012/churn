@@ -356,6 +356,7 @@ test("driver registers its project MCP server and preserves launch settings and 
   };
   const argv = driverArguments(input);
   const value = (flag: string) => argv[argv.indexOf(flag) + 1]!;
+  assert.equal(argv[0], "claude");
   assert.equal(value("--model"), "opus");
   assert.equal(value("--append-system-prompt"), input.prompt);
   assert.deepEqual(JSON.parse(value("--mcp-config")), {
