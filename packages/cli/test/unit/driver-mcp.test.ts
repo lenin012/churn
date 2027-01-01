@@ -5,9 +5,19 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverOrder, driverOrderOwnership, driverOrderPath, driverOrderRelay, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverOrderRelay, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
+
+test("MCP disables lazy fetch before project admission and keeps it disabled after a refusal", async () => {
+  const env: NodeJS.ProcessEnv = { GIT_NO_LAZY_FETCH: "0" };
+  const resolve = async () => {
+    assert.equal(env.GIT_NO_LAZY_FETCH, "1");
+    throw new Error("missing factory object");
+  };
+  await assert.rejects(driverMcpProject("/project", resolve, env), /missing factory object/);
+  assert.equal(env.GIT_NO_LAZY_FETCH, "1");
+});
 
 test("floor reads only bound snapshots and checks pending patches without a writing backend", () => {
   const root = mkdtempSync(join(tmpdir(), "driver-floor-read-"));

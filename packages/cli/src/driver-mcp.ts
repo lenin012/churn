@@ -459,13 +459,18 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
   };
 }
 
+export async function driverMcpProject(repo: string, resolve = driverProject, env = process.env) {
+  env.GIT_NO_LAZY_FETCH = "1";
+  return resolve(repo);
+}
+
 export async function driverMcp(repo: string): Promise<void> {
   const commands = driverRelayCommands(childRelayDispatch);
   const relay = driverRequestRelay({ lookup: readDriverRequest, ...commands, stateDir: statePaths(process.env).root });
   const orderRelay = driverOrderRelay({ ownership: driverOrderOwnership,
     ...commands,
     targets: (id, boundRepo) => driverCancelTargets(boundRepo, id), stateDir: statePaths(process.env).root });
-  const handle = createDriverMcpHandler(await driverProject(repo), {
+  const handle = createDriverMcpHandler(await driverMcpProject(repo), {
     relay: async (project, args) => {
       try {
         return await (["reply", "merge", "hold", "release", "cancel"].includes(args.operation as string)
