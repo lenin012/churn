@@ -4,7 +4,9 @@ Churn runs software work for its owner through coding agents, and the owner deci
 
 The backlog has two parts. **Product** is what every repository with a Churn factory gets: the runtime in `packages/` and the starter factory in `packages/cli/assets/starter-factory/`. **This repository** is work on Churn's own checkout, its tests and its `.factory/`, which no other repository receives.
 
-Each part is in the order of its estimates, shortest first. An estimate is floor time in the factory until the change lands, and is the driver's guess from the orders that landed on 2026-12-31 and 2027-01-01: 10 to 78 minutes for one order. A landing reaches an installation only with the owner's next `churn update`. "Decision" marks an entry that waits for the owner's answer first. Each entry says why it is here and why it has its estimate.
+Three decisions of the owner on 2027-01-01 hold until the backlog clears. The integration tests are parked: none is run, written or repaired. No `churn update` runs, so a landing does not reach this repository's own floor, and a change to `.factory/` must stay readable by the installed release. Every floor starts fresh at the first update, so no entry needs to move or keep existing state.
+
+Each part is in the order of its estimates, shortest first. An estimate is floor time in the factory until the change lands, and is the driver's guess from the orders that landed on 2026-12-31 and 2027-01-01: 10 to 78 minutes for one order. "Decision" marks an entry that waits for the owner's answer first. Each entry says why it is here and why it has its estimate.
 
 The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` shows on the roadmap page. Change both together.
 
@@ -82,17 +84,17 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
    - Why: The owner found onboarding slow and opaque on two repositories (2026-12-31). `churn onboard` prints a summary and one order ID, and nothing more while the factory is adapted. It is the first thing that the owner of a work repository sees.
    - Why this estimate: Changes to the driver's skill and to what `churn onboard` prints, after the questions are designed.
 22. **A release cycle.** Estimate: 4 to 8 h. Decision: what a release is. `churn update` selects a runtime release built from a commit of the source checkout (ADR 0082). There are no versions, no notes of what changed and no published artifact. To find out: what a release is, what must pass before one is cut, how an installation learns of one and rolls back, and how a second product name shares the code.
-   - Why: The owner wants it before any work repository is onboarded (2026-12-31), so it comes first by dependency though not by time. On 2027-01-01 eight landings waited for one `churn update`, with nothing that says what the update changes.
+   - Why: The owner wants it before any work repository is onboarded (2026-12-31). No `churn update` runs until the backlog clears, so the first release is cut then, and it is the first one that an installation takes with nothing to say what it changes.
    - Why this estimate: Versions, notes and a way back. The range is wide because the owner's answers set the size.
 23. **Other sources of work.** Estimate: 3 to 5 h for each source. A backlog file in the repository, then GitHub issues and Jira.
    - Why: The owner's goal is to automate day-job work, and that work arrives as issues and tickets. A request is typed by hand today.
    - Why this estimate: One reader for each source, which enters as external text and waits for Hand in.
+24. **One `.churn` folder for an installation.** Estimate: 4 to 8 h. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; and how order ids stay apart across projects.
+   - Why: The owner asked for it on 2026-12-31. These are in three places now: the config folder, the state directory, and `.factory/` in each repository.
+   - Why this estimate: Every floor starts fresh at the first update, so no existing state or config has to move. That removes the migration, which was most of the earlier estimate of 1 to 2 days.
 
 ### More than a day
 
-24. **One `.churn` folder for an installation.** Estimate: 1 to 2 days. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; how order ids stay apart across projects; and how the existing state moves without losing records.
-   - Why: The owner asked for it on 2026-12-31. These are in three places now: the config folder, the state directory, and `.factory/` in each repository.
-   - Why this estimate: It moves the state and the config of a live installation, so it needs a migration and a trial on a copy.
 25. **An owner's client outside the terminal.** Estimate: weeks, and a design first. The client is Churn's own and is not tied to herdr-app: a core API with thin adapters, and MCP for the driver. The local dashboard and the driver session do this work until then.
    - Why: The owner's goal is to run day-job and freelance work from an app, not from terminals (2026-12-30). Every other entry is judged against it.
    - Why this estimate: No API exists yet, so nothing can be estimated before a design.
@@ -116,22 +118,22 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
 1. **Delete `docs/plan/PLAN.md`.** Estimate: minutes. Decision: the owner's word. It is the v0.1 design, which ADR 0025 replaced, and `AGENTS.md` points agents to it.
    - Why: It is 1,358 lines that an agent may read as current. Its own first line says it is history.
    - Why this estimate: One deleted file and one line of `AGENTS.md`, by hand.
-
-### Two to six hours each
-
-2. **A short test cycle.** Estimate: about 4 h left. Churn's rules are tested in-process in `unit` and `rules` at every landing. `integration` holds the contract tests of the `wt` and `hc` stand-ins, a few whole flows, and what needs a real process. Each area of `packages/cli/test/integration` is mapped against the process-free tests in one order, and each gap that a ledger lists becomes an order in the lane `rules-testing`.
-   - Why: The whole integration layer takes 883 s at each `churn update`, and an order that changes integration files pays minutes at its gate: 16.1 on the commit-subjects order. The features area landed with 8 of 34 cases removed.
-   - Why this estimate: The features order landed in 27.5 minutes. Seven areas are left after merge, lanes and features, and each gap is an order of 0.5 to 1 h.
+2. **Park the integration tests.** Estimate: about 0.5 h, and one full run of 15 minutes at the owner's merge. Decision: the owner merges it, because it changes protected paths. No merge and no background run executes an integration test, and no order writes or repairs one. `unit` and `rules` still run at every merge. The change is two settings of `.factory/factory.yaml` and a few sentences of `AGENTS.md`.
+   - Why: The owner's decision of 2027-01-01. Mapping the merge, lanes and features areas took three landed orders at US$21 of list price, with a fourth still running, and cut the 15 minute full run by about 3 %. The waiting is in orders that rework integration files while features still change: 16 minutes at one gate and 34 in its tester-fixer.
+   - Why this estimate: A definition and instructions change with no code. The merge of a changed check runs the whole layer once.
 
 ### More than a day
 
-3. **Rules and decisions as typed data, with the documents generated from it.** Estimate: days. Decision: parked by the owner on 2026-12-28. One piece of work: a rules registry and a new decision practice. `docs/rules-catalogue.md` exists. Decided for the registry: one JSON Lines file for each area in `docs/rules-registry/`, with JSON Schema files, the fields `enforcingExport`, `provingTests`, `appliesWhen`, `replacesRuleIds` and `ownerAccepted`, and the ADR index generated inside `docs/adr/README.md`.
+3. **Clean up the integration layer after the backlog clears.** Estimate: 1 to 2 days, after the backlog clears. A few full runs, then repairs: the contract tests of the `wt` and `hc` stand-ins first, then what has gone stale. The ledgers `merge-integration-coverage.md`, `lanes-integration-coverage.md` and `features-integration-coverage.md` in `docs/architecture/` list the rules that only an integration case proves.
+   - Why: The owner's plan for the end of the parking. Until then nothing proves what only a real process shows: crash recovery, signals, two merges at once, and real Git, `wt` and `hc`.
+   - Why this estimate: Unknown until the first run. Every failure then has the whole backlog as its possible cause, so the range is wide.
+4. **Rules and decisions as typed data, with the documents generated from it.** Estimate: days. Decision: parked by the owner on 2026-12-28. One piece of work: a rules registry and a new decision practice. `docs/rules-catalogue.md` exists. Decided for the registry: one JSON Lines file for each area in `docs/rules-registry/`, with JSON Schema files, the fields `enforcingExport`, `provingTests`, `appliesWhen`, `replacesRuleIds` and `ownerAccepted`, and the ADR index generated inside `docs/adr/README.md`.
    - Why: Churn is built by agents, and they read rules more reliably as checked data than as prose: the catalogue took five reviews because a model typed every entry and line citation by hand.
    - Why this estimate: It rewrites how 125 ADRs and 204 rules are kept.
 
 ### No estimate
 
-4. **A model for each of this factory's roles, chosen by the benchmark.** Estimate: after the benchmark. The planner and the reviewer run on `gpt-6.2-sol` and the build roles on `gpt-6.1-terra`, by the owner's choice of 2026-12-31.
+5. **A model for each of this factory's roles, chosen by the benchmark.** Estimate: after the benchmark. The planner and the reviewer run on `gpt-6.2-sol` and the build roles on `gpt-6.1-terra`, by the owner's choice of 2026-12-31.
    - Why: The choice has no measurement behind it yet.
    - Why this estimate: It is a change of values in `.factory/`, once the benchmark exists.
 

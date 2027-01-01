@@ -8,7 +8,7 @@
     "evaluate",
     "done"
   ],
-  "intro": "What is wanted for Churn and not done yet. An item is Product, which every repository with a factory gets, or This repository, which is work on Churn's own checkout. In each stage the items are in the order of their estimates, shortest first. An estimate is the driver's guess of floor time until the change lands. Open an item for why it is here and why it has its estimate. Done work is in the Git history.",
+  "intro": "What is wanted for Churn and not done yet. An item is Product, which every repository with a factory gets, or This repository, which is work on Churn's own checkout. Until the backlog clears, the integration tests are parked, no `churn update` runs, and every floor starts fresh at the first update. In each stage the items are in the order of their estimates, shortest first. An estimate is the driver's guess of floor time until the change lands. Open an item for why it is here and why it has its estimate. Done work is in the Git history.",
   "stages": [
     {
       "id": "evaluate",
@@ -419,7 +419,7 @@
       "kind": "feature",
       "estimate": "4 to 8 h",
       "summary": "Estimate: 4 to 8 h. `churn update` selects a runtime release built from a commit of the source checkout (ADR 0082). There are no versions, no notes of what changed and no published artifact. To find out: what a release is, what must pass before one is cut, how an installation learns of one and rolls back, and how a second product name shares the code.",
-      "detail": "Why it is here: The owner wants it before any work repository is onboarded (2026-12-31), so it comes first by dependency though not by time. On 2027-01-01 eight landings waited for one `churn update`, with nothing that says what the update changes. Why this estimate: Versions, notes and a way back. The range is wide because the owner's answers set the size. Waits for a decision: what a release is.",
+      "detail": "Why it is here: The owner wants it before any work repository is onboarded (2026-12-31). No `churn update` runs until the backlog clears, so the first release is cut then, and it is the first one that an installation takes with nothing to say what it changes. Why this estimate: Versions, notes and a way back. The range is wide because the owner's answers set the size. Waits for a decision: what a release is.",
       "needsOwner": true,
       "sources": [
         {
@@ -450,9 +450,9 @@
       "stage": "later",
       "theme": "product",
       "kind": "feature",
-      "estimate": "1 to 2 days",
-      "summary": "Estimate: 1 to 2 days. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; how order ids stay apart across projects; and how the existing state moves without losing records.",
-      "detail": "Why it is here: The owner asked for it on 2026-12-31. These are in three places now: the config folder, the state directory, and `.factory/` in each repository. Why this estimate: It moves the state and the config of a live installation, so it needs a migration and a trial on a copy.",
+      "estimate": "4 to 8 h",
+      "summary": "Estimate: 4 to 8 h. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; and how order ids stay apart across projects.",
+      "detail": "Why it is here: The owner asked for it on 2026-12-31. These are in three places now: the config folder, the state directory, and `.factory/` in each repository. Why this estimate: Every floor starts fresh at the first update, so no existing state or config has to move. That removes the migration, which was most of the earlier estimate of 1 to 2 days.",
       "sources": [
         {
           "label": "Backlog",
@@ -543,14 +543,34 @@
       ]
     },
     {
-      "id": "test-cycle",
-      "title": "A short test cycle",
+      "id": "park-integration",
+      "title": "Park the integration tests",
       "stage": "running",
       "theme": "repository",
-      "kind": "feature",
-      "estimate": "about 4 h left",
-      "summary": "Estimate: about 4 h left. Churn's rules are tested in-process in `unit` and `rules` at every landing. `integration` holds the contract tests of the `wt` and `hc` stand-ins, a few whole flows, and what needs a real process. Each area of `packages/cli/test/integration` is mapped against the process-free tests in one order, and each gap that a ledger lists becomes an order in the lane `rules-testing`.",
-      "detail": "Why it is here: The whole integration layer takes 883 s at each `churn update`, and an order that changes integration files pays minutes at its gate: 16.1 on the commit-subjects order. The features area landed with 8 of 34 cases removed. Why this estimate: The features order landed in 27.5 minutes. Seven areas are left after merge, lanes and features, and each gap is an order of 0.5 to 1 h.",
+      "kind": "fix",
+      "estimate": "about 0.5 h, and one full run of 15 minutes at the owner's merge",
+      "summary": "Estimate: about 0.5 h, and one full run of 15 minutes at the owner's merge. No merge and no background run executes an integration test, and no order writes or repairs one. `unit` and `rules` still run at every merge. The change is two settings of `.factory/factory.yaml` and a few sentences of `AGENTS.md`.",
+      "detail": "Why it is here: The owner's decision of 2027-01-01. Mapping the merge, lanes and features areas took three landed orders at US$21 of list price, with a fourth still running, and cut the 15 minute full run by about 3 %. The waiting is in orders that rework integration files while features still change: 16 minutes at one gate and 34 in its tester-fixer. Why this estimate: A definition and instructions change with no code. The merge of a changed check runs the whole layer once. Waits for a decision: the owner merges it, because it changes protected paths.",
+      "needsOwner": true,
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "integration-cleanup",
+      "title": "Clean up the integration layer after the backlog clears",
+      "stage": "later",
+      "theme": "repository",
+      "kind": "fix",
+      "estimate": "1 to 2 days, after the backlog clears",
+      "summary": "Estimate: 1 to 2 days, after the backlog clears. A few full runs, then repairs: the contract tests of the `wt` and `hc` stand-ins first, then what has gone stale. The ledgers `merge-integration-coverage.md`, `lanes-integration-coverage.md` and `features-integration-coverage.md` in `docs/architecture/` list the rules that only an integration case proves.",
+      "detail": "Why it is here: The owner's plan for the end of the parking. Until then nothing proves what only a real process shows: crash recovery, signals, two merges at once, and real Git, `wt` and `hc`. Why this estimate: Unknown until the first run. Every failure then has the whole backlog as its possible cause, so the range is wide.",
+      "waitsFor": [
+        "park-integration"
+      ],
       "sources": [
         {
           "label": "Backlog",
