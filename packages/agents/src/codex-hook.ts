@@ -344,25 +344,25 @@ type GitReadForm = {
   excluded: boolean;
 };
 
-const gitReadForms: ((form: GitReadForm) => boolean)[] = [
-  ({ allowed, compat }) => allowed && /^--no-pager -c core\.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat),
-  ({ compat, separator }) => /^--no-pager -c core\.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD\.\.[A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0,
-  ({ allowed, compat, separator }) => allowed && /^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0,
-  ({ allowed, head, separator }) => allowed && gitExact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0,
-  ({ head, tail, separator }) => head.length === 11 && gitExact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1,
-  ({ sub, rest, noLocks, excluded }) => {
+const gitReadForms: { matches: (form: GitReadForm) => boolean; sub?: string; suggestion?: string }[] = [
+  { matches: ({ allowed, compat }) => allowed && /^--no-pager -c core\.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) },
+  { matches: ({ compat, separator }) => /^--no-pager -c core\.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD\.\.[A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0 },
+  { matches: ({ allowed, compat, separator }) => allowed && /^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0 },
+  { matches: ({ allowed, head, separator }) => allowed && gitExact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0 },
+  { matches: ({ head, tail, separator }) => head.length === 11 && gitExact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1 },
+  { sub: "diff", suggestion: `git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`, matches: ({ sub, rest, noLocks, excluded }) => {
     if (sub !== "diff" || !noLocks || rest[0] !== "--no-ext-diff" || rest[1] !== "--no-textconv" || rest[2] !== "--ignore-submodules=all" || !excluded) return false;
     const options = rest.slice(3).filter((s) => s.startsWith("--"));
     const refs = rest.slice(3).filter((s) => !s.startsWith("--"));
     return options.every((s, n) => ["--cached", "--stat", "--name-only"].includes(s) && options.indexOf(s) === n) && refs.length <= 1 && refs.every(gitRevision);
-  },
-  ({ sub, noLocks, excluded, tail, rest }) => sub === "status" && noLocks && excluded && tail.length === gitEnvExclusions.length && gitExact(rest, ["--short", "--ignore-submodules=all"]),
-  ({ sub, rest, separator }) => sub === "log" && gitExact(rest, ["--no-show-signature", "--oneline"]) && separator < 0,
-  ({ sub, excluded, tail, rest }) => sub === "show" && excluded && tail.length === gitEnvExclusions.length && rest.length === 4 && gitExact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && rest[3] === "HEAD",
-  ({ sub, separator, rest }) => sub === "rev-parse" && separator < 0 && rest.length === 2 && rest[0] === "--verify" && gitRef(rest[1]),
-  ({ sub, separator, rest }) => sub === "merge-base" && separator < 0 && rest.length === 2 && rest.every(gitRef),
-  ({ sub, rest, separator, tail }) => sub === "ls-files" && rest.length === 0 && separator >= 0 && tail.length >= gitEnvExclusions.length && gitExact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions),
-  ({ sub, separator, rest }) => sub === "branch" && separator < 0 && (gitExact(rest, ["--list"]) || gitExact(rest, ["--show-current"])),
+  } },
+  { sub: "status", suggestion: `git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`, matches: ({ sub, noLocks, excluded, tail, rest }) => sub === "status" && noLocks && excluded && tail.length === gitEnvExclusions.length && gitExact(rest, ["--short", "--ignore-submodules=all"]) },
+  { sub: "log", suggestion: "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline", matches: ({ sub, rest, separator }) => sub === "log" && gitExact(rest, ["--no-show-signature", "--oneline"]) && separator < 0 },
+  { sub: "show", suggestion: `git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`, matches: ({ sub, excluded, tail, rest }) => sub === "show" && excluded && tail.length === gitEnvExclusions.length && rest.length === 4 && gitExact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && rest[3] === "HEAD" },
+  { sub: "rev-parse", suggestion: "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD", matches: ({ sub, separator, rest }) => sub === "rev-parse" && separator < 0 && rest.length === 2 && rest[0] === "--verify" && gitRef(rest[1]) },
+  { sub: "merge-base", suggestion: "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^", matches: ({ sub, separator, rest }) => sub === "merge-base" && separator < 0 && rest.length === 2 && rest.every(gitRef) },
+  { sub: "ls-files", suggestion: `git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`, matches: ({ sub, rest, separator, tail }) => sub === "ls-files" && rest.length === 0 && separator >= 0 && tail.length >= gitEnvExclusions.length && gitExact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions) },
+  { sub: "branch", suggestion: "git --no-pager -c core.fsmonitor=false branch --list", matches: ({ sub, separator, rest }) => sub === "branch" && separator < 0 && (gitExact(rest, ["--list"]) || gitExact(rest, ["--show-current"])) },
 ];
 
 /** Recognized Git reads and the existing explicit role forms. */
@@ -380,19 +380,8 @@ function gitRead(args: string[], allowed: boolean): boolean {
   const sub = pager && config ? head[i++] : undefined;
   const rest = head.slice(i);
   const excluded = separator >= 0 && tail.length >= gitEnvExclusions.length && gitExact(tail.slice(-gitEnvExclusions.length), gitEnvExclusions);
-  return gitReadForms.some((form) => form({ head, tail, separator, allowed, compat, sub, rest, noLocks, excluded }));
+  return gitReadForms.some((form) => form.matches({ head, tail, separator, allowed, compat, sub, rest, noLocks, excluded }));
 }
-
-const gitSuggestions: Record<string, string> = {
-  diff: `git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
-  status: `git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
-  log: "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline",
-  show: `git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
-  "rev-parse": "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
-  "merge-base": "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^",
-  "ls-files": `git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`,
-  branch: "git --no-pager -c core.fsmonitor=false branch --list",
-};
 
 function gitInside(root: string, path: string): boolean {
   const part = relative(root, path);
@@ -624,7 +613,7 @@ function judgeSimple(
     }
   }
   if (name === "git") {
-    const suggestion = first === "git" && args[0] && gitSuggestions[args[0]];
+    const suggestion = first === "git" && args[0] && gitReadForms.find((form) => form.sub === args[0])?.suggestion;
     return suggestion ? `the command is not listed; try ${suggestion}` : "the command is not listed; Codex workers take only the listed Git commands";
   }
   if (patterns(rules.allow, "Bash").some((rule) => rule.test(typed))) return undefined;

@@ -263,13 +263,16 @@ test("bare Git reads suggest safe commands", () => {
   const { mine, worktree } = linked();
   for (const sub of ["diff", "status", "log", "show", "rev-parse", "merge-base", "ls-files", "branch"]) {
     const call = (command: string) => judge({ ...mine, allow: [] }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
-    const reason = call(`git ${sub} unsafe-operand`);
-    assert.ok(reason, sub);
-    assert.ok(reason?.includes("not listed; try "), sub);
-    const suggestion = reason.split("; try ")[1];
-    assert.ok(!suggestion.includes("unsafe-operand"));
-    assert.equal(call(suggestion), undefined, suggestion);
+    for (const command of [`git ${sub}`, `git ${sub} unsafe-operand`]) {
+      const reason = call(command);
+      assert.ok(reason, command);
+      assert.ok(reason.includes("not listed; try "), command);
+      const suggestion = reason.split("; try ")[1];
+      assert.ok(!suggestion.includes("unsafe-operand"));
+      assert.equal(call(suggestion), undefined, suggestion);
+    }
   }
+  assert.ok(judge({ ...mine, allow: [] }, { tool_name: "Bash", tool_input: { command: "git add file" }, cwd: worktree })?.includes("only the listed Git commands"));
 });
 
 test("Git ls-files requires fixed env exclusions for root reads", () => {
