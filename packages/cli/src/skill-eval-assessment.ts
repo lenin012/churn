@@ -112,3 +112,41 @@ export function assessSkillTrials(ledger: TrialLedger) {
     }),
   })) };
 }
+
+export type SkillTrialAssessment = ReturnType<typeof assessSkillTrials>;
+
+/** Render the assessment without recalculating any comparisons. */
+export function renderSkillAssessmentJson(assessment: SkillTrialAssessment): string {
+  return JSON.stringify(assessment, null, 2) + "\n";
+}
+
+/** Render the same assessment for a reader, including unavailable observations. */
+export function renderSkillAssessmentText(assessment: SkillTrialAssessment): string {
+  const lines = ["Skill evaluation assessment", "Local API list-price equivalents are not a bill; there is no overall score.",
+    assessment.carryingCost];
+  const display = (value: number | null) => value === null ? "unknown" : String(value);
+  for (const scenario of assessment.scenarios) {
+    lines.push("", `${scenario.title} (${scenario.id}; ${scenario.kind})`);
+    for (const arm of ["with", "without"] as const) {
+      const { outcomes, skillUse } = scenario.categories[arm];
+      lines.push(`  ${arm} skill: outcomes planned ${outcomes.planned}, missing ${outcomes.missing}`);
+      for (const outcome of ["done", "failed", "needs_input"] as const) {
+        const rate = outcomes.rates[outcome];
+        lines.push(`    ${outcome}: ${rate.count}/${rate.denominator} (rate ${display(rate.rate)})`);
+      }
+      lines.push(`    skill use: used ${skillUse.used}, not used ${skillUse.notUsed}, unknown ${skillUse.unavailable}, inapplicable ${skillUse.inapplicable}. ${skillUse.explanation}`);
+    }
+    for (const measure of scenario.measures) {
+      lines.push(`  ${measure.name} (direction: ${measure.direction}): ${measure.explanation}`);
+      for (const arm of ["with", "without"] as const) {
+        const summary = measure.arms[arm];
+        const observations = summary.observations.map((value) => "value" in value ? String(value.value) :
+          "unknown" in value ? `unknown: ${value.unknown}` : "unpriced" in value ? `unpriced: ${value.unpriced}` : "inapplicable");
+        lines.push(`    ${arm}: planned ${summary.planned}, ran ${summary.ran}, unmeasured ${summary.unmeasured}, contributors ${summary.contributors}; min ${display(summary.min)}, median ${display(summary.median)}, max ${display(summary.max)}`);
+        lines.push(`    ${arm} observations: ${observations.length ? observations.join("; ") : "none"}`);
+      }
+      lines.push(`    median difference (with minus without): ${display(measure.medianDifference)}; ${measure.result}: ${measure.reason}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}

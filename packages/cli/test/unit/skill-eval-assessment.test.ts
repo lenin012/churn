@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { assessSkillTrials } from "../../src/skill-eval-assessment.ts";
+import { assessSkillTrials, renderSkillAssessmentJson, renderSkillAssessmentText } from "../../src/skill-eval-assessment.ts";
 import type { TrialLedger } from "../../src/skill-eval-trials.ts";
 
 test("numeric assessment preserves incomplete observations and compares observed ranges", () => {
@@ -29,6 +29,34 @@ test("numeric assessment preserves incomplete observations and compares observed
   assert.match(review.reason, /missing/);
   ledger.entries[2] = entry(3, 4, true) as unknown as TrialLedger["entries"][number];
   assert.match(assessSkillTrials(ledger).scenarios[0]!.measures[0]!.reason, /overlap or touch/);
+});
+
+test("text and JSON render the same recorded assessment and its limitations", () => {
+  const scenario = { id: "fit", title: "Recorded fit", kind: "fits" };
+  const trials = [{ scenario, arm: "with", review: true }, { scenario, arm: "without", review: false }];
+  const run = (elapsedMs: number, price: unknown, outcome: string) => ({ elapsedMs, changedLines: 4, usage: null, price, outcome });
+  const ledger = { plan: { trials }, entries: [
+    { trial: { status: "complete", measurements: { run: run(2, { unpriced: "no model" }, "done"), skillUse: "used" } },
+      review: { status: "complete", measurements: { run: run(3, { usd: { input: 1, output: 2 } }, "done"), findings: { total: 0, required: 0 } } } },
+    { trial: { status: "complete", measurements: { run: run(5, { usd: { input: 4, output: 0 } }, "failed"), skillUse: "not_used" } }, review: null },
+  ] } as unknown as TrialLedger;
+  const assessment = assessSkillTrials(ledger);
+  assert.deepEqual(JSON.parse(renderSkillAssessmentJson(assessment)), assessment);
+  const text = renderSkillAssessmentText(assessment);
+  assert.match(text, /Recorded fit \(fit; fits\)/);
+  assert.match(text, /No control measured carrying cost/);
+  assert.match(text, /not a bill; there is no overall score/);
+  assert.match(text, /done: 1\/1 \(rate 1\)/);
+  assert.match(text, /skill use: used 1, not used 0, unknown 0, inapplicable 0/);
+  assert.match(text, /elapsedMs \(direction: lower\)/);
+  assert.match(text, /with: planned 1, ran 1, unmeasured 0, contributors 1; min 2, median 2, max 2/);
+  assert.match(text, /median difference \(with minus without\): -3; better: Observed ranges are strictly disjoint/);
+  assert.match(text, /trialListPriceUsd/);
+  assert.match(text, /unpriced: no model/);
+  assert.match(text, /reviewerListPriceUsd/);
+  assert.match(text, /without observations: inapplicable/);
+  assert.match(text, /unknown: usage not fully recorded/);
+  assert.match(text, /no measurable difference: Observed bounds are missing/);
 });
 
 test("categorical outcomes and skill evidence retain missing and inapplicable observations", () => {
