@@ -110,14 +110,15 @@ export function churnTree(tree: string, marker: string): string {
   mark(tree, marker);
 
   const main = mainOf(tree);
-  const dispatched = "  enter(resolve(statePaths(process.env).top));\n";
   const text = readFileSync(main, "utf8");
-  assert.ok(text.includes(dispatched));
+  const entries = [...text.matchAll(/^[ \t]*enterDriverMcp\(\s*top\s*,\s*process\.argv\.slice\(2\)\s*\);[ \t]*\n/gm)];
+  assert.equal(entries.length, 1, `${main} must enter the release guard exactly once at startup`);
+  const after = entries[0]!.index + entries[0]![0].length;
   const record = `  appendFileSync(${JSON.stringify(ranFile(tree))}, JSON.stringify({
     argv: process.argv.slice(2), cwd: process.cwd(),
     env: Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(CHURN_|HC_SESSION$)/.test(name))),
   }) + "\\n");\n`;
-  writeFileSync(main, `import { appendFileSync } from "node:fs";\n${text.replace(dispatched, () => dispatched + record)}`);
+  writeFileSync(main, `import { appendFileSync } from "node:fs";\n${text.slice(0, after)}${record}${text.slice(after)}`);
   return tree;
 }
 
