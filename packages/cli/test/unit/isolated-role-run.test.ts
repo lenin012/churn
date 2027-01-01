@@ -429,6 +429,35 @@ test("isolated actions use their checkout and role rules without order actions",
     assert.equal(replies.pop().result.isError, false);
     assert.equal(existsSync(join(dir, "allowed")), false);
     server.disconnect();
+    const launched: string[][] = [];
+    const children: EventEmitter[] = [];
+    const checking = serve({
+      read: () => ({ ...rules, actions: { check: ["unit"], rm: true }, isolatedRun: { ...rules.isolatedRun, checks: true } }),
+      launch: (args) => {
+        launched.push(args);
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+        children.push(child);
+        return child as unknown as ReturnType<typeof spawn>;
+      },
+      observe: () => undefined, answer: (reply) => replies.push(reply), now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout,
+    });
+    const ask = (id: number, name: string, args: object) =>
+      checking.receive(JSON.stringify({ id, method: "tools/call", params: { name, arguments: args } }));
+    checking.receive(JSON.stringify({ id: 8, method: "tools/list" }));
+    assert.deepEqual(replies.pop().result.tools.map((tool: { name: string }) => tool.name), ["churn_check", "churn_rm"]);
+    ask(9, "churn_check", { check: "unit", files: ["a.ts"] });
+    assert.deepEqual(launched, [["check", "unit", "a.ts"]]);
+    children[0]!.emit("close", 0);
+    assert.equal(replies.pop().result.isError, false);
+    ask(10, "churn_check", { check: "typecheck" });
+    assert.match(replies.pop().result.content[0].text, /may not name the check typecheck/);
+    writeFileSync(join(dir, "allowed"), "x");
+    ask(11, "churn_rm", { path: "allowed" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(replies.pop().result.isError, false);
+    assert.equal(existsSync(join(dir, "allowed")), false);
+    assert.equal(launched.length, 1);
+    checking.disconnect();
     const readonly = serve({ read: () => ({ ...rules, access: "read" }), launch: () => { throw new Error(); },
       observe: () => undefined, answer: (reply) => replies.push(reply), now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout });
     readonly.receive(JSON.stringify({ id: 6, method: "tools/list" }));

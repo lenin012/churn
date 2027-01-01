@@ -197,6 +197,27 @@ test("declares the runtime's tools that each kind of role may use", async () => 
   }
 });
 
+test("gives an isolated launch the check tool only with checks that its role may run", async () => {
+  const cases: [string, Role, Partial<LaunchRequest>, unknown][] = [
+    ["without checks", writer, {}, false],
+    ["implementer", writer, { isolatedChecks: true, namesFilesOf: ["unit"] }, ["unit"]],
+    ["verifier", { ...writer, kind: "verify" }, { isolatedChecks: true }, "any"],
+    ["reviewer", { ...reader, kind: "review" }, { isolatedChecks: true }, false],
+  ];
+  for (const [name, role, more, check] of cases) {
+    const box = sandbox(role);
+    const { argv } = await box.adapter.prepare({
+      ...box.request, ...more, isolated: true, actionsServer: "/runtime/actions.ts",
+    });
+    const rules = JSON.parse(readFileSync(join(box.runDir, "codex-rules.json"), "utf8"));
+    assert.deepEqual(rules.actions.check, check, name);
+    assert.deepEqual(rules.isolatedRun,
+      { id: box.request.runId, worktree: box.request.worktree, ...(check !== false && { checks: true }) }, name);
+    assert.equal(argv.some((arg) => arg.startsWith("mcp_servers.churn.enabled_tools=") && arg.includes("churn_check")),
+      check !== false, name);
+  }
+});
+
 test("writes the rules that the hook judges by", async () => {
   const box = sandbox(reader);
   await box.adapter.prepare(box.request);

@@ -15,7 +15,8 @@ export interface HookRules {
   deny: string[];
   /** What the runtime's own `churn` tools may do (ADR 0120). `check`: none, any form, or the bare one and these names. */
   actions: { check: false | "any" | string[]; rm: boolean };
-  isolatedRun?: { id: string; worktree: string };
+  /** Without `checks` an isolated run has no `churn_check`, whatever `actions` says. */
+  isolatedRun?: { id: string; worktree: string; checks?: true };
 }
 
 /** The `churn` tools that these actions allow. */

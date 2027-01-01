@@ -17,9 +17,12 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { judge } from "@churn/agents";
+import type { HcDriver } from "@churn/contracts";
 import { fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { locked } from "../../src/db/locks.ts";
+import { runIsolatedRole } from "../../src/isolated-role-run.ts";
+import { loadFactory } from "../../src/start.ts";
 
 const files = foremanFactory();
 files[".factory/workers/sol/worker.md"] = worker("spec", "harness:\n  type: codex\n  model: gpt-6.2-sol\n");
@@ -188,8 +191,11 @@ test("a Codex worker checks and deletes through the runtime's tools, and the che
   assert.ok(record.argv.some((arg: string) => arg.includes(`${JSON.stringify(db)}="deny"`)));
 });
 
-/** The server alone, over a stand-in `churn`, with a role that may name only `unit`. */
-function server(t: TestContext, name: string, ipc = false) {
+/**
+ * The server alone, over a stand-in `churn`, with a role that may name only `unit`. With `isolated`, the rules are those
+ * of a trial with checks, which has no attempt record.
+ */
+function server(t: TestContext, name: string, ipc = false, isolated = false) {
   const runDir = join(root, name);
   const worktree = join(runDir, "wt");
   mkdirSync(worktree, { recursive: true });
@@ -221,8 +227,11 @@ echo "ran $* $CHURN_WORKER $CHURN_ATTEMPT $CHURN_CHECK_ENV"
 `,
     { mode: 0o755 },
   );
-  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ worktree }));
-  writeFileSync(join(runDir, "codex-rules.json"), JSON.stringify({ actions: { check: ["unit"], rm: false } }));
+  if (!isolated) writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ worktree }));
+  writeFileSync(join(runDir, "codex-rules.json"), JSON.stringify({
+    actions: { check: ["unit"], rm: false },
+    ...(isolated && { access: "write", worktree, isolatedRun: { id: "trial", worktree, checks: true } }),
+  }));
   writeFileSync(join(runDir, "codex-check-env.json"), "{}");
   const module = fileURLToPath(new URL("../../src/codex-worker-actions.ts", import.meta.url));
   const child = spawn(process.execPath, [module, churn, runDir], { stdio: ["pipe", "pipe", "inherit"] });
@@ -276,6 +285,81 @@ test("a role that may name only some checks runs the bare form and those", optio
     const [isError, text] = await call(name, input);
     assert.ok(isError && !text.startsWith("ran"), `${name} ${JSON.stringify(input)}: ${text}`);
   }
+});
+
+test("a trial's check runs the command without an attempt record", options, async (t) => {
+  const { runDir, ask } = server(t, "trial-forms", false, true);
+  const { isError, content } = await ask("tools/call",
+    { name: "churn_check", arguments: { check: "unit", files: ["a.ts"] } });
+  assert.equal(isError, false, content[0].text);
+  assert.ok(content[0].text.startsWith(`ran check unit a.ts 1 ${runDir} {}`), content[0].text);
+});
+
+test("an isolated Codex worker checks its own checkout through the tools and records nothing", options, async (t) => {
+  openCodexAllowance();
+  const factory = await loadFactory(repo);
+  const spec = (run: string) => ({ run, timeoutMinutes: 1, required: true });
+  const recorded = () => {
+    const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { timeout: 5_000 });
+    try {
+      return ["proofs", "check_passes", "test_line"].map((table) =>
+        db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
+    } finally {
+      db.close();
+    }
+  };
+  let before: unknown[] | undefined;
+  let played = false;
+  await runIsolatedRole({
+    factory, repo, commit: git(repo, "rev-parse", "HEAD"), role: factory.definition.roles.terra!, brief: "b",
+    checks: { typecheck: spec("true"), fixed: spec("true") },
+    boundaries: {
+      hc: () => ({ close: async () => {} }) as unknown as HcDriver,
+      run: async (record, runDir, _hc, _note, _grouped, _setupFinished, _claim, admit) => {
+        assert.equal(await admit!(), true);
+        before = recorded();
+        writeFileSync(join(runDir, "codex-check-env.json"), JSON.stringify(process.env));
+        const setting = (key: string) => {
+          const prefix = `mcp_servers.churn.${key}=`;
+          return JSON.parse(record.argv.find((arg) => arg.startsWith(prefix))!.slice(prefix.length));
+        };
+        // As Codex starts it, with only `HOME` and `PATH`.
+        const child = spawn(setting("command"), setting("args"),
+          { env: { HOME: process.env.HOME, PATH: process.env.PATH }, stdio: ["pipe", "pipe", "inherit"] });
+        t.after(() => void child.kill("SIGKILL"));
+        const answers = new Map<number, any>();
+        createInterface({ input: child.stdout }).on("line", (line) => {
+          const message = JSON.parse(line);
+          answers.set(message.id, message);
+        });
+        let next = 0;
+        const call = async (name: string, input: object) => {
+          const id = next++;
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call",
+            params: { name, arguments: input } })}\n`);
+          return (await until(() => answers.get(id), name)).result;
+        };
+        const checked = await call("churn_check", {});
+        assert.equal(checked.isError, false, checked.content[0].text);
+        assert.match(checked.content[0].text, /typecheck passed[\s\S]*Verdict is current\./);
+        const refused = await call("churn_check", { check: "fixed" });
+        assert.equal(refused.isError, true);
+        assert.match(refused.content[0].text, /may not name the check fixed/);
+        const removed = await call("churn_rm", { path: "doomed.txt" });
+        assert.equal(removed.isError, false, removed.content[0].text);
+        assert.equal(existsSync(join(record.worktree, "doomed.txt")), false);
+        const closed = once(child, "close");
+        child.stdin.end();
+        await closed;
+        played = true;
+        return { exitCode: 0, signal: null, timedOut: false, worked: true, preTurn: false, closed: false };
+      },
+      observe: async () => ({}) as never,
+    },
+    consume: async () => {},
+  });
+  assert.equal(played, true);
+  assert.deepEqual(recorded(), before);
 });
 
 /** Asserts that an answer is the progress of an executing check, and returns its elapsed seconds. */

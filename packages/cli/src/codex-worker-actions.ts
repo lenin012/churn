@@ -96,7 +96,9 @@ const tools: Record<string, { description: string; inputSchema: object }> = {
     inputSchema: { type: "object", properties: { path: text }, required: ["path"], additionalProperties: false },
   },
 };
-const allowed = actionTools(isolatedRun ? { ...actions, check: false, rm: actions.rm && rules.access === "write" } : actions);
+const allowed = actionTools(isolatedRun
+  ? { check: isolatedRun.checks ? actions.check : false, rm: actions.rm && rules.access === "write" }
+  : actions);
 
 /** A name that cannot be taken for an option. */
 const isName = (value: unknown): value is string => typeof value === "string" && value !== "" && !value.startsWith("-");
@@ -166,7 +168,8 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
   try {
     const worktree = isolatedRun?.worktree ?? read("attempt.json").worktree;
     const args = commandOf(params.name, params.arguments, worktree);
-    if (isolatedRun) {
+    // An isolated run has no attempt whose rules `churn rm` could keep.
+    if (isolatedRun && params.name === "churn_rm") {
       const path = args[1]!;
       if (/[\r\n]/.test(path)) throw new Error("invalid file path");
       const problem = judge(rules, { tool_name: "apply_patch", cwd: worktree,
