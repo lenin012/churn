@@ -8,7 +8,7 @@
     "evaluate",
     "done"
   ],
-  "intro": "What is wanted for Churn and not done yet, cut on 2027-01-01 to what serves readiness for work repositories. Done work is in the Git history.",
+  "intro": "What is wanted for Churn and not done yet. `scope` says whether an item is product, which every repository with a factory gets, or work on Churn's own repository. Items are in the order of `estimate`, the driver's guess of floor time until the change lands, shortest first. Done work is in the Git history.",
   "stages": [
     {
       "id": "evaluate",
@@ -98,198 +98,20 @@
   ],
   "items": [
     {
-      "id": "test-cycle",
-      "title": "A short test cycle",
-      "stage": "running",
-      "theme": "speed",
-      "kind": "feature",
-      "summary": "Churn's rules are tested in-process at every landing. The integration layer keeps the contract tests of the wt and hc stand-ins, a few whole flows, and what needs a real process.",
-      "detail": "The merge, lanes and features areas are being mapped against the process-free tests. Each gap they list becomes an order in the lane `rules-testing`, and the other areas follow by the same route.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "release-cycle",
-      "title": "A release cycle",
-      "stage": "next",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "Versions, notes of what changed and a way back, before any work repository is onboarded.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "driver-onboarding",
-      "title": "Onboarding that the driver leads",
-      "stage": "later",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "The driver reads the repository, asks the owner about the checks, the protected paths, the lanes and the conventions, and shows what happens while the factory is adapted.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "delegation-toggle",
-      "title": "A delegation toggle that the floor respects",
+      "id": "roster-filter",
+      "scope": "product",
+      "estimate": "0.5 h",
       "stage": "later",
       "theme": "driver",
-      "kind": "feature",
-      "summary": "The owner's delegation to the driver is recorded, so the floor knows which stops the driver may pass and which stay the owner's alone.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "codex-driver-cost",
-      "title": "A Codex driver, and the driver's cost in the report",
-      "stage": "later",
-      "theme": "speed",
-      "kind": "feature",
-      "summary": "`churn driver` can start a Codex session, and a driver session of either kind records its tokens, model and price for its project.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "agent-feedback",
-      "title": "Feedback from the agents",
-      "stage": "later",
-      "theme": "floor",
-      "kind": "feature",
-      "summary": "Each final report may say what blocked the agent, what it worked around and what it wished it had. `churn report` shows the notes as one ledger beside the counted faults.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "one-churn-folder",
-      "title": "One `.churn` folder for an installation",
-      "stage": "later",
-      "theme": "setup",
-      "kind": "feature",
-      "summary": "One place for the user config, the state, the runtime releases and every project's definition, for the personal installation.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "owner-client",
-      "title": "An owner's client outside the terminal",
-      "stage": "later",
-      "theme": "driver",
-      "kind": "feature",
-      "summary": "Churn's own client, not tied to herdr-app: a core API with thin adapters, and MCP for the driver. The local dashboard and the driver session do this work until then.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "other-sources",
-      "title": "Work from a backlog file, GitHub issues and Jira",
-      "stage": "later",
-      "theme": "driver",
-      "kind": "feature",
-      "summary": "Today each piece of work is handed in by hand. The factory picks work up from a backlog file in the repository first, then from issue trackers.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "allowed-commands",
-      "title": "Workers know which shell commands they may run",
-      "stage": "later",
-      "theme": "floor",
       "kind": "fix",
-      "summary": "A Codex worker cannot read its own full diff or Git refs, `git -C <folder>` is refused, and a long `churn check` gives it no progress. A worker finds out what is refused by trying.",
-      "needsOwner": true,
+      "title": "A roster for one project and its open orders",
+      "summary": "`churn roster --json` prints every project and every order. A driver that does not filter it pays for all of it on every read.",
       "sources": [
         {
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
         }
       ]
-    },
-    {
-      "id": "hold-to-files",
-      "title": "A worker is held to the files its order names",
-      "stage": "later",
-      "theme": "proof",
-      "kind": "fix",
-      "summary": "On fastify a worker changed a file outside its order's scope. The foreman said so and merged.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "check-edits-files",
-      "title": "A proof names the tree it checked",
-      "stage": "later",
-      "theme": "proof",
-      "kind": "fix",
-      "summary": "A check that edits tracked files changes the tree for the checks after it, while their proofs still name the commit.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "push-gate",
-      "title": "The push is your gate",
-      "stage": "later",
-      "theme": "proof",
-      "kind": "feature",
-      "summary": "Merges to main need no one. `churn push` is the only command that pushes, and the roster shows how far main is ahead of the remote and which orders those commits are.",
-      "detail": "It needs a remote first.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "pull-request-route",
-      "title": "A work order leaves as a pull request",
-      "stage": "later",
-      "theme": "proof",
-      "kind": "feature",
-      "summary": "A change lands only by a local merge into the default branch. A repository whose default branch is protected on its host needs the proved branch pushed and a pull request opened in its place.",
-      "detail": "Found on 27 Dec while listing what a work repository needs before it is onboarded. It follows `push-gate`, and the Churn description promises it. Open: who opens the pull request, what the factory does when the host's review asks for changes, and how the local default branch follows the remote after the host merges."
     },
     {
       "id": "hc-failed-start",
@@ -303,15 +125,19 @@
           "label": "Bun spike report",
           "path": "../../spikes/bun-port/REPORT.md"
         }
-      ]
+      ],
+      "scope": "product",
+      "estimate": "0.5 h"
     },
     {
-      "id": "signing-key",
-      "title": "A signing key that asks for a touch does not stall a merge",
+      "id": "check-repeat-verdict",
+      "scope": "product",
+      "estimate": "0.5 h",
       "stage": "later",
-      "theme": "recovery",
+      "theme": "proof",
       "kind": "fix",
-      "summary": "A key that asks for a passphrase or a touch stops a merge or an attempt's start at the 2 minute limit.",
+      "title": "A repeated `churn_check` after an edit gives a new verdict",
+      "summary": "A Codex worker that repeats the check after it edits can get the earlier verdict.",
       "sources": [
         {
           "label": "Backlog",
@@ -320,56 +146,14 @@
       ]
     },
     {
-      "id": "loader-warnings",
-      "title": "The factory says which declared settings it does not act on",
-      "stage": "later",
-      "theme": "setup",
-      "kind": "fix",
-      "summary": "A `.factory/` may declare gates and `setupCommands` that this runtime never runs, and the loader's warnings are never shown. `churn start` shows the warnings, warns about gates, and either runs `setupCommands` in a new worktree or refuses them.",
-      "detail": "From the Open Factory Spec spike of 26 Dec, its first two recommendations. This factory declares no gate, so nothing is wrong today; the risk is a factory that expects a human pause and gets none. Needs an ADR to record that the gates of ADR 0007 are not active.",
-      "sources": [
-        {
-          "label": "Spike report",
-          "path": "../../spikes/open-factory-spec/REPORT.md"
-        }
-      ]
-    },
-    {
-      "id": "wide-mechanical-change",
-      "title": "The factory can take a wide mechanical change",
+      "id": "codex-check-progress",
+      "scope": "product",
+      "estimate": "1 h",
       "stage": "later",
       "theme": "floor",
       "kind": "fix",
-      "summary": "A rename across 98 files could not be drafted: the curator names every file, at most ten for a slice, and has five minutes for a run.",
-      "detail": "Seen on 27 Dec with the rename to Churn. The curator cut a search and replace of 188 lines into twelve slices with temporary links between them, then said the owner should make the edit. A larger request ended twice at the five minute limit while the curator read where each name lives. A change that one command makes, and that the typecheck and the suite prove, needs a route that names a pattern and a proof in place of a list of files.",
-      "sources": [
-        {
-          "label": "ADR 0067",
-          "path": "../adr/0067-the-factory-is-named-churn.md"
-        }
-      ]
-    },
-    {
-      "id": "tester-fixer-dead-end",
-      "title": "A feature whose tester-fixer runs out of attempts can go on",
-      "stage": "later",
-      "theme": "recovery",
-      "kind": "fix",
-      "summary": "Nothing reviews or fixes after the tester-fixer of a one-order feature, so the order stays blocked until the owner cancels it.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "incomplete-steps",
-      "title": "An incomplete implementer step keeps its work",
-      "stage": "later",
-      "theme": "floor",
-      "kind": "fix",
-      "summary": "An implementer that reports its step incomplete leaves its work uncommitted, and three such attempts block the order.",
+      "title": "Progress from a long check for a Codex worker",
+      "summary": "The request is written and the owner holds it.",
       "sources": [
         {
           "label": "Backlog",
@@ -389,21 +173,382 @@
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
         }
-      ]
+      ],
+      "scope": "product",
+      "estimate": "1 h, decision"
     },
     {
-      "id": "rules-registry",
-      "title": "Rules and decisions as typed data",
-      "stage": "evaluate",
-      "theme": "proof",
-      "kind": "evaluation",
-      "summary": "Parked by the owner on 2026-12-28: a rules registry and a new decision practice, with the documents generated from the data.",
+      "id": "incomplete-steps",
+      "title": "An incomplete implementer step keeps its work",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "fix",
+      "summary": "An implementer that reports its step incomplete leaves its work uncommitted, and three such attempts block the order.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "1 to 1.5 h, decision"
+    },
+    {
+      "id": "tester-fixer-dead-end",
+      "title": "A feature whose tester-fixer runs out of attempts can go on",
+      "stage": "later",
+      "theme": "recovery",
+      "kind": "fix",
+      "summary": "Nothing reviews or fixes after the tester-fixer of a one-order feature, so the order stays blocked until the owner cancels it.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "1 to 1.5 h, decision"
+    },
+    {
+      "id": "allowed-commands",
+      "title": "A Codex worker reads its own diff and Git refs",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "fix",
+      "summary": "It cannot read its full diff or Git refs, and `git -C <folder>` is refused. A worker finds out what is refused by trying.",
+      "needsOwner": true,
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "1 h"
+    },
+    {
+      "id": "cost-decomposition",
+      "scope": "product",
+      "estimate": "1 to 1.5 h",
+      "stage": "later",
+      "theme": "speed",
+      "kind": "feature",
+      "title": "`churn report` explains a change in cost",
+      "summary": "The price per landing of two periods is split into runs per step, tokens per run and price per token.",
       "sources": [
         {
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
         }
       ]
+    },
+    {
+      "id": "check-edits-files",
+      "title": "A proof names the tree it checked",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "fix",
+      "summary": "A check that edits tracked files changes the tree for the checks after it, while their proofs still name the commit.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "1 h"
+    },
+    {
+      "id": "signing-key",
+      "title": "A signing key that asks for a touch does not stall a merge",
+      "stage": "later",
+      "theme": "recovery",
+      "kind": "fix",
+      "summary": "A key that asks for a passphrase or a touch stops a merge or an attempt's start at the 2 minute limit.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "1 h"
+    },
+    {
+      "id": "role-effort",
+      "scope": "product",
+      "estimate": "1.5 to 2 h",
+      "stage": "later",
+      "theme": "speed",
+      "kind": "feature",
+      "title": "Reasoning effort and a sub-agent model for each role",
+      "summary": "A role declares both, and the launch applies them. A sub-agent model is for search only.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "waste-report",
+      "scope": "product",
+      "estimate": "2 to 3 h",
+      "stage": "later",
+      "theme": "speed",
+      "kind": "feature",
+      "title": "A waste report from recorded sessions",
+      "summary": "`churn report` flags each pattern of waste with its cost and a remedy: incomplete attempts, large tool results billed again, a fixed prefix that is too big, avoidable cold starts and refused calls.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "agent-feedback",
+      "title": "Feedback from the agents",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "Each final report may say what blocked the agent, what it worked around and what it wished it had. `churn report` shows the notes as one ledger beside the counted faults.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "2 to 3 h"
+    },
+    {
+      "id": "codex-driver-cost",
+      "title": "The driver's cost in the report, then a Codex driver",
+      "stage": "later",
+      "theme": "speed",
+      "kind": "feature",
+      "summary": "`churn driver` can start a Codex session, and a driver session of either kind records its tokens, model and price for its project.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "2 h, then 3 to 4 h"
+    },
+    {
+      "id": "starter-factory-layers",
+      "scope": "product",
+      "estimate": "2 to 4 h, decision",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "feature",
+      "title": "The starter factory offers layered checks and more lanes",
+      "summary": "`churn onboard` writes the lanes build and line-assembly and four plain checks. Layered checks and the lanes architecture, integration and rules-testing exist only in Churn's own repository.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "wide-mechanical-change",
+      "title": "The factory can take a wide mechanical change",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "fix",
+      "summary": "A rename across 98 files could not be drafted: the curator names every file, at most ten for a slice, and has five minutes for a run.",
+      "detail": "Seen on 27 Dec with the rename to Churn. The curator cut a search and replace of 188 lines into twelve slices with temporary links between them, then said the owner should make the edit. A larger request ended twice at the five minute limit while the curator read where each name lives. A change that one command makes, and that the typecheck and the suite prove, needs a route that names a pattern and a proof in place of a list of files.",
+      "sources": [
+        {
+          "label": "ADR 0067",
+          "path": "../adr/0067-the-factory-is-named-churn.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "2 to 3 h"
+    },
+    {
+      "id": "delegation-toggle",
+      "title": "A delegation toggle that the floor respects",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "The owner's delegation to the driver is recorded, so the floor knows which stops the driver may pass and which stay the owner's alone.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "3 to 4 h, decision"
+    },
+    {
+      "id": "push-gate",
+      "title": "The push is your gate",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "feature",
+      "summary": "Merges to main need no one. `churn push` is the only command that pushes, and the roster shows how far main is ahead of the remote and which orders those commits are.",
+      "detail": "It needs a remote first.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "3 to 5 h, decision"
+    },
+    {
+      "id": "pull-request-route",
+      "title": "A work order leaves as a pull request",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "feature",
+      "summary": "A change lands only by a local merge into the default branch. A repository whose default branch is protected on its host needs the proved branch pushed and a pull request opened in its place.",
+      "detail": "Found on 27 Dec while listing what a work repository needs before it is onboarded. It follows `push-gate`, and the Churn description promises it. Open: who opens the pull request, what the factory does when the host's review asks for changes, and how the local default branch follows the remote after the host merges.",
+      "scope": "product",
+      "estimate": "with the push gate",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "role-benchmark",
+      "scope": "product",
+      "estimate": "4 to 6 h, after a spike",
+      "stage": "evaluate",
+      "theme": "proof",
+      "kind": "evaluation",
+      "title": "A benchmark for each role, from a repository's own landed orders",
+      "summary": "A replay of landed orders gives the cost, the quality and the reliability of a model on a harness for a role, and the role moves to the best of them.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "driver-onboarding",
+      "title": "Onboarding that the driver leads",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "The driver reads the repository, asks the owner about the checks, the protected paths, the lanes and the conventions, and shows what happens while the factory is adapted.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "4 to 6 h"
+    },
+    {
+      "id": "release-cycle",
+      "title": "A release cycle",
+      "stage": "next",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "Versions, notes of what changed and a way back, before any work repository is onboarded.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "4 to 8 h, decision"
+    },
+    {
+      "id": "other-sources",
+      "title": "Work from a backlog file, GitHub issues and Jira",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "Today each piece of work is handed in by hand. The factory picks work up from a backlog file in the repository first, then from issue trackers.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "3 to 5 h a source"
+    },
+    {
+      "id": "one-churn-folder",
+      "title": "One `.churn` folder for an installation",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "One place for the user config, the state, the runtime releases and every project's definition, for the personal installation.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "1 to 2 days"
+    },
+    {
+      "id": "owner-client",
+      "title": "An owner's client outside the terminal",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "Churn's own client, not tied to herdr-app: a core API with thin adapters, and MCP for the driver. The local dashboard and the driver session do this work until then.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "weeks, design first"
+    },
+    {
+      "id": "hold-to-files",
+      "title": "A worker is held to the files its order names",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "fix",
+      "summary": "On fastify a worker changed a file outside its order's scope. The foreman said so and merged.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "none"
+    },
+    {
+      "id": "loader-warnings",
+      "title": "The factory says which declared settings it does not act on",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "fix",
+      "summary": "A `.factory/` may declare gates and `setupCommands` that this runtime never runs, and the loader's warnings are never shown. `churn start` shows the warnings, warns about gates, and either runs `setupCommands` in a new worktree or refuses them.",
+      "detail": "From the Open Factory Spec spike of 26 Dec, its first two recommendations. This factory declares no gate, so nothing is wrong today; the risk is a factory that expects a human pause and gets none. Needs an ADR to record that the gates of ADR 0007 are not active.",
+      "sources": [
+        {
+          "label": "Spike report",
+          "path": "../../spikes/open-factory-spec/REPORT.md"
+        }
+      ],
+      "scope": "product",
+      "estimate": "none"
     },
     {
       "id": "ai-memory",
@@ -417,7 +562,42 @@
           "label": "Backlog",
           "path": "../plan/BACKLOG.md"
         }
-      ]
+      ],
+      "scope": "product",
+      "estimate": "none, decision"
+    },
+    {
+      "id": "test-cycle",
+      "title": "A short test cycle",
+      "stage": "running",
+      "theme": "speed",
+      "kind": "feature",
+      "summary": "Churn's rules are tested in-process at every landing. The integration layer keeps the contract tests of the wt and hc stand-ins, a few whole flows, and what needs a real process.",
+      "detail": "The merge, lanes and features areas are being mapped against the process-free tests. Each gap they list becomes an order in the lane `rules-testing`, and the other areas follow by the same route.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "repository",
+      "estimate": "about 4 h left"
+    },
+    {
+      "id": "rules-registry",
+      "title": "Rules and decisions as typed data",
+      "stage": "evaluate",
+      "theme": "proof",
+      "kind": "evaluation",
+      "summary": "Parked by the owner on 2026-12-28: a rules registry and a new decision practice, with the documents generated from the data.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ],
+      "scope": "repository",
+      "estimate": "days, parked"
     }
   ]
 }
