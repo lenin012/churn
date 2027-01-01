@@ -116,22 +116,6 @@
       ]
     },
     {
-      "id": "relay-grant-limits",
-      "title": "The driver's relay keeps the grant's limits",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "1 to 2 h",
-      "summary": "Estimate: 1 to 2 h. From the code review of 2027-01-01. A Hand in through the relay (`packages/cli/src/driver-relay.ts`) passes any lane and does not look at defaults the curator took; the console grant refuses both. To build: the relay hands in only on the draft's own lane and refuses a draft with taken defaults the owner has not confirmed, by one rule that both routes call; a replay of a committed action whose wake did not run does the wake, and a failed start is not shown as alive; an action outside the grant's stored actions is refused; one test for each refusal and routing of the relay. The decisions are taken: an explicit lane override is refused, and keys committed before the fix stay replay-only.",
-      "detail": "Why it is here: Until it lands, the driver's grant (ADR 0132) is wider than the owner chose: the lane decides which gates apply. It must land before the grant's first live use. Why this estimate: The plan has five slices, all in the driver's relay and grant files, with rules tests. State: Running since 2027-01-01. The driver released the held order `churn/enforce-driver-grant-limits-and-recover` under the owner's delegation, as one of the fixes a rollout needs.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "one-tree-guard",
       "title": "One guard for a changed tree around a check",
       "stage": "later",
