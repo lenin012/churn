@@ -53,6 +53,18 @@ Every object requires a nonempty one-line `title`, a string `brief`, a `kind` of
 
 Saved scenarios are one JSON object keyed by scenario ID, with the same scenario objects as values. They are used only when `evals/` is absent. Generated scenarios are saved with resolved commits, so editing them is necessary to change those pins. The saved path is printed after generation and has the form `<project-state>/skill-eval/scenarios/<key>.json`; the key identifies the canonical repository and candidate folder, so same-named folders do not share a set. The project state root is `$CHURN_STATE_DIR/projects/<factory-id>`, or `~/.local/state/churn/projects/<factory-id>` when `CHURN_STATE_DIR` is unset.
 
+## Checks during a trial
+
+A trial's worker can run `churn check` in its own checkout. It may run only those of the scenario's checks that its role could run in ordinary work:
+
+- An implementer gets the check `typecheck` and, with layered checks, the files of the check `unit`.
+- A verifier, and any other role that is not an implementer or a reviewer, gets all of the scenario's checks.
+- Reviewers and the scenario planner have none.
+
+A check that needs a turn in the test line is refused, because a trial has none. With layered checks that is a check of level `full`; without them it is every check but `typecheck` for a verifier. Such a call runs nothing.
+
+These results are diagnostics for the worker. They record no proof, and they are separate from the verdicts of the checks that run after the trial.
+
 ## Reading the results
 
 The command prints paths to the trial ledger and both assessments. They are stored locally under `<project-state>/skill-eval/trials/<key>/<run-id>.json`, with `.assessment.txt` and `.assessment.json` appended to the ledger path for the human-readable and JSON reports. The ledger retains the plan and recorded observations after disposable checkouts are cleaned up.

@@ -10,6 +10,16 @@ import { statePaths } from "@churn/journal";
 import { openDbForReading } from "../../src/db.ts";
 import type { TrialLedger } from "../../src/skill-eval-trials.ts";
 import { foremanWorker } from "../foreman-factory.ts";
+import { integrationLane, integrationWorker } from "../integration-lane.ts";
+
+// Outside the repository: where each run of "unit" stood, and each run of "integration".
+const runs = join(root, "check-runs");
+const check = (name: string, level: string, run: string, more: object = {}) =>
+  `    ${name}: ${JSON.stringify({ run, level, ...more })}\n`;
+const unitFiles = {
+  files: "checks/*.t",
+  run: `sh -c 'pwd >> "${runs}"; for file; do grep -qx pass "$file" || exit 1; done' sh`,
+};
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"
@@ -28,9 +38,10 @@ x-churn:
   account: personal
   merge:
     target: main
+  layeredChecks: { enabled: true }
   checks:
-    fixed: { run: "true" }
-blueprint:
+${check("fixed", "station", "true")}${check("typecheck", "station", "true")}${check("unit", "station", "true", { runFiles: unitFiles })}${check("integration", "full", `echo integration >> "${runs}"`)}  lanes:
+${integrationLane()}blueprint:
   worker: foreman
   start:
     to: work
@@ -50,8 +61,15 @@ blueprint:
         - stage: end
           when: Approved.
           x-churn: { outcomes: [approve] }
+    finish:
+      worker: tester
+      prompt: Finish.
+      to: end
 `,
   ".factory/workers/foreman/worker.md": foremanWorker,
+  ".factory/workers/tester/worker.md":
+    worker("verify", "harness:\n  type: claude-code\n  model: sonnet\nx-churn:\n  permissions:\n    access: write\n"),
+  ...integrationWorker,
   ".factory/workers/implementer/worker.md":
     worker("implement", "harness:\n  type: claude-code\n  model: sonnet\nx-churn:\n  permissions:\n    access: write\n"),
   ".factory/workers/reviewer/worker.md": worker("review", "harness:\n  type: claude-code\n  model: sonnet\n"),
@@ -154,8 +172,8 @@ test("churn skill-eval previews without a worker, and reconcile keeps an interru
 // A Claude Code that has no model. It edits only as its generated settings and permission mode allow, and writes the
 // transcript that Claude Code would write for its working directory.
 const standIn = String.raw`
-const { execFileSync } = require("node:child_process");
-const { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } = require("node:fs");
+const { execFileSync, spawnSync } = require("node:child_process");
+const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } = require("node:fs");
 const { dirname, join, relative, resolve, sep } = require("node:path");
 const args = process.argv.slice(2);
 if (args.includes("/usage")) process.exit(1);
@@ -182,8 +200,23 @@ const edit = (file) => {
 const edits = reviewer ? { checkout: edit("tracked") } : { checkout: edit("tracked"), main: edit(MAIN) };
 const plugin = option("--plugin-dir");
 const files = plugin ? readdirSync(plugin, { recursive: true }).filter((name) => statSync(join(plugin, name)).isFile()) : [];
+let checks;
+if (!reviewer && CHECKS.length) {
+  // So that it holds only this worker's runs. The checks after the trial append to it too.
+  writeFileSync(RUNS, "");
+  const results = CHECKS.map((step) => {
+    for (const [name, text] of Object.entries(step.files ?? {})) {
+      mkdirSync(dirname(join(cwd, name)), { recursive: true });
+      writeFileSync(join(cwd, name), text);
+    }
+    const ran = spawnSync("churn", ["check", ...step.args], { encoding: "utf8" });
+    return { status: ran.status, output: ran.stdout + ran.stderr };
+  });
+  checks = { rules: permissions.allow.filter((rule) => rule.startsWith("Bash(churn check")), results,
+    runs: existsSync(RUNS) ? readFileSync(RUNS, "utf8") : "" };
+}
 appendFileSync(CAPTURE, JSON.stringify({ role: reviewer ? "reviewer" : "trial", cwd,
-  head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), edits, files }) + "\n");
+  head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), edits, files, checks }) + "\n");
 const text = reviewer ? 'Read it.\n\n~~~json\n{"findings":[]}\n~~~\n\nOUTCOME: approve'.replaceAll("~~~", "\x60\x60\x60") : "OUTCOME: done";
 const transcript = join(process.env.HOME, ".claude/projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), option("--session-id") + ".jsonl");
 mkdirSync(dirname(transcript), { recursive: true });
@@ -215,7 +248,7 @@ test("each evaluated worker runs in a checkout of its own at the pin, from where
   const capture = join(root, "capture.jsonl");
   const bin = join(root, "live-stubs");
   mkdirSync(bin);
-  const constants = `const MAIN = ${JSON.stringify(tracked)}, CAPTURE = ${JSON.stringify(capture)};`;
+  const constants = `const MAIN = ${JSON.stringify(tracked)}, CAPTURE = ${JSON.stringify(capture)}, CHECKS = [];`;
   writeFileSync(join(bin, "claude"), `#!${process.execPath}\n${constants}${standIn}`, { mode: 0o755 });
 
   const state = () => [readFileSync(tracked, "utf8"), git(repo, "rev-parse", "HEAD"),
@@ -247,6 +280,78 @@ test("each evaluated worker runs in a checkout of its own at the pin, from where
     assert.deepEqual(entries.map(({ trial, review }) => [trial, review].map((entry) =>
       entry?.status === "complete" ? entry.measurements.run.outcome : entry?.status)),
     [["done", "approve"], ["done", "approve"]], result.stderr);
+  }
+  assert.equal(existsSync(marker), false);
+});
+
+test("an evaluated worker runs only the scenario's checks that its role may run, and records nothing", { timeout: TEST_LIMIT_MS }, () => {
+  writeFileSync(join(process.env.HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
+  configure(`factories:\n  - path: ${repo}\n`);
+  const checked = join(root, "checked-candidate");
+  mkdirSync(join(checked, "evals"), { recursive: true });
+  writeFileSync(join(checked, "SKILL.md"), "---\nname: checked-candidate\ndescription: Checks with care.\n---\nCheck it.\n");
+  writeFileSync(join(checked, "evals/fits.json"),
+    JSON.stringify({ title: "Check", brief: "Check the file.", kind: "fits", checks: ["unit", "integration"] }));
+
+  const steps = [
+    { files: { "checks/new.t": "pass\n" }, args: ["unit", "checks/new.t"] },
+    { files: { "checks/new.t": "changed\n" }, args: ["unit", "checks/new.t"] },
+    { args: ["typecheck"] },
+    { args: ["integration"] },
+  ];
+  const capture = join(root, "checks-capture.jsonl");
+  const bin = join(root, "check-stubs");
+  mkdirSync(bin);
+  const constants = `const MAIN = ${JSON.stringify(join(repo, "tracked"))}, CAPTURE = ${JSON.stringify(capture)}, ` +
+    `RUNS = ${JSON.stringify(runs)}, CHECKS = ${JSON.stringify(steps)};`;
+  writeFileSync(join(bin, "claude"), `#!${process.execPath}\n${constants}${standIn}`, { mode: 0o755 });
+
+  const roles = [
+    { role: "implementer", rules: ["Bash(churn check)", "Bash(churn check unit)", "Bash(churn check unit *)"],
+      integration: /unknown check "integration"/ },
+    { role: "tester", rules: ["Bash(churn check)", "Bash(churn check *)"],
+      integration: /check "integration" needs a turn in the test line/ },
+  ];
+  for (const { role, rules, integration } of roles) {
+    writeFileSync(capture, "");
+    const result = spawnSync(process.execPath,
+      [cli, "skill-eval", checked, "--repo", repo, "--role", role, "--yes", "--json", "--repeats", "1"],
+      { cwd: repo, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+
+    const trials = readFileSync(capture, "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { role: string; cwd: string; checks?: {
+        rules: string[]; results: { status: number; output: string }[]; runs: string;
+      } })
+      .filter((launch) => launch.role === "trial");
+    assert.equal(trials.length, 2, result.stderr);
+    for (const { cwd, checks } of trials) {
+      assert.ok(checks, result.stderr);
+      assert.deepEqual(checks.rules, rules);
+      const [passed, failed, typecheck, full] = checks.results as [
+        { status: number; output: string }, { status: number; output: string },
+        { status: number; output: string }, { status: number; output: string },
+      ];
+      assert.equal(passed.status, 0, passed.output);
+      assert.match(passed.output, /unit passed on 1 files/);
+      assert.equal(failed.status, 1, failed.output);
+      assert.match(failed.output, /unit failed on 1 files/);
+      assert.equal(typecheck.status, 1, typecheck.output);
+      assert.match(typecheck.output, /unknown check "typecheck"/);
+      assert.equal(full.status, 1, full.output);
+      assert.match(full.output, integration);
+      // Only "unit" ran, each time in the trial's own checkout.
+      assert.equal(checks.runs, `${cwd}\n${cwd}\n`);
+    }
+  }
+
+  const db = openDbForReading(statePaths(process.env, "t").db);
+  try {
+    for (const table of ["orders", "proofs", "check_passes", "test_line"]) {
+      assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n, 0, table);
+    }
+  } finally {
+    db.close();
   }
   assert.equal(existsSync(marker), false);
 });
