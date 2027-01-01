@@ -408,7 +408,7 @@ export async function runCheck(
   worktree: string,
   logPath: string,
   env = process.env,
-  { files, header, quiet, onStart, checkIn, onChunk, set = [], whole }: {
+  { files, header, quiet, onStart, checkIn, onChunk, set = [], whole, launch = spawn }: {
     files?: string[];
     header?: string;
     quiet?: boolean;
@@ -417,6 +417,7 @@ export async function runCheck(
     checkIn?: { minutes: number; notify: (elapsedMs: number, signal: AbortSignal) => Promise<void> };
     set?: string[];
     whole?: boolean;
+    launch?: typeof spawn;
   } = {},
 ) {
   const command = files ? check.runFiles!.run : check.run;
@@ -453,7 +454,7 @@ export async function runCheck(
   const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
   for (const signal of signals.filter((signal) => process.listenerCount(signal) === 0)) process.on(signal, abandon);
   // Nobody watches the terminal, so a check that asks something gets no answer.
-  const child = spawn("sh", args, {
+  const child = launch("sh", args, {
     cwd: worktree,
     // What the check runs is no act of the owner's.
     env: { ...inherited, CHURN_CHECK: "1", ...(dir && { CHURN_EVIDENCE: dir }), ...(plan && { CHURN_PLAN: plan }) },

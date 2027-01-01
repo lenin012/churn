@@ -276,8 +276,9 @@ function disconnect() {
   const invocations = new Set(running.values());
   if (active) invocations.add(active);
   for (const invocation of invocations) invocation.child?.kill("SIGTERM");
-  for (const invocation of invocations) clearDeadlines(invocation);
-  running.clear();
+  for (const invocation of invocations) {
+    for (const timer of invocation.timers.values()) clearTimer(timer);
+  }
 }
 if (!options) {
   const lines = createInterface({ input: process.stdin });

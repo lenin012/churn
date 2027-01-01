@@ -86,6 +86,18 @@ test("attachment survives another notice and an edit followed by a revert", () =
   assert.equal(call(4).kind, "start");
 });
 
+test("an observed edit takes precedence over replacement when the current tree differs", () => {
+  let tree = "old";
+  const checks = new CheckVerdicts(() => tree);
+  const first = checks.attach("a", 1);
+  tree = "new";
+  assert.equal(checks.attach("a", 2).kind, "wait");
+  checks.finish("a", first.pending, { output: "original", isError: false, tree: "old" }, [], true);
+  const collected = checks.attach("a", 3);
+  assert.equal(collected.kind, "result");
+  assert.match(collected.verdict!.output, /original[\s\S]*stale/);
+});
+
 test("a completed stale verdict starts one replacement and retains its explanation across a notice", () => {
   let tree = "old";
   const checks = new CheckVerdicts(() => tree);

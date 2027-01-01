@@ -1,13 +1,15 @@
 import { strict as assert } from "node:assert";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { serve } from "../../src/codex-worker-actions.ts";
 import { RESPONSE_MS, TAIL_BYTES } from "../../src/codex-check-progress.ts";
 import { boundedCheckOutput, reportCheckFailure } from "../../src/check.ts";
+import { runCheck } from "../../src/checks.ts";
+import { spawn } from "node:child_process";
 
 function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => void) {
   let time = 0;
@@ -17,7 +19,7 @@ function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => vo
   const children: (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => void })[] = [];
   const answers = new Map<number, any>();
   const server = serve({
-    read: (name) => name === "codex-rules.json" ? { actions: { check: "any" } } : { worktree: "/tmp", commandCheckInMinutes },
+    read: (name) => name === "codex-rules.json" ? { actions: { check: "any", rm: true } } : { worktree: "/tmp", commandCheckInMinutes },
     launch: () => {
       onLaunch?.(timers.size);
       const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => {} });
@@ -31,11 +33,71 @@ function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => vo
     clearTimer: (timer) => { timers.delete(timer as unknown as number); },
   });
   const call = (id: number, args: object = {}) => server.receive(JSON.stringify({ id, method: "tools/call", params: { name: "churn_check", arguments: args } }));
+  const rm = (id: number) => server.receive(JSON.stringify({ id, method: "tools/call", params: { name: "churn_rm", arguments: { path: "file" } } }));
   const advance = (ms: number) => { time += ms; for (const [id, timer] of timers) if (timer.at <= time) { timers.delete(id); timer.fn(); } };
   const text = (id: number) => answers.get(id)?.content[0].text as string | undefined;
   const finish = (index = 0, checked = "old") => { children[index]!.emit("message", { type: "checked-tree", tree: checked }); children[index]!.emit("close", 0); };
-  return { call, advance, text, finish, children, answers, server, timerCount: () => timers.size };
+  return { call, rm, advance, text, finish, children, answers, server, timerCount: () => timers.size };
 }
+
+test("disconnect retains outstanding check and removal responses until close", () => {
+  const s = setup();
+  s.call(1);
+  s.call(2);
+  s.rm(3);
+  s.server.disconnect();
+  assert.equal(s.timerCount(), 0);
+  s.children[0]!.stdout.emit("data", Buffer.from("check result"));
+  s.finish();
+  s.children[1]!.stdout.emit("data", Buffer.from("removed"));
+  s.children[1]!.emit("close", 0);
+  assert.match(s.text(1)!, /check result/);
+  assert.match(s.text(2)!, /check result/);
+  assert.equal(s.text(3), "removed");
+});
+
+test("removal returns its child result and cancellation suppresses it", () => {
+  const s = setup();
+  s.rm(1);
+  s.children[0]!.stderr.emit("data", Buffer.from("failed to remove"));
+  s.children[0]!.emit("close", 1);
+  assert.equal(s.text(1), "failed to remove");
+  assert.equal(s.answers.get(1).isError, true);
+  s.rm(2);
+  let signal: string | undefined;
+  s.children[1]!.kill = ((value: string) => { signal = value; }) as () => void;
+  s.server.receive(JSON.stringify({ method: "notifications/cancelled", params: { requestId: 2 } }));
+  assert.equal(signal, "SIGTERM");
+  s.children[1]!.emit("close", 0);
+  assert.equal(s.text(2), undefined);
+});
+
+test("runner streams reach the log and callback while the failure hint uses stdout", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "churn-runner-"));
+  const log = join(dir, "check.log");
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), stdio: [],
+    pid: undefined, exitCode: null, signalCode: null });
+  const chunks: string[] = [];
+  const diagnostic: string[] = [];
+  t.mock.method(process.stdout, "write", ((chunk: string | Uint8Array) => { diagnostic.push(chunk.toString()); return true; }) as typeof process.stdout.write);
+  try {
+    const result = runCheck({ name: "unit", run: "test", timeoutMinutes: 1, required: true }, dir, log, {}, {
+      launch: (() => child) as unknown as typeof spawn,
+      onChunk: (chunk) => { chunks.push(chunk.toString()); assert.match(readFileSync(log, "utf8"), new RegExp(chunk.toString())); },
+    });
+    child.stdout.emit("data", Buffer.from("stdout chunk\n"));
+    child.stderr.emit("data", Buffer.from("stderr chunk\n"));
+    child.emit("close", 1);
+    assert.equal((await result).passed, false);
+    assert.deepEqual(chunks, ["stdout chunk\n", "stderr chunk\n"]);
+    assert.match(readFileSync(log, "utf8"), /stdout chunk\nstderr chunk\nchurn: a check gets only a short environment/);
+    assert.match(diagnostic.join(""), /churn: a check gets only a short environment/);
+    assert.doesNotMatch(diagnostic.join(""), /stdout chunk|stderr chunk/);
+  } finally {
+    t.mock.restoreAll();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("the response deadline is independent of the configured interval", () => {
   for (const interval of [undefined, 0.1, 15]) {
