@@ -4,9 +4,41 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { UserConfig } from "@churn/contracts";
-import { observeChecks, observeSkillUse } from "../../src/skill-eval-observations.ts";
+import { observeChecks, observeRun, observeSkillUse } from "../../src/skill-eval-observations.ts";
+import type { observeRoleSettlement } from "../../src/attempt.ts";
 import { parseScenarios } from "../../src/skill-eval-input.ts";
 import type { guardedRunCheck } from "../../src/checks.ts";
+
+test("settled trial and review records retain usage provenance and unpriced parts", () => {
+  const card = { path: "fixture", models: { main: {
+    input_cost_per_token: 1, cache_read_input_token_cost: 2,
+    cache_creation_input_token_cost: 3, output_cost_per_token: 4,
+  } } };
+  const settled: Awaited<ReturnType<typeof observeRoleSettlement>> = {
+    result: "reported", feedback: undefined, commit: undefined, notStarted: undefined,
+    summary: { result: "reported", outcome: "done", denied: [], changedLines: 7, exitCode: 0, signal: null,
+      startedAt: "2027-01-01T00:00:00Z", endedAt: "2027-01-01T00:00:02Z" },
+    direction: { todos: [], recentTools: [], denied: [], refusedCalls: 0, lowerBound: false,
+      tokens: { input: 3, cacheRead: 4, cacheCreation: 0, output: 5 },
+      modelParts: [{ model: "main", tokens: { input: 3, cacheRead: 4, cacheCreation: 0, output: 5 } }] },
+  };
+  const record = observeRun(settled, "codex", card);
+  assert.equal(record.outcome, "done");
+  assert.equal(record.elapsedMs, 2000);
+  assert.equal(record.changedLines, 7);
+  assert.deepEqual(record.usage, { provenance: "session_totals", models: [
+    { model: "main", input: 3, cacheRead: 4, cacheCreation: 0, output: 5 },
+  ] });
+  assert.deepEqual(record.price, { usd: { input: 3, cacheRead: 8, cacheCreation: 0, output: 20 }, fiveMinuteRate: false, oneHourRate: false });
+  const review = structuredClone(settled);
+  review.direction!.lowerBound = true;
+  review.direction!.modelParts!.push({ model: "unknown", tokens: { input: 1, cacheRead: 0, cacheCreation: 0, output: 0 } });
+  assert.equal(observeRun(review, "codex", card).usage?.provenance, "lower_bound");
+  assert.deepEqual(observeRun(review, "codex", card).price, { unpriced: "model not on the card" });
+  assert.deepEqual(observeRun(undefined, "codex", card), { result: null, outcome: null, elapsedMs: null,
+    changedLines: null, usage: null, price: { unpriced: "no tokens" } });
+  assert.equal(JSON.parse(JSON.stringify(record)).usage.models[0].model, "main");
+});
 
 test("trial checks use frozen declarations and the filtered check environment", async () => {
   const config: UserConfig = {

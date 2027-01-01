@@ -3,7 +3,45 @@ import { join } from "node:path";
 import { checkEnvironment } from "@churn/agents";
 import type { UserConfig } from "@churn/contracts";
 import { guardedRunCheck, shortEnvironment } from "./checks.ts";
+import type { observeRoleSettlement } from "./attempt.ts";
+import { partRuns, priceOf, type PriceCard, type RunTokens } from "./list-price.ts";
 import type { Scenario } from "./skill-eval-input.ts";
+
+/** Serializable measurements shared by trial and reviewer records. */
+export function observeRun(
+  settled: Awaited<ReturnType<typeof observeRoleSettlement>> | undefined, harness: string, card: PriceCard,
+) {
+  const direction = settled?.direction;
+  const tokens = direction?.tokens;
+  const run: RunTokens = {
+    model: direction?.model ?? null,
+    inputTokens: tokens?.input ?? null,
+    cacheReadTokens: tokens?.cacheRead ?? null,
+    cacheCreationTokens: tokens?.cacheCreation ?? null,
+    outputTokens: tokens?.output ?? null,
+    cacheCreation5mTokens: direction?.cacheLifetimes?.fiveMinutes ?? null,
+    cacheCreation1hTokens: direction?.cacheLifetimes?.oneHour ?? null,
+    modelParts: direction?.modelParts ?? null,
+    harness,
+  };
+  const start = Date.parse(settled?.summary.startedAt ?? "");
+  const end = Date.parse(settled?.summary.endedAt ?? "");
+  return {
+    result: settled?.result ?? null,
+    outcome: settled?.result === "reported" ? settled.summary.outcome ?? null : null,
+    elapsedMs: Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null,
+    changedLines: settled?.summary.changedLines ?? null,
+    usage: tokens ? {
+      provenance: direction?.lowerBound === undefined ? "unknown" as const :
+        direction.lowerBound ? "lower_bound" as const : "session_totals" as const,
+      models: partRuns(run).map((part) => ({
+        model: part.model, input: part.inputTokens, cacheRead: part.cacheReadTokens,
+        cacheCreation: part.cacheCreationTokens, output: part.outputTokens,
+      })),
+    } : null,
+    price: priceOf(run, card),
+  };
+}
 
 /** Measure the declarations resolved before the trial, without creating check proofs. */
 export async function observeChecks(
