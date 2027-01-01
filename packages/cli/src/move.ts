@@ -2,7 +2,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { type StatePaths, statePaths } from "@churn/journal";
-import { copyRecords, type Db, dropRecords, moveRefusal, openDb, recordsOf, transaction } from "./db.ts";
+import { copyRecords, type Db, dropRecords, moveRefusal, openDb, recordsOf, recordTables, transaction } from "./db.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { heldLock } from "./state.ts";
 
@@ -40,23 +40,25 @@ function moveRecords(db: Db, repo: string, factory: string, shared: StatePaths, 
   return transaction(db, () => {
     const { orders, requests } = recordsOf(db, repo);
     const counts = { orders: orders.length, requests: requests.length };
-    if (!orders.length && !requests.length) return counts;
+    const ids = [...orders.map((order) => order.orderId), ...requests];
+    const picked = JSON.stringify({ ids, repo });
+    const hasRow = ([table, where]: [string, string]) => db.prepare(`SELECT 1 FROM ${table} WHERE ${where} LIMIT 1`).get(picked);
+    if (!recordTables.some(hasRow)) return counts;
     const reason = refusalOf(db, repo, factory, shared);
     if (reason) throw new Error(`cannot move ${repo}: ${reason}`);
 
-    const ids = [...orders.map((order) => order.orderId), ...requests];
     const old = join(shared.root, "orders") + sep;
     const newPath = (path: string) => (path.startsWith(old) ? join(own.root, "orders", path.slice(old.length)) : path);
     const to = openDb(own.db);
     try {
-      copyRecords(db, to, ids, newPath);
+      copyRecords(db, to, ids, newPath, repo);
     } finally {
       to.close();
     }
     for (const { slug, sharedSlug } of orders) moveFolder(shared.order(slug), own.order(slug), sharedSlug);
     for (const id of requests) moveFolder(shared.request(id), own.request(id));
     // Last: rows that are still shared tell the next run what is left to do.
-    dropRecords(db, ids);
+    dropRecords(db, ids, repo);
     return counts;
   });
 }

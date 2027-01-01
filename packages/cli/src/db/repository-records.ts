@@ -6,14 +6,16 @@ import { alive } from "./locks.ts";
 import type { MergeFailure } from "./merges.ts";
 import { lineTickets, occupies } from "./test-line.ts";
 
-const isMoved = (column: string) =>`${column} IN (SELECT value FROM json_each(?1))`;
+const isMoved = (column: string) =>`${column} IN (SELECT value FROM json_each(?1, '$.ids'))`;
+
+const ofRepo = "repo = json_extract(?1, '$.repo')";
 
 const ofMovedRepos = `repo IN (SELECT repo FROM orders WHERE ${isMoved("order_id")}
   UNION SELECT repo FROM requests WHERE ${isMoved("request_id")})`;
 
 /**
- * Every table with the records of work orders and requests, parents before children, and what picks the rows of a JSON
- * array of their ids.
+ * Every table with the records of work orders, requests, and repositories, parents before children, and what picks the
+ * rows of a JSON object `{ ids, repo }`: the ids of the orders and requests, and the repository, if its own rows go too.
  */
 export const recordTables: [table: string, where: string][] = [
   ...["orders", "tasks", "attempts", "proofs", "events"].map((table): [string, string] => [table, isMoved("order_id")]),
@@ -43,6 +45,8 @@ export const recordTables: [table: string, where: string][] = [
     "packets", "milestones", "full_check_projects", "full_check_landings", "full_check_runs", "full_check_periods",
     "pending_runtime_updates", "worker_harness"]
     .map((table): [string, string] => [table, ofMovedRepos]),
+  ...["driver_sessions", "codex_driver_sessions", "isolated_runs"].map((table): [string, string] => [table, ofRepo]),
+  ["isolated_run_lifecycle", `run_id IN (SELECT run_id FROM isolated_runs WHERE ${ofRepo})`],
 ];
 
 export type WorkerHarness = "claude-code" | "codex";
@@ -95,7 +99,10 @@ export function moveRefusal(db: Db, repo: string): string | undefined {
     // A blocked order moves, and can be answered in its new place.
     const open = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND state = 'open'").get(repo);
     if (open) return `work order ${open.order_id} is open`;
-    return runningRefusal(db, repo);
+    const running = runningRefusal(db, repo);
+    if (running) return running;
+    const isolated = db.prepare("SELECT run_id FROM isolated_runs WHERE repo = ? AND state != 'released'").get(repo);
+    return isolated && `isolated run ${isolated.run_id} is not released`;
   });
 }
 
@@ -161,21 +168,24 @@ function movedRow(table: string, row: Record<string, SQLOutputValue>, newPath: (
 }
 
 /**
- * Copies the records of these order and request ids, replacing what `to` already has of them, such as after a killed
- * run. Refuses when `to` has another work order under one of the ids.
+ * Copies the records of these order and request ids, and with `repo` also its sessions and isolated runs, replacing what
+ * `to` already has of them, such as after a killed run. Refuses when `to` has another work order under one of the ids.
  */
-export function copyRecords(from: Db, to: Db, ids: string[], newPath: (path: string) => string) {
-  const moved = JSON.stringify(ids);
+export function copyRecords(from: Db, to: Db, ids: string[], newPath: (path: string) => string, repo?: string) {
+  const moved = JSON.stringify({ ids, repo });
   transaction(to, () => {
     const other = to.prepare("SELECT 1 FROM orders WHERE order_id = ? AND (repo != ? OR created_at != ?)");
     const orders = from.prepare(`SELECT order_id, repo, created_at FROM orders WHERE ${isMoved("order_id")}`).all(moved);
     for (const { order_id, repo, created_at } of orders) {
       if (other.get(order_id!, repo!, created_at!)) throw new Error(`another work order ${order_id} is there already`);
     }
-    deleteRecords(to, moved);
+    // Without `repo`: `to` may have sessions and runs of its own.
+    deleteRecords(to, JSON.stringify({ ids }));
     for (const [table, where] of recordTables) {
-      // Another repository may already use the keys of these two.
-      const insert = table === "hold_coverage" ? "INSERT OR REPLACE"
+      // Rows of `to` under the same keys stay until here, so the source replaces them. Another repository may already
+      // use the keys of `command_keys` and `foreman_merges`.
+      const insert = ["hold_coverage", "driver_sessions", "codex_driver_sessions", "isolated_runs",
+        "isolated_run_lifecycle"].includes(table) ? "INSERT OR REPLACE"
         : table === "command_keys" || table === "foreman_merges" ? "INSERT OR IGNORE" : "INSERT";
       // In rowid order, by which events, attempts, and entries are read.
       for (const found of from.prepare(`SELECT * FROM ${table} WHERE ${where} ORDER BY rowid`).all(moved)) {
@@ -188,8 +198,8 @@ export function copyRecords(from: Db, to: Db, ids: string[], newPath: (path: str
   });
 }
 
-export function dropRecords(db: Db, ids: string[]) {
-  transaction(db, () => deleteRecords(db, JSON.stringify(ids)));
+export function dropRecords(db: Db, ids: string[], repo?: string) {
+  transaction(db, () => deleteRecords(db, JSON.stringify({ ids, repo })));
 }
 
 /** The repositories with work that goes on: an open or blocked order, or a running request. */
