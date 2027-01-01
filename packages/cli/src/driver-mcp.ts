@@ -6,10 +6,11 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { driverProject } from "./driver-project.ts";
-import { requestRevision, type RequestRow } from "./db.ts";
+import { requestRevision, cancelTargets, openDbForReading, readSnapshot, type RequestRow } from "./db.ts";
+import { pathsOfOrder } from "./state.ts";
 import { curateRequest, fullRequest, curateNew, curateAnswer, curateHandIn } from "./curate.ts";
 import { merge, mergeComparison } from "./merge.ts";
-import { say } from "./order.ts";
+import { say, hold, release, cancel } from "./order.ts";
 import { orderGit } from "./order-git.ts";
 
 type Project = Awaited<ReturnType<typeof driverProject>>;
@@ -76,13 +77,44 @@ export function driverOrderRelay(deps: {
   lookup: () => Promise<Roster>;
   reply: (id: string, file: string, key: string) => Promise<unknown>;
   merge: (id: string) => Promise<unknown>;
+  hold?: (id: string, until?: string) => Promise<unknown>;
+  release?: (id: string) => Promise<unknown>;
+  cancel?: (id: string, options: { yes?: boolean }) => Promise<unknown>;
+  targets?: (id: string) => { feature: { title: string } | null; orders: { orderId: string }[] };
   stateDir: string;
 }) {
   const replay = driverRelayReplay<unknown>();
+  const previews = new Map<string, { key: string; members: string[] }>();
   return async (project: Project, args: Arguments) => {
     const id = args.id as string;
-    driverOrder(project.repo, await deps.lookup(), id, false);
+    const roster = await deps.lookup();
+    driverOrder(project.repo, roster, id, false);
     if (args.operation === "merge") return replay("merge", args.key as string, () => deps.merge(id));
+    if (args.operation === "hold") {
+      if (args.until) driverOrder(project.repo, roster, args.until as string, false);
+      return replay("hold", args.key as string, () => deps.hold!(id, args.until as string | undefined));
+    }
+    if (args.operation === "release") return replay("release", args.key as string, () => deps.release!(id));
+    if (args.operation === "cancel") {
+      const key = args.key as string;
+      if (args.confirm === true && previews.get(id)?.key === key) throw new Error("confirmation requires a fresh key");
+      return replay("cancel", key, async () => {
+        const targets = deps.targets!(id);
+        const members = targets.orders.map(({ orderId }) => orderId).sort();
+        for (const member of members) driverOrder(project.repo, roster, member, false);
+        if (args.confirm === true) {
+          const preview = previews.get(id);
+          if (!targets.feature || !preview) throw new Error("feature cancellation requires a preview");
+          if (JSON.stringify(preview.members) !== JSON.stringify(members)) throw new Error("feature cancellation targets changed; preview again");
+          const result = await deps.cancel!(id, { yes: true });
+          previews.delete(id);
+          return result;
+        }
+        const result = await deps.cancel!(id, {});
+        if (targets.feature) previews.set(id, { key, members });
+        return result;
+      });
+    }
     if (args.operation !== "reply") throw new Error("This operation is not available yet");
     mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
     const dir = mkdtempSync(join(deps.stateDir, "driver-relay-"));
@@ -301,9 +333,16 @@ export async function driverMcp(repo: string): Promise<void> {
     handIn: curateHandIn, stateDir: statePaths(process.env).root });
   const orderRelay = driverOrderRelay({ lookup: readDriverRoster,
     reply: (id, file, key) => captureRelay(() => say(id, file, key)),
-    merge: (id) => captureRelay(() => merge(id)), stateDir: statePaths(process.env).root });
+    merge: (id) => captureRelay(() => merge(id)),
+    hold: (id, until) => captureRelay(() => hold(id, until)),
+    release: (id) => captureRelay(() => release(id)),
+    cancel: (id, options) => captureRelay(() => cancel(id, options)),
+    targets: (id) => {
+      const db = openDbForReading(pathsOfOrder(id).db);
+      try { return readSnapshot(db, () => cancelTargets(db, id)); } finally { db.close(); }
+    }, stateDir: statePaths(process.env).root });
   const handle = createDriverMcpHandler(await driverProject(repo), {
-    relay: (project, args) => args.operation === "reply" || args.operation === "merge"
+    relay: (project, args) => ["reply", "merge", "hold", "release", "cancel"].includes(args.operation as string)
       ? orderRelay(project, args) : captureRelay(() => relay(project, args)),
     floor: async (project, args) => driverFloorDigest(await readDriverFloor(project.repo), args.full === true),
     order: async (project, args) => driverOrder(project.repo, await readDriverRoster(), args.id as string, args.full === true),

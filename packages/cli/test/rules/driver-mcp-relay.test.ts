@@ -6,6 +6,58 @@ import { join } from "node:path";
 import { createDriverMcpHandler, driverOrderRelay, driverRelayReplay, driverRequestRelay } from "../../src/driver-mcp.ts";
 import type { RequestRow } from "../../src/db.ts";
 
+test("hold, release and cancellation relay commands and guard feature previews", async () => {
+  const repo = process.cwd();
+  const project = { repo } as Parameters<ReturnType<typeof driverOrderRelay>>[0];
+  const order = (id: string) => ({ order: id, title: id, state: "open", reason: null, ownerAction: null,
+    hold: null, allowanceHold: null, waitsFor: null, mergeFailure: null, tasks: [] });
+  let members = ["o", "other"];
+  let feature = true;
+  let refuse = false;
+  const calls: unknown[] = [];
+  const relay = driverOrderRelay({
+    stateDir: repo, lookup: async () => ({ repos: [{ repo, orders: [order("o"), order("other")] }] }),
+    reply: async () => {}, merge: async () => {},
+    targets: () => ({ feature: feature ? { title: "feature" } : null, orders: members.map((orderId) => ({ orderId })) }),
+    hold: async (id, until) => { calls.push(["hold", id, until]); if (refuse) throw new Error("refused"); return "held"; },
+    release: async (id) => { calls.push(["release", id]); if (refuse) throw new Error("refused"); return "released"; },
+    cancel: async (id, options) => { calls.push(["cancel", id, options]); if (refuse) throw new Error("refused"); return "cancelled"; },
+  });
+  for (const operation of ["hold", "release"] as const) {
+    const args = { operation, id: "o", key: operation, ...(operation === "hold" ? { until: "other" } : {}) };
+    const expected = operation === "hold" ? "held" : "released";
+    assert.deepEqual(await Promise.all([relay(project, args), relay(project, args)]), [expected, expected]);
+    assert.equal(await relay(project, args), expected);
+    refuse = true;
+    await assert.rejects(relay(project, { ...args, key: "retry" }), /refused/);
+    refuse = false;
+    assert.equal(await relay(project, { ...args, key: "retry" }), expected);
+  }
+  assert.deepEqual(calls.slice(0, 1), [["hold", "o", "other"]]);
+  assert.deepEqual(calls.slice(3, 4), [["release", "o"]]);
+  await assert.rejects(relay(project, { operation: "hold", id: "o", until: "missing", key: "bad" }), /no work order/);
+  await assert.rejects(relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), /requires a preview/);
+  const preview = { operation: "cancel", id: "o", key: "preview" };
+  assert.deepEqual(await Promise.all([relay(project, preview), relay(project, preview)]), ["cancelled", "cancelled"]);
+  assert.equal(await relay(project, preview), "cancelled");
+  assert.deepEqual(calls.at(-1), ["cancel", "o", {}]);
+  await assert.rejects(relay(project, { ...preview, confirm: true }), /fresh key/);
+  await assert.rejects(relay(project, { operation: "cancel", id: "other", key: "wrong", confirm: true }), /requires a preview/);
+  members = ["o"];
+  await assert.rejects(relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), /targets changed/);
+  members = ["o", "other"];
+  refuse = true;
+  await assert.rejects(relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), /refused/);
+  refuse = false;
+  assert.equal(await relay(project, { operation: "cancel", id: "o", key: "confirm", confirm: true }), "cancelled");
+  assert.deepEqual(calls.at(-1), ["cancel", "o", { yes: true }]);
+  members = ["missing"];
+  await assert.rejects(relay(project, { ...preview, key: "foreign" }), /no work order/);
+  feature = false; members = ["o"];
+  assert.equal(await relay(project, { ...preview, key: "standalone" }), "cancelled");
+  assert.deepEqual(calls.at(-1), ["cancel", "o", {}]);
+});
+
 test("order relay checks ownership, passes reply text and key, and replays merge results", async () => {
   const dir = mkdtempSync(join(tmpdir(), "driver-order-relay-"));
   const repo = process.cwd();
