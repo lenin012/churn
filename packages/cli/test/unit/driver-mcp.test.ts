@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, guardedDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, enterDriverMcp, guardedDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverMcpProject, driverOrder, driverOrderOwnership, driverOrderPath, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { leave, share, withSwitch } from "../../src/release-guard.ts";
 import { releasesDir, writeSelection, type Selection } from "../../src/release-state.ts";
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
@@ -45,7 +45,11 @@ test("driver MCP guards each relay and releases its startup guard", async () => 
   try {
     await writeSelection(top, selection);
     share(top);
-    const handle = await guardedDriverMcpHandler(top, top, implementations, async () => project);
+    const handle = await guardedDriverMcpHandler(top, top, implementations, async () => {
+      assert.throws(exclusive);
+      return project;
+    });
+    exclusive();
     await withSwitch(top, () => {});
     const entered = new Promise<void>((resolve) => { started = resolve; });
     unblock = () => {};
@@ -83,6 +87,26 @@ test("driver MCP guards each relay and releases its startup guard", async () => 
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test("driver MCP initializes a guard for options before the command on fresh state", async () => {
+  const top = mkdtempSync(join(tmpdir(), "driver-mcp-fresh-"));
+  const exclusive = () => {
+    const db = new DatabaseSync(join(releasesDir(top), "guard.lock"), { timeout: 0 });
+    try { db.exec("BEGIN EXCLUSIVE"); } finally { db.close(); }
+  };
+  try {
+    enterDriverMcp(top, ["--repo", top, "driver-mcp"]);
+    assert.throws(exclusive);
+    await guardedDriverMcpHandler(top, top, {}, async () => {
+      assert.throws(exclusive);
+      return { repo: top } as Parameters<typeof createDriverMcpHandler>[0];
+    });
+    exclusive();
+  } finally {
+    leave();
     rmSync(top, { recursive: true, force: true });
   }
 });

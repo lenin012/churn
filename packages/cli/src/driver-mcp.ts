@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { basename } from "node:path";
 import { statePaths } from "@churn/journal";
 import { execFileSync } from "node:child_process";
@@ -18,8 +18,13 @@ import { finishStops, wakeInTurn } from "./order.ts";
 import { landingDefinition } from "./merge.ts";
 import { loadFactory } from "./start.ts";
 import { orderGit } from "./order-git.ts";
-import { leave, share } from "./release-guard.ts";
-import { readSelection } from "./release-state.ts";
+import { enter, leave, share } from "./release-guard.ts";
+import { readSelection, releasesDir } from "./release-state.ts";
+
+export function enterDriverMcp(top: string, args: string[]): void {
+  if (args.includes("driver-mcp")) mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
+  enter(top);
+}
 
 type Project = Awaited<ReturnType<typeof driverProject>>;
 type Name = "floor" | "order" | "request" | "diff" | "relay";

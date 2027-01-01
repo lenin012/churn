@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,7 +17,7 @@ import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
 import { dispatchDriver } from "./driver-codex.ts";
 import { driverFloor } from "./driver-floor.ts";
-import { driverMcp } from "./driver-mcp.ts";
+import { driverMcp, enterDriverMcp } from "./driver-mcp.ts";
 import { driverGrantCommand } from "./driver-grant.ts";
 import { fullCheck, fullCheckRun } from "./full-check.ts";
 import { grantRun } from "./grant-run.ts";
@@ -31,9 +31,9 @@ import { fullCheckStatus } from "./periodic-full-checks.ts";
 import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { assertCutOwner, cutRelease } from "./release-cut.ts";
-import { enter, leave } from "./release-guard.ts";
+import { leave } from "./release-guard.ts";
 import { definitionInfo } from "./release-prepare.ts";
-import { installedReleases, releasesDir, schemaOf } from "./release-state.ts";
+import { installedReleases, schemaOf } from "./release-state.ts";
 import { update } from "./release-update.ts";
 import { validateDefinition } from "./validate-definition.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
@@ -209,8 +209,7 @@ async function dashboard(option = "4173") {
 async function main() {
   // Before the arguments are read, because the selected release may know other options.
   const top = resolve(statePaths(process.env).top);
-  if (process.argv[2] === "driver-mcp") mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
-  enter(top);
+  enterDriverMcp(top, process.argv.slice(2));
   // Only alone, and not as a parser option: `churn reconcile --help` must fail rather than reconcile.
   const [only, ...rest] = process.argv.slice(2);
   if (!process.env.CHURN_WORKER && !rest.length && (only === "--help" || only === "-h")) {
