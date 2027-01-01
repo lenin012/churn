@@ -116,6 +116,22 @@
       ]
     },
     {
+      "id": "large-feature-route",
+      "title": "A large feature goes through design, build and integration in turn",
+      "stage": "later",
+      "theme": "product",
+      "kind": "feature",
+      "estimate": "4 to 6 h, and a design first",
+      "summary": "Estimate: 4 to 6 h, and a design first. Above a size, the curator drafts a chain of orders instead of one: a design order in the architecture lane that settles the open questions and leaves a decision record and the interfaces; the build, whose planner reads them, with a review of each slice instead of one at the end; then an integration order that runs the feature once in a real process. The parts exist: the `architecture` lane, a spike slice, orders that wait for other orders, and slices that land reviewed on a feature branch (ADR 0052, ADR 0053). To decide: what counts as large (the number of slices, a new subsystem, a change to the launch or admission path), how the design reaches the build's planner, and whether the owner sees the design before the build starts.",
+      "detail": "Why it is here: The owner raised it on 2027-01-01 after the skill evaluation. That feature went down the one-order route (ADR 0063) as about 3,200 lines in 31 files. Three of its four failed steps were implementers refusing three times each because a design question was open, and the driver answered them mid-order by cutting scope. Its one review at the end returned 14 required findings, most of them faults where the parts meet, too many for one tester-fixer. The same route took 11 to 35 minutes for each of that day's eight small orders, so the fault is the route for the size, not the route. Why this estimate: A routing rule in the curator, the design's hand-over to the planner, and an ADR; no new orchestrator. The integration stage is of use only once the integration tests are back. It does not fix plan steps that are too big for one attempt, nor the foreman's session limit; those are separate.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
       "id": "wide-mechanical-change",
       "title": "The curator drafts a wide mechanical change",
       "stage": "later",
