@@ -7,13 +7,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
-import { createCodexAdapter } from "@churn/agents";
+import { createCodexAdapter, judge } from "@churn/agents";
 import type { AgentAdapter, LateSessionAdapter, Role, UserConfig } from "@churn/contracts";
 import { checkAccount } from "@churn/definition";
 import { statePaths } from "@churn/journal";
 import { executeRoleProcess, type runAgent } from "../../src/attempt.ts";
 import type { runCheck } from "../../src/checks.ts";
-import { runIsolatedRole } from "../../src/isolated-role-run.ts";
+import { runIsolatedRole, withIsolatedCheckout } from "../../src/isolated-role-run.ts";
 import { dispatchSkillEval, type previewSkillEval, writeSkillEvalScenarios } from "../../src/skill-eval.ts";
 import { parseScenarios, type Scenario } from "../../src/skill-eval-input.ts";
 import { createTrialLedger, executeSkillTrials, planSkillTrials, readTrialLedger } from "../../src/skill-eval-trials.ts";
@@ -116,6 +116,139 @@ test("trials and raw reviews settle in admitted checkouts under a linked root", 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+/** Points the state, the config and the hc session of this process at test values, for one test. */
+function testEnvironment(t: TestContext, root: string) {
+  const values = { CHURN_STATE_DIR: join(root, "state"), CHURN_CONFIG_DIR: join(root, "config"), HC_SESSION: "test" };
+  for (const [name, value] of Object.entries(values)) {
+    const before = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (before === undefined) delete process.env[name];
+      else process.env[name] = before;
+    });
+  }
+}
+
+/** A stand-in for the agent's process that starts, says nothing and exits. */
+function silentChild() {
+  const child = Object.assign(new EventEmitter(), { pid: 123, stdout: new PassThrough() });
+  setImmediate(() => {
+    child.emit("spawn");
+    child.stdout.end();
+    setImmediate(() => child.emit("exit", 0, null));
+  });
+  return child;
+}
+
+test("a trial and its reviewer each start in their own checkout at the pinned commit", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-eval-cwd-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  testEnvironment(t, root);
+  for (const dir of ["home", "codex", "bin"]) mkdirSync(join(root, dir));
+  writeFileSync(join(root, "bin/codex"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const repo = join(root, "repo");
+  const { git, commit: pin } = repository(repo);
+  writeFileSync(join(repo, "file"), "newer\n");
+  git("commit", "-qam", "newer");
+  const paths = statePaths(process.env, "t");
+  const skill = { name: "candidate", files: { "SKILL.md": "content" } };
+  const role: Role = { name: "implementer", kind: "implement", instructions: "goal",
+    harness: { type: "codex", model: "model", effort: "high" }, guidance: [], secrets: [],
+    permissions: { access: "write", unlisted: "deny", allow: [], deny: [] }, limits: { minutes: 5 },
+    mcpServers: {}, skills: [skill], setupCommands: [], hooks: [] };
+  const reviewer: Role = { ...structuredClone(role), name: "reviewer", kind: "review", skills: [] };
+  const config = { accounts: { a: { env: { CODEX_HOME: join(root, "codex") }, secretEnv: {} } },
+    secrets: {}, trees: [] } as unknown as UserConfig;
+  const factory = { config, hash: "hash", assertAccount: () => {}, definition: { id: "t", account: "a", foreman: "foreman",
+    limits: { workers: 1, attempts: 1 }, roles: { implementer: role, reviewer },
+    stages: { review: { role: "reviewer", to: [{ outcomes: ["approve", "changes_requested"] }] } } } } as unknown as Factory;
+
+  const launches: { role: string; cwd: string; worktree: string; head: string; rules: Parameters<typeof judge>[0] }[] = [];
+  let started = 0;
+  const agent: typeof runAgent = (record, runDir, driver, note, grouped, setupFinished, claim, admit, late, cancellation, isolated) => {
+    const spawnAgent = ((_program: string, _args: string[], options: { cwd: string }) => {
+      launches.push({ role: record.role, cwd: options.cwd, worktree: record.worktree,
+        head: execFileSync("git", ["-C", options.cwd, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+        rules: JSON.parse(readFileSync(join(runDir, "codex-rules.json"), "utf8")) });
+      return silentChild();
+    }) as unknown as typeof spawn;
+    return executeRoleProcess({ record, runId: record.id, runDir, hc: driver, note, grouped, setupFinished, claim, admit, late,
+      config, env: { PATH: join(root, "bin") }, checkEnv: "{}", cancellation, isolated, spawnAgent,
+      confirmHook: async () => {}, signalForGroup: () => () => {} });
+  };
+  const run: typeof runIsolatedRole = (input) => runIsolatedRole({ ...input, launched: () => { started++; }, boundaries: {
+    paths: () => paths, hc: () => hc, run: agent, admit: async () => {},
+    adapter: () => createCodexAdapter({ HOME: join(root, "home"), CHURN_CONFIG_DIR: join(root, "config") }),
+    observe: async () => ({ result: "reported", direction: undefined, feedback: undefined, commit: undefined, notStarted: undefined,
+      summary: { result: "reported", outcome: "done", summary: "", denied: [], changedLines: 0, exitCode: 0,
+        signal: null, startedAt: "", endedAt: "" } }),
+  } });
+  const scenarios = parseScenarios({ one: { title: "One", brief: "Do it", kind: "fits", checks: [] } }, {}, () => pin, (id) => id);
+  const plan = planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 1);
+  const path = createTrialLedger(join(root, "ledgers"), repo, root, plan);
+  await executeSkillTrials({ path, factory, repo, candidate: skill.name, card: { path: "fixture", models: {} }, run,
+    checks: async () => [] });
+
+  assert.deepEqual(launches.map((launch) => launch.role), ["implementer", "reviewer", "implementer", "reviewer"]);
+  assert.equal(started, 4);
+  assert.equal(new Set(launches.map((launch) => launch.cwd)).size, 4);
+  for (const launch of launches) {
+    assert.equal(launch.cwd, launch.worktree);
+    assert.equal(launch.head, pin);
+    const refusal = (file: string) => judge(launch.rules, { tool_name: "apply_patch", cwd: launch.cwd,
+      tool_input: { command: `*** Begin Patch\n*** Update File: ${file}\n*** End Patch` } });
+    if (launch.role === "implementer") assert.equal(refusal("file"), undefined);
+    else assert.ok(refusal("file"));
+    assert.ok(refusal(join(repo, "file")));
+  }
+});
+
+test("a checkout that cannot be used starts nothing", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "churn-eval-placement-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  testEnvironment(t, root);
+  const checkout = join(root, "checkout");
+  const called: string[] = [];
+  const launch = (admit = async () => true) => executeRoleProcess({
+    record: { argv: [process.execPath], harness: "codex", worktree: checkout, account: "a", secrets: [],
+      limits: { minutes: 1 } } as unknown as AttemptRecord,
+    runId: "r", runDir: root, hc, note: () => {}, grouped: () => {}, claim: async () => true, admit,
+    config: { accounts: { a: { secretEnv: {} } } } as unknown as UserConfig, env: {}, checkEnv: "{}",
+    isolated: { cwd: checkout, launched: () => called.push("launched") },
+    confirmHook: async () => { called.push("confirmHook"); },
+    spawnAgent: (() => { called.push("spawnAgent"); return silentChild(); }) as unknown as typeof spawn,
+    signalForGroup: () => () => {},
+  });
+  await assert.rejects(launch(), /checkout placement failed: cannot use .*checkout: /);
+  writeFileSync(checkout, "");
+  await assert.rejects(launch(), /checkout placement failed: .*not a directory/);
+  assert.deepEqual(called, []);
+
+  rmSync(checkout);
+  mkdirSync(checkout);
+  await assert.rejects(launch(async () => { rmSync(checkout, { recursive: true }); return true; }), /checkout placement failed/);
+  assert.deepEqual(called, ["confirmHook"]);
+
+  const repo = join(root, "repo");
+  const { commit } = repository(repo);
+  await assert.rejects(withIsolatedCheckout(repo, commit, async () => {}, (worktree) => writeFileSync(worktree, "")),
+    /checkout placement failed: cannot use .*checkout: [\s\S]*fatal: /);
+});
+
+test("an ordinary launch is given no working directory", async () => {
+  let options: object | undefined;
+  await executeRoleProcess({
+    record: { argv: ["stub"], harness: "stub", limits: { minutes: 1 } } as unknown as AttemptRecord,
+    runId: "r", runDir: tmpdir(), hc, note: () => {}, grouped: () => {}, claim: async () => true, admit: async () => true,
+    config: {} as UserConfig, env: {}, checkEnv: "{}", signalForGroup: () => () => {}, cancellation: new AbortController().signal,
+    spawnAgent: ((_program: string, _args: string[], given: object) => {
+      options = given;
+      return silentChild();
+    }) as unknown as typeof spawn,
+  });
+  assert.ok(options && !("cwd" in options));
+});
+
 /** What is written to the two streams, of the lines that hold one of `marks`. The test runner uses stdout too. */
 function captured(t: TestContext, marks: string[]) {
   const seen = { stdout: [] as string[], stderr: [] as string[] };
@@ -167,9 +300,9 @@ test("JSON stdout holds only the result while the worker writes output", async (
         });
         return child;
       }) as unknown as typeof spawn;
-      const agent: typeof runAgent = (record, runDir, driver, note, grouped, setupFinished, claim, admit, binding, cancellation, isolatedOutput) =>
+      const agent: typeof runAgent = (record, runDir, driver, note, grouped, setupFinished, claim, admit, binding, cancellation, isolated) =>
         executeRoleProcess({ record, runId: record.id, runDir, hc: driver, note, grouped, setupFinished, claim, admit, late: binding,
-          config, env: {}, checkEnv: "{}", cancellation, isolatedOutput, spawnAgent, signalForGroup: () => () => {} });
+          config, env: {}, checkEnv: "{}", cancellation, isolated, spawnAgent, signalForGroup: () => () => {} });
       const run: typeof runIsolatedRole = (input) => runIsolatedRole({ ...input, boundaries: {
         paths: () => paths, hc: () => hc, adapter: () => adapter, admit: async () => {}, run: agent,
         observe: async () => ({ result: "reported", direction: undefined, feedback: undefined, commit: undefined, notStarted: undefined,
@@ -195,7 +328,7 @@ test("the setup output of an isolated Codex worker stays off stdout", async (t) 
       secrets: [], limits: { minutes: 1 } } as unknown as AttemptRecord;
     const result = await executeRoleProcess({ record, runId: "r", runDir: dir, hc, note: () => {}, grouped: () => {},
       claim: async () => true, admit: async () => false, config: { accounts: { a: { secretEnv: {} } } } as unknown as UserConfig,
-      env: {}, checkEnv: "{}", isolatedOutput: true, confirmHook: async () => {},
+      env: {}, checkEnv: "{}", isolated: { cwd: dir, launched: () => {} }, confirmHook: async () => {},
       runSetup: (async (_command, _dir, _log, _env, options) => {
         const chunk = Buffer.from("setup output\n");
         if (options!.onChunk) options!.onChunk(chunk);

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -156,9 +156,29 @@ async function relay(output: NodeJS.ReadableStream, bind: (line: string) => Prom
 }
 
 /** The error of a command or a system call quotes it, so only its code is passed on. */
-function startFailure(error: NodeJS.ErrnoException & { status?: number }): string {
+export function startFailure(error: NodeJS.ErrnoException & { status?: number }): string {
   const safe = error.syscall === undefined && error.status === undefined;
   return `the agent could not be started: ${safe ? error.message : (error.code ?? "a command of its environment failed")}`;
+}
+
+/** A worker that runs in a checkout of its own. `launched` is told once its process exists. */
+export interface IsolatedLaunch {
+  cwd: string;
+  launched: () => void;
+}
+
+export function placementFailure(path: string, why: string): Error {
+  return new Error(`checkout placement failed: cannot use ${path}: ${why}`);
+}
+
+/** Synchronous, so that nothing can come between the check and the launch that follows it. */
+function assertPlaced(path: string): void {
+  try {
+    if (!statSync(path).isDirectory()) throw new Error("not a directory");
+    accessSync(path, constants.R_OK | constants.X_OK);
+  } catch (error) {
+    throw placementFailure(path, (error as Error).message);
+  }
 }
 
 /** Follows the status that the agent on this terminal reports to hc. `ready` is called once hc has answered. */
@@ -202,7 +222,7 @@ export async function runAgent(
   admit: () => Promise<boolean>,
   late?: LateBinding,
   cancellation?: AbortSignal,
-  isolatedOutput = false,
+  isolated?: IsolatedLaunch,
 ): Promise<AgentEnd> {
   // Before any secret is read.
   await assertAttemptAdmitted(record);
@@ -213,7 +233,10 @@ export async function runAgent(
     if (process.env.HC_SESSION === undefined) delete inherited.HC_SESSION;
     else inherited.HC_SESSION = process.env.HC_SESSION;
   }
-  const env = launchEnvironment(config, record, inherited);
+  // The account of an isolated worker is judged by its checkout, not by where the caller stands.
+  const env = isolated
+    ? launchEnvironment(config, record, inherited, { dir: isolated.cwd })
+    : launchEnvironment(config, record, inherited);
   if (record.harness === "codex") {
     // The home may have changed since the start.
     const problem = codexProblem(config.side, env);
@@ -231,10 +254,10 @@ export async function runAgent(
     env.CHURN_ATTEMPT = runDir;
     env.CHURN_CHECK_ENV = checkEnv;
   }
-  return executeRoleProcess({ record, runId: record.id, runDir, hc, note, grouped, setupFinished, claim, admit, late, config, env, checkEnv, cancellation, isolatedOutput });
+  return executeRoleProcess({ record, runId: record.id, runDir, hc, note, grouped, setupFinished, claim, admit, late, config, env, checkEnv, cancellation, isolated });
 }
 
-export async function executeRoleProcess({ record, runId, runDir, hc, note, grouped, setupFinished = () => {}, claim, admit, late, config, env, checkEnv, cancellation, isolatedOutput = false,
+export async function executeRoleProcess({ record, runId, runDir, hc, note, grouped, setupFinished = () => {}, claim, admit, late, config, env, checkEnv, cancellation, isolated,
   spawnAgent = spawn, signalForGroup = groupSignal, runSetup = runCheck, confirmHook = confirmCodexHook }: {
   record: Pick<AttemptRecord, "argv" | "harness" | "limits" | "sessionId" | "transcriptPath" | "transcriptOffset" | "review" | "worktree" | "setup" | "account" | "secrets">;
   runId: string;
@@ -250,7 +273,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
   env: NodeJS.ProcessEnv;
   checkEnv: string;
   cancellation?: AbortSignal;
-  isolatedOutput?: boolean;
+  isolated?: IsolatedLaunch;
   spawnAgent?: typeof spawn;
   signalForGroup?: typeof groupSignal;
   runSetup?: typeof runCheck;
@@ -411,6 +434,8 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
     }
     const unrun = () => ({ exitCode: null, signal: null, timedOut, worked, closed, preTurn: true });
     if (closed || timedOut) return unrun();
+    // Before the hook is confirmed, which already runs the harness.
+    if (isolated) assertPlaced(isolated.cwd);
     let [program, ...args] = record.argv;
     if (record.harness === "codex") {
       // Before the probe: the agent of this launch has run.
@@ -441,7 +466,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
         let setupGroup: number | undefined;
         const { passed } = await runSetup(command, record.worktree, log, prepared, {
           whole: true,
-          ...(isolatedOutput && { onChunk: (chunk: Buffer) => void process.stderr.write(chunk) }),
+          ...(isolated && { onChunk: (chunk: Buffer) => void process.stderr.write(chunk) }),
           onStart: (group) => {
             setupGroup = group;
             grouped(group);
@@ -466,10 +491,14 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
     }
     if (!(await admit())) return { ...unrun(), admissionRefused: true };
     if (closed || timedOut) return unrun();
+    // A harness never falls back to the caller's directory.
+    if (isolated) assertPlaced(isolated.cwd);
     // Its own process group, so that the agent and what it starts can be ended together.
     spawned = true;
-    const agent = spawnAgent(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : isolatedOutput ? ["ignore", process.stderr, process.stderr] : "inherit", detached: true });
+    const agent = spawnAgent(program!, args, { env, stdio: late ? ["ignore", "pipe", "inherit"] : isolated ? ["ignore", process.stderr, process.stderr] : "inherit", detached: true,
+      ...(isolated && { cwd: isolated.cwd }) });
     await once(agent, "spawn");
+    isolated?.launched();
     grouped(agent.pid!);
     signalGroup = signalForGroup(agent.pid!);
     if (closed || timedOut) end();
@@ -482,7 +511,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
     if (record.transcriptPath) {
       watchReport(record.transcriptPath).catch((error: Error) => console.error(error.message));
     }
-    const relayed = late && relay(agent.stdout!, bind, isolatedOutput ? process.stderr : process.stdout).catch((error: Error) => console.error(error.message));
+    const relayed = late && relay(agent.stdout!, bind, isolated ? process.stderr : process.stdout).catch((error: Error) => console.error(error.message));
 
     const [exitCode, signal] = await once(agent, "exit");
     alive = false;

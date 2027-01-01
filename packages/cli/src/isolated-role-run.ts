@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Role } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
 import { assertAttemptAdmitted } from "./admission.ts";
-import { lateSessionBinding, observeRoleSettlement, runAgent } from "./attempt.ts";
+import { lateSessionBinding, observeRoleSettlement, placementFailure, runAgent } from "./attempt.ts";
 import { keepCodexMeter } from "./codex-meter.ts";
 import { isolatedCheckoutIntent, isolatedDiagnostic, isolatedLaunchState, openDb, reserveIsolatedRun, startIsolatedRun } from "./db.ts";
 import { orderGit } from "./order-git.ts";
@@ -25,6 +25,8 @@ export async function runIsolatedRole<T>(options: {
   factory: Factory; repo: string; commit: string; role: Role; brief: string;
   signal?: AbortSignal;
   reviewPatch?: string;
+  /** Told once the worker's process exists. */
+  launched?: () => void;
   consume: (result: Awaited<ReturnType<typeof observeRoleSettlement>>, checkout: { id: string; worktree: string;
     runDir: string; transcriptPath?: string; transcriptOffset?: number }) => Promise<T>;
   boundaries?: {
@@ -97,7 +99,7 @@ export async function runIsolatedRole<T>(options: {
             cancelled();
             if (refusal) throw new Error(refusal);
             return true;
-          }, late, controller.signal, true);
+          }, late, controller.signal, { cwd: checkout.worktree, launched: options.launched ?? (() => {}) });
           isolatedLaunchState(db, id, "pending", "exited");
           cancelled();
           return await (boundaries.observe ?? observeRoleSettlement)(record, ended, startedAt, { observeAllowance: () => keepCodexMeter(paths.top, record) });
@@ -116,6 +118,16 @@ export async function runIsolatedRole<T>(options: {
   }
 }
 
+/** A failure to make `path` is a placement failure, in git's words where it has some. */
+function placed<T>(path: string, make: () => T): T {
+  try {
+    return make();
+  } catch (error) {
+    const { stderr, message } = error as Error & { stderr?: string | Buffer };
+    throw placementFailure(path, String(stderr ?? "").trim() || message);
+  }
+}
+
 /** Holds a detached checkout only for the lifetime of the consumer. */
 export async function withIsolatedCheckout<T>(
   repo: string, commit: string, consume: (checkout: { id: string; worktree: string }) => Promise<T>,
@@ -127,14 +139,15 @@ export async function withIsolatedCheckout<T>(
     throw new Error(`not a commit: ${commit}`);
   }
   // Beside the repository, as the worktrees of orders are, so that the same trees admit it and the repository stays clean.
-  const dir = mkdtempSync(join(dirname(realpathSync(repo)), ".churn-isolated-"));
+  const prefix = join(dirname(realpathSync(repo)), ".churn-isolated-");
+  const dir = placed(prefix, () => mkdtempSync(prefix));
   const worktree = join(dir, "checkout");
   const id = dir.slice(dir.lastIndexOf("churn-isolated-") + "churn-isolated-".length);
   let added = false;
   let failure: unknown;
   try {
     intent(worktree);
-    git("worktree", "add", "--detach", "--", worktree, commit);
+    placed(worktree, () => git("worktree", "add", "--detach", "--", worktree, commit));
     added = true;
     return await consume({ id, worktree });
   } catch (error) {
