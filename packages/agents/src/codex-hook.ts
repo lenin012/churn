@@ -343,11 +343,11 @@ type GitReadForm = {
   excluded: boolean;
 };
 
-const gitReadForms: { matches: (form: GitReadForm) => boolean; sub?: string; suggestion?: string; permission?: "exact"; policy?: "file-show" | "file-diff" }[] = [
+const gitReadForms: { matches: (form: GitReadForm) => boolean; sub?: string; suggestion?: string; permission?: "exact"; policy?: "file-show" | "file-diff"; showOperand?: (args: string[]) => RegExpExecArray | null }[] = [
   { matches: ({ allowed, head }) => allowed && head.length === 11 && gitExact(head.slice(0, -1), ["--no-pager", "-c", "core.fsmonitor=false", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--submodule=short", "--merge-base", "--end-of-options"]) && gitRef(head.at(-1)) },
   { matches: ({ head, separator }) => separator < 0 && head.length === 8 && gitExact(head.slice(0, -1), ["--no-pager", "-c", "core.fsmonitor=false", "log", "--no-show-signature", "--oneline", "--end-of-options"]) && /^HEAD\.\./.test(head[7]) && gitRef(head[7].slice(6)) },
   { matches: ({ allowed, head, separator }) => allowed && separator < 0 && head.length === 11 && gitExact(head.slice(0, -1), ["--no-pager", "-c", "core.fsmonitor=false", "show", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--submodule=short", "--end-of-options"]) && gitRef(head.at(-1)) },
-  { permission: "exact", policy: "file-show", matches: ({ head, separator }) => separator < 0 && head.length === 4 && gitExact(head.slice(0, 3), ["--no-pager", "show", "--no-textconv"]) && /^(?!-)[A-Za-z0-9_./@+^~-]+:.+$/.test(head[3]) && gitRef(head[3].split(":")[0]) },
+  { permission: "exact", policy: "file-show", showOperand: (args) => /^(.*?):(.+)$/.exec(args[3]), matches: ({ head, separator }) => separator < 0 && head.length === 4 && gitExact(head.slice(0, 3), ["--no-pager", "show", "--no-textconv"]) && /^(?!-)[A-Za-z0-9_./@+^~-]+:.+$/.test(head[3]) && gitRef(head[3].split(":")[0]) },
   { matches: ({ allowed, head, separator }) => allowed && gitExact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0 },
   { policy: "file-diff", matches: ({ head, tail, separator }) => head.length === 11 && gitExact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1 },
   { sub: "diff", suggestion: `git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all -- ${gitEnvExclusions.map((path) => `'${path}'`).join(" ")}`, matches: ({ sub, rest, noLocks, excluded }) => {
@@ -391,12 +391,19 @@ function gitPaths(cwd: string, word: string): string[] {
   return [resolve(cwd, word), reached(cwd, word)];
 }
 
-function gitMove(rules: HookRules, cwd: string, words: Word[]): string | undefined {
+type IndexMetadata = (folder: string) => Buffer | undefined;
+
+const indexMetadata: IndexMetadata = (folder) => {
+  const result = spawnSync("git", ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "--stage", "-z", "--full-name"],
+    { cwd: folder, timeout: 5000, maxBuffer: 1024 * 1024 });
+  return result.error || result.status !== 0 ? undefined : result.stdout;
+};
+
+function gitMove(rules: HookRules, cwd: string, words: Word[], index: IndexMetadata): string | undefined {
   const operands = words[1]?.value === "--" ? words.slice(2) : words.slice(1);
   if (operands.length !== 2 || operands.some((word) => !word.value || word.value.startsWith("-") || word.value.startsWith("~") || word.value.split("/").includes("..") || word.glob || word.unclear || wildcard.test(word.value))) return "the git move paths are uncertain";
   const folder = gitDirectory(rules, cwd);
   if (!folder) return "the git folder is outside the worktree or is not a directory";
-  if (isProtected(rules, join(rules.worktree, ".gitmodules"))) return "the git move may modify protected .gitmodules";
   const safe = (path: string): boolean => {
     const paths = gitPaths(folder, path);
     return paths.every((p) => gitInside(rules.worktree, p) && !isProtected(rules, p) &&
@@ -414,6 +421,23 @@ function gitMove(rules: HookRules, cwd: string, words: Word[]): string | undefin
       realpathSync(dirname(destinationPath));
     }
     const effective = destStat?.isDirectory() ? join(destinationPath, basename(sourcePath)) : destinationPath;
+    const data = index(rules.worktree);
+    if (!data) return "the git index metadata is unavailable";
+    const decoded = data.toString("utf8");
+    if (!Buffer.from(decoded).equals(data) || (decoded && !decoded.endsWith("\0"))) return "the git index metadata is unavailable";
+    let matched = false;
+    const seen = new Set<string>();
+    for (const record of decoded ? decoded.slice(0, -1).split("\0") : []) {
+      const entry = /^(100644|100755|120000|160000) (?:[0-9a-f]{40}|[0-9a-f]{64}) 0\t([^\0]+)$/.exec(record);
+      if (!entry || isAbsolute(entry[2]) || entry[2].split("/").some((part) => !part || part === "." || part === "..") || seen.has(entry[2])) return "the git index metadata is unavailable";
+      seen.add(entry[2]);
+      const path = resolve(rules.worktree, entry[2]);
+      if (path !== sourcePath && !gitInside(sourcePath, path)) continue;
+      matched = true;
+      if (!safe(path) || !safe(resolve(effective, relative(sourcePath, path)))) return "the git move path is protected or uncertain";
+      if (entry[1] === "160000" && isProtected(rules, join(rules.worktree, ".gitmodules"))) return "the git move may modify protected .gitmodules";
+    }
+    if (!matched) return "the git index metadata is unavailable";
     let count = 0;
     const inspect = (from: string, to: string): boolean => {
       if (++count > patternLimit || !safe(from) || !safe(to)) return false;
@@ -504,6 +528,7 @@ function judgeSimple(
   simple: Simple,
   last: boolean,
   metadata: TreeMetadata,
+  index: IndexMetadata,
 ): string | undefined {
   const { words, targets, end } = simple;
   for (const target of targets) {
@@ -520,11 +545,11 @@ function judgeSimple(
     if (args[0].startsWith("-") || args[0].includes("=")) {
       return "a wrapper may not take options or assignments";
     }
-    return judgeSimple(rules, cwd, command, { words: words.slice(1), targets, start: words[1].at, end }, last, metadata);
+    return judgeSimple(rules, cwd, command, { words: words.slice(1), targets, start: words[1].at, end }, last, metadata, index);
   }
   if (shells.has(name)) {
     if (args.length !== 2 || (args[0] !== "-c" && args[0] !== "-lc")) return "a shell may only run one command string";
-    return judgeCommand(rules, cwd, args[1], metadata);
+    return judgeCommand(rules, cwd, args[1], metadata, index);
   }
   if (refused.has(name)) return "the program is never allowed";
   // The paths of a later command would be read from another folder than the one they are judged in.
@@ -558,14 +583,14 @@ function judgeSimple(
   if (patterns(rules.deny, "Bash").some((rule) => rule.test(typed) || rule.test(plain.join(" ")) || rule.test([first, ...args].join(" ")))) {
     return "a deny rule of the role matches";
   }
-  if (first === "git" && args[0] === "mv" && canGitMove(rules)) return gitMove(rules, cwd, words.slice(1));
+  if (first === "git" && args[0] === "mv" && canGitMove(rules)) return gitMove(rules, cwd, words.slice(1), index);
   if (name === "git" && first === "git") {
     const c = args.indexOf("-C");
     if (c >= 0 && (args.indexOf("-C", c + 1) >= 0 || c >= args.indexOf(plain[1]))) return "the command is not listed";
     const gitWords = c < 0 ? words.slice(1) : [...words.slice(1, c + 1), ...words.slice(c + 3)];
     const gitArgs = gitWords.map((word) => word.value);
     const form = gitRead(gitArgs, patterns(rules.allow, "Bash").some((rule) => rule.test(typed)));
-    const fileShow = form?.policy === "file-show" ? /^(.*?):(.+)$/.exec(gitArgs[3]) : null;
+    const fileShow = form?.showOperand?.(gitArgs);
     const exactAllowed = c < 0 && rules.allow.includes(`Bash(git ${gitArgs.join(" ")})`);
     if (form && (form.permission !== "exact" || exactAllowed)) {
       const hasExclusions = gitEnvExclusions.every((path, index) => gitArgs[gitArgs.length - gitEnvExclusions.length + index] === path);
@@ -623,11 +648,11 @@ function judgeSimple(
   return reads(first, args) ? undefined : "the command is not listed";
 }
 
-function judgeCommand(rules: HookRules, cwd: string, command: string, metadata: TreeMetadata): string | undefined {
+function judgeCommand(rules: HookRules, cwd: string, command: string, metadata: TreeMetadata, index: IndexMetadata): string | undefined {
   const commands = split(command);
   if (typeof commands === "string") return commands;
   for (const [i, simple] of commands.entries()) {
-    const problem = judgeSimple(rules, cwd, command, simple, i === commands.length - 1, metadata);
+    const problem = judgeSimple(rules, cwd, command, simple, i === commands.length - 1, metadata, index);
     if (problem) return problem;
   }
   return undefined;
@@ -654,7 +679,7 @@ function judgePatch(rules: HookRules, cwd: string, input: Record<string, unknown
 }
 
 /** Why the tool call that Codex describes to its hook is refused, or nothing if it may run. */
-export function judge(rules: HookRules, input: any, metadata: TreeMetadata = treeMetadata): string | undefined {
+export function judge(rules: HookRules, input: any, metadata: TreeMetadata = treeMetadata, index: IndexMetadata = indexMetadata): string | undefined {
   const { tool_name: tool, tool_input: given } = input;
   // Code mode's outer call: each call that it makes is judged on its own.
   if (tool === "exec") return undefined;
@@ -663,7 +688,7 @@ export function judge(rules: HookRules, input: any, metadata: TreeMetadata = tre
   const cwd = typeof input.cwd === "string" ? input.cwd : rules.worktree;
   if (tool === "apply_patch") return judgePatch(rules, cwd, given ?? {});
   if (typeof given?.command !== "string") return "the command is not text";
-  return judgeCommand(rules, cwd, given.command, metadata);
+  return judgeCommand(rules, cwd, given.command, metadata, index);
 }
 
 /** The `-c` assignments of the permission profile. */

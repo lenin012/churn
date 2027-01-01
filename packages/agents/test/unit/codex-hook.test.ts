@@ -513,8 +513,10 @@ function linked() {
 test("git move requires the exact write grant and safe paths", () => {
   const { root, worktree, mine } = linked();
   const grant = { ...mine, allow: ["Bash(git mv *)"] };
+  const record = (path: string, mode = "100644") => `${mode} ${"a".repeat(40)} 0\t${path}\0`;
+  let entries: Buffer | undefined = Buffer.from(record("src/a.ts") + record("src/deep/b.ts"));
   const call = (command: string, overrides: Partial<HookRules> = {}) =>
-    judge({ ...grant, ...overrides }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
+    judge({ ...grant, ...overrides }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }, undefined, () => entries);
   assert.equal(canGitMove(grant), true);
   for (const command of ["git mv src/a.ts renamed.ts", "git mv -- src/a.ts renamed.ts", "git mv src/a.ts app"]) {
     assert.equal(call(command), undefined, command);
@@ -530,7 +532,20 @@ test("git move requires the exact write grant and safe paths", () => {
   assert.ok(call("git mv out/secret.txt x"));
   assert.ok(call("git mv alias x"));
   assert.ok(call("git mv src/a.ts x", { protected: [join(worktree, "src/a.ts")] }));
+  assert.equal(call("git mv src/a.ts x", { protected: [join(worktree, ".gitmodules")] }), undefined);
+  assert.equal(call("git mv src new", { protected: [join(worktree, ".gitmodules")] }), undefined);
+  entries = Buffer.from(record("src/a.ts") + record("src/.env"));
+  assert.ok(call("git mv src new"));
+  entries = Buffer.from(record("src/a.ts") + record("src/hidden.txt"));
+  assert.ok(call("git mv src new", { protected: [join(worktree, "src/hidden.txt")] }));
+  assert.ok(call("git mv src new", { protected: [join(worktree, "new/hidden.txt")] }));
+  entries = Buffer.from(record("src/a.ts") + record("src/module", "160000"));
   assert.ok(call("git mv src new", { protected: [join(worktree, ".gitmodules")] }));
+  entries = Buffer.from("malformed\0");
+  assert.ok(call("git mv src/a.ts x"));
+  entries = undefined;
+  assert.ok(call("git mv src/a.ts x"));
+  entries = Buffer.from(record("src/a.ts") + record("src/deep/b.ts"));
   assert.ok(call("git mv src/a.ts app", { protected: [join(worktree, "app/a.ts")] }));
   assert.ok(call("git mv src new", { protected: [join(worktree, "src/deep/b.ts")] }));
   assert.ok(call("git mv src new", { protected: [join(worktree, "new/deep/b.ts")] }));
