@@ -327,10 +327,10 @@ test("gives the live implement stage the typecheck and the unit tests, and the s
   const stage = (name: string) => Object.values(live.definition.stages).find((s) => s.name === name)!;
   assert.deepEqual(stage("implement").checks, ["typecheck", "unit"]);
   assert.deepEqual(stage("spike").checks, ["install", "typecheck", "unit", "rules", "integration"]);
-  assert.equal(live.definition.limits.workers, 4);
+  assert.equal(live.definition.limits.workers, 10);
   for (const said of [
     "exactly `npm ci`", "exactly `churn check`", "the typecheck and the changed unit files",
-    "Rules and integration tests run at landing",
+    "Rules run at ordinary landing; integration does not",
   ]) {
     assert.ok(stage("implement").prompt.includes(said), said);
   }
