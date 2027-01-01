@@ -308,6 +308,12 @@ An order whose draft needs ADRs then gets one number for each, above those on th
 
 **To turn it on,** run `churn update` first if you have a runtime release, because an older runtime refuses the key. Then land the key with your own `churn merge`, or with `churn home approve` for a project home. Churn's own factory declares it.
 
+### Worker check-ins
+
+A factory can set `x-churn.commandCheckInMinutes` to a positive finite number of minutes to give workers an advisory when an explicit worker check command runs long ([ADR 0123](adr/0123-worker-command-check-ins.md), proposed). Omit it to disable check-ins. Each attempt snapshots the value from its resolved factory definition, including its pinned home and lane.
+
+The clock measures command execution only, after any test-line wait and execution gate. Each executing command can produce one notice; a reused proof or empty selection runs no command and produces none. Claude Code receives a chat message naming the check and asking the worker to see whether it is hung. For Codex, `churn_check` returns a still-running notice; repeat the call with the same check and ordered filename arguments to retrieve the original result. The notice is advisory: only the eventual check verdict can supply proof under the existing rules.
+
 ### Layered checks
 
 A factory can leave its slow checks out of ordinary merges ([ADR 0084](adr/0084-layered-checks.md), proposed). With `x-churn.layeredChecks.enabled: true`, each check declares a `level`: `station`, `merge` or `full`. The starter declares the switch as `false`, and then every merge runs every check.

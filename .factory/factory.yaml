@@ -19,6 +19,7 @@ workerDefaults:
     promptCacheTtl: 5m
 
 x-churn:
+  commandCheckInMinutes: 15
   id: churn
   account: personal
   merge:
