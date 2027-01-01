@@ -211,10 +211,6 @@ async function main() {
   }
   // What follows the `--` of `churn driver` is claude's, and the parser would mix it with the positionals.
   const argv = process.argv.slice(2);
-  if (only === "driver-mcp" && !(
-    (argv.length === 3 && argv[1] === "--repo" && argv[2]?.trim()) ||
-    (argv.length === 2 && argv[1]?.startsWith("--repo=") && argv[1].slice(7).trim())
-  )) throw new Error(usage);
   const cut = only === "driver" ? argv.indexOf("--") : -1;
   const { values, positionals } = parseArgs({
     args: cut < 0 ? argv : argv.slice(0, cut),
@@ -264,6 +260,10 @@ async function main() {
   if (process.env.CHURN_WORKER && command !== "check" && command !== "rm") {
     throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
   }
+  if (only === "driver-mcp" && !(
+    (argv.length === 3 && argv[1] === "--repo" && argv[2]?.trim()) ||
+    (argv.length === 2 && argv[1]?.startsWith("--repo=") && argv[1].slice(7).trim())
+  )) throw new Error(usage);
   if (values.key === "") throw new Error(usage);
   if ((values.external || values["assume-defaults"]) && !(command === "curate" && first === "new")) {
     throw new Error(usage);
