@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-29
 - Supersedes in part [0086](0086-follow-up-reviews-check-findings-and-fixes.md): "These are rules of the prompts. Churn parses no label and accepts every report that it accepted before."
+- Superseded in part by [0138](0138-limit-repeat-review-findings.md) (proposed): the exception that prevents finding carry-forward after approval.
 - Keeps the counting rules of [0096](0096-count-recorded-review-finding-kinds.md), and replaces for reviews with records that it reads the kind from the summary and keeps the stored shape.
 
 ## Context

@@ -5,6 +5,7 @@
 - Supersedes: nothing. It adds to [0049](0049-a-review-approves-each-change.md) what a reviewer reads, and how a first and a repeat review are done.
 - Superseded in part by [0114](0114-store-typed-review-findings.md) (proposed): that Churn parses no label and accepts every report.
 - Superseded in part by [0115](0115-scope-review-brief-diffs.md) (proposed): that a repeat review's brief holds the whole diff.
+- Superseded in part by [0138](0138-limit-repeat-review-findings.md) (proposed): finding weight on repeat reviews.
 - Affected by [0091](0091-send-back-an-order-waiting-for-the-owners-merge.md) (proposed) and [0096](0096-count-recorded-review-finding-kinds.md) (proposed).
 
 ## Context
