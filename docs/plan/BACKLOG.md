@@ -32,6 +32,7 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
 6. **Onboarding that the driver leads.** Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.
    - Why: The owner found onboarding slow and opaque on two repositories (2026-12-31). `churn onboard` prints a summary and one order ID, and nothing more while the factory is adapted. It is the first thing that the owner of a work repository sees.
    - Why this estimate: Changes to the driver's skill and to what `churn onboard` prints, after the questions are designed.
+   - State: The owner set this aside on 2027-01-01. The order `churn/lead-onboarding-through-the-driver` has its plan of seven steps and is held; its first step failed three attempts and is too big for one attempt. To go on, run `churn release` on the order and reply with a split of that step.
 7. **Other sources of work.** Estimate: 3 to 5 h for each source. GitHub issues and Jira. A backlog file in the repository is read since `bab5022` (`churn curate backlog`, ADR 0131).
    - Why: The owner's goal is to automate day-job work, and that work arrives as issues and tickets. A request is typed by hand today.
    - Why this estimate: One reader for each source, which enters as external text and waits for Hand in.
