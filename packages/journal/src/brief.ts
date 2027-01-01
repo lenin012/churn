@@ -57,6 +57,7 @@ const outcomesText = (outcomes: Record<string, string>) =>
 
 const reportText = (outcomes: Record<string, string>, ordinaryCommit: boolean) =>
   "Ending your turn ends your attempt. If you started a command in the background, wait for it in the foreground before you report.\n\n" +
+  "Optionally, give one or two sentences total about what cost real time on standalone lines named `BLOCKED_BY:`, `WORKED_AROUND:`, and `WISH:`. Omit unused lines.\n\n" +
   "Finish with a final message that says what you did. Put the outcome alone on its last line, as " +
   `${Object.keys(outcomes).map((outcome) => `\`OUTCOME: ${outcome}\``).join(", ")}.` +
   (Object.hasOwn(outcomes, "done") ? ordinaryCommit
@@ -120,12 +121,22 @@ function findLine(lines: string[], key: string, value: string) {
 export function readReport(
   message: string,
   outcomes: Record<string, string> = defaultOutcomes,
-): { outcome?: string; commit?: string; summary: string } {
-  const lines = message.split("\n");
+): { outcome?: string; commit?: string; summary: string; feedback?: string } {
+  const notes = new Map<string, string>();
+  const lines = message.split("\n").filter((line) => {
+    const match = line.match(/^\s*(BLOCKED_BY|WORKED_AROUND|WISH):([\s\S]*)$/);
+    if (!match) return true;
+    const value = match[2]!.trim();
+    if (value) notes.set(match[1]!, value);
+    return false;
+  });
   const { at, value: outcome } = findLine(lines, "OUTCOME", "\\w+");
-  if (!outcome || !Object.hasOwn(outcomes, outcome)) return { summary: message.trim() };
+  if (!outcome || !Object.hasOwn(outcomes, outcome)) return { summary: lines.join("\n").trim() };
   const rest = lines.toSpliced(at, 1);
   const commit = findLine(rest, "COMMIT", ".+?");
   if (commit.value) rest.splice(commit.at, 1);
-  return { outcome, ...(commit.value && { commit: commit.value }), summary: rest.join("\n").trim() };
+  const note = ["BLOCKED_BY", "WORKED_AROUND", "WISH"].flatMap((label) =>
+    notes.has(label) ? [`${label}: ${notes.get(label)}`] : []).join("\n");
+  const feedback = Array.from(note).slice(0, 600).join("");
+  return { outcome, ...(commit.value && { commit: commit.value }), summary: rest.join("\n").trim(), ...(feedback && { feedback }) };
 }

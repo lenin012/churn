@@ -746,4 +746,6 @@ export const migrations = [
      transcript_path TEXT NOT NULL,
      PRIMARY KEY (repo, session_id)
    );`,
+  // Optional worker feedback, separate from summaries and artifacts (ADR 0128); no backfill.
+  `ALTER TABLE attempts ADD COLUMN feedback TEXT;`,
 ];

@@ -71,7 +71,10 @@ test("the brief holds the owner's text and asks for an outcome line", async (t) 
   const brief = await readFile(path, "utf8");
   assert.equal(brief, renderBrief({ attemptId: "health/implementer/2", sections }));
   assert.match(brief, /\n## Assignment\n\n# Add a health route\n\nReturn 200\.\n\n## Outcomes\n/);
-  assert.match(brief, /\n## Report\n\nEnding your turn ends your attempt\. If you started a command in the background, wait for it in the foreground before you report\.\n\nFinish with a final message /);
+  assert.match(brief, /Ending your turn ends your attempt\. If you started a command in the background, wait for it in the foreground before you report\./);
+  assert.match(brief, /one or two sentences total about what cost real time/);
+  assert.match(brief, /`BLOCKED_BY:`, `WORKED_AROUND:`, and `WISH:`\. Omit unused lines/);
+  assert.match(brief, /Put the outcome alone on its last line/);
   assert.match(brief, /`OUTCOME: done`, `OUTCOME: needs_input`, `OUTCOME: failed`\. Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work\.\n$/);
 });
 
@@ -108,4 +111,29 @@ test("the commit subject is the last COMMIT line and is not in the summary", () 
   assert.deepEqual(readReport("Added it.\nCOMMIT: feat: add it\nOUTCOME: done"), { outcome: "done", commit: "feat: add it", summary: "Added it." });
   assert.deepEqual(readReport("COMMIT: a\n**COMMIT: fix: b**\nOUTCOME: done"), { outcome: "done", commit: "fix: b", summary: "COMMIT: a" });
   assert.deepEqual(readReport("I wrote COMMIT: x.\nOUTCOME: done"), { outcome: "done", summary: "I wrote COMMIT: x." });
+});
+
+test("feedback lines are removed and the last nonblank values are kept in label order", () => {
+  const report = readReport("Done.\nWISH: distinctive marker\nBLOCKED_BY: first\nWORKED_AROUND: workaround\nBLOCKED_BY:  later  \nBLOCKED_BY:   \nWISH: \nCOMMIT: feat: done\nOUTCOME: done");
+  assert.deepEqual(report, { outcome: "done", commit: "feat: done", summary: "Done.", feedback: "BLOCKED_BY: later\nWORKED_AROUND: workaround\nWISH: distinctive marker" });
+  const brief = renderBrief({ attemptId: "next/reviewer/1", sections: { earlierReports: report.summary } });
+  assert.doesNotMatch(brief, /distinctive marker/);
+  assert.deepEqual(readReport("WISH: more time\nOUTCOME: done"), { outcome: "done", summary: "", feedback: "WISH: more time" });
+  assert.deepEqual(readReport("WISH:  \nOUTCOME: done"), { outcome: "done", summary: "" });
+  assert.deepEqual(readReport("Text\nBLOCKED_BY: private\nOUTCOME: unknown"), { summary: "Text\nOUTCOME: unknown" });
+  assert.deepEqual(readReport("WISH: idea\nCOMMIT: x\nOUTCOME: approve", { approve: "Fine" }), { outcome: "approve", commit: "x", summary: "", feedback: "WISH: idea" });
+});
+
+test("feedback is limited to 600 Unicode code points including labels and separators", () => {
+  const report = readReport(`BLOCKED_BY: ${"😀".repeat(580)}\nWISH: ${"🎉".repeat(30)}\nOUTCOME: done`);
+  const expected = Array.from(`BLOCKED_BY: ${"😀".repeat(580)}\nWISH: ${"🎉".repeat(30)}`).slice(0, 600).join("");
+  assert.equal(report.feedback, expected);
+  assert.equal(Array.from(report.feedback!).length, 600);
+});
+
+test("feedback values can contain non-LF line separators", () => {
+  for (const separator of ["\r", "\u2028", "\u2029"]) {
+    assert.deepEqual(readReport(`WISH: first${separator}second\nOUTCOME: done`),
+      { outcome: "done", summary: "", feedback: `WISH: first${separator}second` });
+  }
 });

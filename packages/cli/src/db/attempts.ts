@@ -217,6 +217,7 @@ export function recordResult(
     outcome?: string;
     summary?: string;
     findings?: Finding[];
+    feedback?: string;
     changedLines: number;
     endedAt: string;
     usage?: Usage;
@@ -226,11 +227,11 @@ export function recordResult(
   return transaction(db, () => {
     if (isDropped(db, attemptId)) return false;
     db.prepare(
-      `UPDATE attempts SET result = ?, outcome = ?, summary = ?, findings = ?, changed_lines = ?, ended_at = ?,
+      `UPDATE attempts SET result = ?, outcome = ?, summary = ?, findings = ?, feedback = ?, changed_lines = ?, ended_at = ?,
          end_reason = ?
        WHERE attempt_id = ?`,
     ).run(result.result, result.outcome ?? null, result.summary ?? null,
-      result.findings ? JSON.stringify(result.findings) : null, result.changedLines, result.endedAt,
+      result.findings ? JSON.stringify(result.findings) : null, result.feedback ?? null, result.changedLines, result.endedAt,
       result.endReason ?? null, attemptId);
     setUsage(db, attemptId, result.usage);
     return true;

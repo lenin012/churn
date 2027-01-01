@@ -68,6 +68,20 @@ type AgentEnd = {
   unannounced?: true;
 };
 
+export function settlementReport(message: string | undefined, review: AttemptRecord["review"]) {
+  const parsed = message === undefined ? undefined : readReport(message, review?.outcomes);
+  const { feedback, ...cleaned } = parsed ?? { summary: "" };
+  let report: (ReturnType<typeof readReport> & { findings?: Finding[] }) | undefined = parsed ? cleaned : undefined;
+  const format = review?.findings;
+  if (format && report?.outcome && [...verdicts, TOO_LARGE].includes(report.outcome)) {
+    const read = readFindings(report.summary, format.earlier, report.outcome);
+    report = "problems" in read
+      ? { commit: report.commit, summary: ["The review does not count. Fix these fields of its findings:", ...read.problems, "", report.summary].join("\n") }
+      : { ...report, ...read };
+  }
+  return { report, ...(report?.outcome && feedback && { feedback }) };
+}
+
 /** What the wrapper of a late-bound start does with the agent's stdout. */
 type LateBinding = {
   announced: (line: string, env: NodeJS.ProcessEnv) => AnnouncedSession | undefined;
@@ -636,21 +650,7 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
     : undefined;
   // Before the attempt is settled, so that the wake that follows sees the reading.
   await keepCodexMeter(paths.top, record);
-  let report: (ReturnType<typeof readReport> & { findings?: Finding[] }) | undefined =
-    direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
-  const format = record.review?.findings;
-  if (format && report?.outcome && [...verdicts, TOO_LARGE].includes(report.outcome)) {
-    const read = readFindings(report.summary, format.earlier, report.outcome);
-    // Without its outcome the report does not count, and the task is retried.
-    report = "problems" in read
-      ? {
-          commit: report.commit,
-          summary: [
-            "The review does not count. Fix these fields of its findings:", ...read.problems, "", report.summary,
-          ].join("\n"),
-        }
-      : { ...report, ...read };
-  }
+  const { report, feedback } = settlementReport(direction?.lastMessage, record.review);
   const changed = changedLines(record.worktree, record.base);
   const worked = ended.worked || ended.endReason !== undefined || Boolean(direction?.apiError) ||
     direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
@@ -688,7 +688,7 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
   } else if (notStarted) {
     settled = settleNotStarted(db, record.id, notStarted, ungranted ? "grant" : "not_started");
   }
-  if (!(rejection || notStarted ? settled : recordResult(db, record.id, { ...summary, usage: direction }))) {
+  if (!(rejection || notStarted ? settled : recordResult(db, record.id, { ...summary, feedback, usage: direction }))) {
     // Stopped, or settled without this wrapper, which therefore adds nothing.
     db.close();
     await hc.close();

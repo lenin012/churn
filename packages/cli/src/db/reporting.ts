@@ -279,7 +279,7 @@ export function timingRecords(db: Db) {
  * What `churn report` reads of one repository: `timingRecords`, and the recorded history of its orders. Repositories with
  * the same factory id share a database. Only structured columns and fields are read, never a reason or other text,
  * except the summaries and finding records of the reviews that did not approve, from which the report counts finding
- * kinds (ADR 0096).
+ * kinds (ADR 0096), and the feedback notes of ended attempts.
  */
 export function reportRecords(db: Db, repo: string) {
   const all = <T>(sql: string) => db.prepare(sql).all(repo).map((row) => ({ ...row }) as unknown as T);
@@ -293,6 +293,16 @@ export function reportRecords(db: Db, repo: string) {
       attempts: records.attempts.filter((attempt) => ids.has(attempt.orderId)),
       gates: records.gates.filter((gate) => ids.has(gate.orderId)),
       piRuns: records.piRuns.filter((run) => run.repo === repo),
+      feedback: all<{
+        attemptId: string; orderId: string; taskId: string; role: string; harness: string | null; result: string;
+        endedAt: string; refusedCalls: number | null; note: string;
+      }>(
+        `SELECT attempt_id AS attemptId, attempts.order_id AS orderId, attempts.task_id AS taskId, role, harness,
+           result, ended_at AS endedAt, refused_calls AS refusedCalls, feedback AS note
+         FROM attempts JOIN tasks USING (task_id, order_id)
+         WHERE ended_at IS NOT NULL AND feedback IS NOT NULL AND attempts.order_id IN ${ofRepo}
+         ORDER BY attempts.rowid`,
+      ),
       // With records, only their lines: a kind that the prose repeats is not counted twice.
       reviewReports: all<{ orderId: string; endedAt: string; summary: string | null; findings: string | null }>(
         `SELECT order_id AS orderId, ended_at AS endedAt, summary, findings FROM attempts

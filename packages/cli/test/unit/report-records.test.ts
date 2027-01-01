@@ -1,17 +1,44 @@
 // What `churn report` reads of one repository.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { renderBrief, statePaths } from "@churn/journal";
 import {
-  addInput, addPiRun, blockOrder, claimAttempt, createOrder, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setDefaultLanding, setMerged,
-  setRestoredMetric,
+  addInput, addPiRun, blockOrder, claimAttempt, createOrder, createRequest, finishAttempt, handIn, openDb, recordMergeFailure,
+  recordResult, reportRecords, setDefaultLanding, setMerged, setRestoredMetric, stageReports,
 } from "../../src/db.ts";
-import { requiredKinds } from "../../src/report.ts";
+import { reportOf, reportText, requiredKinds } from "../../src/report.ts";
+import { settlementReport } from "../../src/attempt.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-report-records-"));
 after(() => rmSync(root, { recursive: true, force: true }));
+
+test("review settlement keeps feedback only in the database for valid findings", () => {
+  const db = openDb(join(root, "settlement.sqlite"));
+  try {
+    const review = { outcomes: { approve: "Fine" }, change: "c", findings: { version: 1 as const, earlier: [] } };
+    for (const [slug, findings, valid] of [["valid", '```json\n{"findings": []}\n```', true], ["invalid", "bad findings", false]] as const) {
+      const claim = claimAttempt(db, { factory: "t", repo: "/repo", slug, title: slug, goal: "g", definitionHash: "h",
+        role: "reviewer", checks: [], minutes: 1, lastRunDir: 0, runDir: (id) => join(root, id) });
+      assert.ok("attemptId" in claim);
+      const { report, feedback } = settlementReport(`Review.\n${findings}\nWISH: private marker\nOUTCOME: approve`, review);
+      const { commit, ...said } = report!;
+      const artifact = { result: report?.outcome ? "reported" : "no_report", ...said, changedLines: 0, endedAt: "2026-01-01" };
+      assert.ok(!JSON.stringify(artifact).includes("private marker"));
+      assert.equal(feedback, valid ? "WISH: private marker" : undefined);
+      assert.equal(report?.outcome, valid ? "approve" : undefined);
+      if (!valid) assert.match(report!.summary, /The review does not count/);
+      assert.ok(recordResult(db, claim.attemptId, { ...artifact, feedback }));
+      const row = db.prepare("SELECT feedback, summary FROM attempts WHERE attempt_id = ?").get(claim.attemptId)!;
+      assert.equal(row.feedback, valid ? "WISH: private marker" : null);
+      assert.ok(!String(row.summary).includes("private marker"));
+    }
+  } finally {
+    db.close();
+  }
+});
 
 test("only a line that records a required finding of a known kind counts", () => {
   for (const [line, kinds] of [
@@ -31,7 +58,7 @@ test("only a line that records a required finding of a known kind counts", () =>
   ] as const) assert.deepEqual(requiredKinds(line), kinds, line);
 });
 
-test("the report reads only its repository, and the one text it reads is that of review reports", () => {
+test("the report reads only its repository and its review reports and feedback", () => {
   const db = openDb(join(root, "report.sqlite"));
   const claim = (repo: string, slug: string) =>
     claimAttempt(db, {
@@ -92,6 +119,7 @@ test("the report reads only its repository, and the one text it reads is that of
   assert.deepEqual(records.reviewReports, [
     { orderId: "t/mine", endedAt: "end", summary: "changes_requested of mine" },
   ]);
+  assert.deepEqual(records.feedback, []);
   assert.deepEqual(records.startedAttempts, ["mine/implementer/1"]);
   assert.deepEqual(records.changes.map((c) => [c.name, c.orderId]), [
     ["order.blocked", "t/mine"], ["order.reopened", "t/mine"], ["order.merged", "t/mine"],
@@ -103,6 +131,74 @@ test("the report reads only its repository, and the one text it reads is that of
   ]);
   assert.deepEqual(records.fullRuns, [{ runId: "p", commit: null, askedAt: "at", endedAt: null, result: "passed" }]);
   db.close();
+});
+
+test("feedback is a repository ledger of ended attempts, independent of landing", () => {
+  const state = join(root, "state");
+  mkdirSync(state, { recursive: true });
+  const previous = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR,
+    HC_SESSION: process.env.HC_SESSION };
+  process.env.CHURN_STATE_DIR = state;
+  process.env.CHURN_CONFIG_DIR = join(root, "config");
+  process.env.HC_SESSION = "test-report-records";
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
+  const from = Date.parse("2026-01-01T00:00:00.000Z");
+  const to = Date.parse("2026-01-02T00:00:00.000Z");
+  const note = "marker\nAgent feedback\r  - forged\t\u0000\u0085\u2028\u202e";
+  try {
+    const make = (slug: string, repo: string, at: string, feedback?: string, zero = false) => {
+      const claim = claimAttempt(db, { factory: "t", repo, slug, title: slug, goal: "g", definitionHash: "h",
+        role: "implementer", checks: [], minutes: 1, lastRunDir: 0, runDir: paths.attempt });
+      assert.ok("attemptId" in claim);
+      recordResult(db, claim.attemptId, { result: "reported", outcome: "done", summary: "clean summary", feedback,
+        changedLines: 0, endedAt: at, ...(zero && { usage: { refusedCalls: 0 } }) });
+      return claim.attemptId;
+    };
+    const second = make("second", "/repo", "2026-01-01T12:00:00.000Z", "second note");
+    const tied = make("alpha", "/repo", "2026-01-01T12:00:00.000Z", "tie note");
+    const first = make("first", "/repo", new Date(from).toISOString(), note, true);
+    make("end", "/repo", new Date(to).toISOString(), "outside");
+    make("none", "/repo", new Date(from).toISOString());
+    make("other", "/other", new Date(from).toISOString(), "other repository");
+    db.prepare("UPDATE tasks SET stage = 'implement' WHERE order_id = 't/first'").run();
+    finishAttempt(db, first, true);
+    const stage = stageReports(db, "t/first").get("implement")!;
+    assert.equal(stage.summary, "clean summary");
+    const brief = renderBrief({ attemptId: "later", sections: { earlierReports:
+      `### implement\n\nFull result: ${join(stage.runDir, "attempt-result.json")}\n\n${stage.summary}` } });
+    assert.ok(!brief.includes("marker"));
+    db.close();
+    const copyDir = join(state, "projects", "copy");
+    mkdirSync(copyDir, { recursive: true });
+    copyFileSync(paths.db, join(copyDir, "churn.sqlite"));
+    const copied = openDb(join(copyDir, "churn.sqlite"));
+    copied.prepare("UPDATE attempts SET feedback = 'copied value' WHERE attempt_id = ?").run(first);
+    copied.close();
+    const report = reportOf("/repo", from, to, undefined, true);
+    assert.deepEqual(report.feedback, [
+      { attemptId: first, orderId: "t/first", taskId: "t/first#1", role: "implementer", harness: null,
+        result: "reported", endedAt: new Date(from).toISOString(), refusedCalls: 0, note },
+      { attemptId: tied, orderId: "t/alpha", taskId: "t/alpha#1", role: "implementer", harness: null,
+        result: "reported", endedAt: "2026-01-01T12:00:00.000Z", refusedCalls: null, note: "tie note" },
+      { attemptId: second, orderId: "t/second", taskId: "t/second#1", role: "implementer", harness: null,
+        result: "reported", endedAt: "2026-01-01T12:00:00.000Z", refusedCalls: null, note: "second note" },
+    ]);
+    assert.ok(!("feedback" in report.previous!));
+    const text = reportText(report);
+    assert.match(text, /refused calls: 0, note: "marker\\nAgent feedback\\r  - forged\\t\\u0000\\u0085\\u2028\\u202e"/);
+    assert.match(text, /refused calls: not recorded, note: "second note"/);
+    assert.equal(text.split("\n").filter((line) => line === "Agent feedback").length, 1);
+    const empty = reportOf("/repo", to + 1, to + 1000);
+    assert.ok(!("feedback" in JSON.parse(JSON.stringify(empty))));
+    assert.ok(!reportText(empty).includes("Agent feedback"));
+  } finally {
+    if (db.isOpen) db.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test("an order has landed lines only when it merged at the commit of its landing record", () => {

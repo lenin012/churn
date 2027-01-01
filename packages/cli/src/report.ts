@@ -4,6 +4,7 @@ import { SAME } from "./landing-first-pass.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
+import { feedbackIn, feedbackText } from "./report-feedback.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
@@ -39,7 +40,7 @@ function recordsIn(path: string, repo: string) {
     try {
       const table = asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'driver_sessions'").get();
       if (!hasRecords(asIs, repo) && !(table && driverSessionsOf(asIs, repo).length)) {
-        return { groups: [], fullRuns: [], runs: [], sessions: [] };
+        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [] };
       }
     } finally {
       asIs.close();
@@ -63,7 +64,7 @@ function recordsIn(path: string, repo: string) {
           runs: lifetimeRuns(orders, records),
         };
       });
-      return { groups, fullRuns: records.fullRuns, runs: runsOf(records), sessions };
+      return { groups, fullRuns: records.fullRuns, runs: runsOf(records), sessions, feedback: records.feedback };
     } finally {
       db.close();
     }
@@ -293,6 +294,7 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
   const found = dbDirs().map(({ db }) => recordsIn(db, repo));
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
+  const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const groups = histories.map((group) => closureOf(group, from, to));
   const runs = firstOfEach(found.flatMap((records) => records.runs),
@@ -332,6 +334,7 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     overall,
     lanes: lanes.map((lane) => ({ lane, ...summaryOf(groups.filter((group) => group.lane === lane)) })),
     fullRuns,
+    ...(feedback.length && { feedback }),
     usage: usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups,
       landingGroups(from, to)),
     ...(driver && { driver }),
@@ -353,7 +356,7 @@ function textOf(key: string, value: unknown, indent: string): string[] {
 }
 
 export function reportText(
-  { repo, from, to, overall, lanes, fullRuns, usage, previous, driver }: ReturnType<typeof reportOf>,
+  { repo, from, to, overall, lanes, fullRuns, usage, previous, driver, feedback }: ReturnType<typeof reportOf>,
 ): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
@@ -367,6 +370,7 @@ export function reportText(
       ? lanes.flatMap(({ lane, ...summary }) => section(lane === null ? "no lane" : `Lane ${lane}`, summary))
       : ["", "lanes: none"],
     "", ...textOf("fullRuns", fullRuns, ""),
+    ...(feedback ? feedbackText(feedback) : []),
   ].join("\n");
 }
 
