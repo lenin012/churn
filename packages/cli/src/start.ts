@@ -18,9 +18,9 @@ import { assertAdmitted } from "./admission.ts";
 import { type ChangedFiles, changedFiles, changedFilesSection, omittedFilesSection, splitReviewDiff } from "./brief-diff.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
-  adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, earlierFindings, featureOf, homePatchOf, isStopped,
+  adrNumbersOf, attemptByEvent, claimAttempt, type Db, earlierFindings, featureOf, homePatchOf, isStopped,
   landingOf, latestReview,
-  newestPassedReport, newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, previousAttempt,
+  newestPassedReport, newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions,
   putBack, reviewReport, runtimeWait, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal, workerHarness,
   workOf,
 } from "./db.ts";
@@ -38,6 +38,7 @@ import {
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
 import { pathsForNew, readDbs } from "./state.ts";
+import { unfinishedRetrySection } from "./start-unfinished.ts";
 import { workerAdapter } from "./worker-adapter.ts";
 import { startAllowances } from "./worker-allowance.ts";
 import { onChosenHarness } from "./worker-harness.ts";
@@ -330,24 +331,6 @@ If the right resolution is to delete a file, run \`churn rm <path>\` exactly as 
 Do not empty the file or leave it half done.
 ${subjects.length ? `\nThis work order's commits so far:\n\n${subjects.map((subject) => `- ${subject}`).join("\n")}\n` : ""}`;
 
-const unfinishedSection = (attemptId: string) => `The Claude allowance ended the attempt \`${attemptId}\` before it finished. Its uncommitted changes are in this worktree.
-Continue from them. Do not stash, reset, rebase or commit unfinished changes.`;
-
-/** Why the work of an earlier attempt is unfinished. */
-const unfinishedWhy = ({ result, outcome }: NonNullable<ReturnType<typeof previousAttempt>>) =>
-  ({
-    stopped: "the owner stopped it",
-    lost: "its terminal was lost",
-    over_minutes: "it ran over its minutes",
-    over_diff: "it changed more lines than its limit",
-    no_report: "it ended without a report",
-    reported: `it reported the outcome \`${outcome}\``,
-  })[result] ?? `it ended with the result \`${result}\``;
-
-const handoverSection = (before: NonNullable<ReturnType<typeof previousAttempt>>, harness: string) =>
-  `The attempt \`${before.attemptId}\` ran on ${before.harness}, and this one runs on ${harness}. The work is unfinished because ${unfinishedWhy(before)}. Its uncommitted changes are in this worktree.
-Continue from them. Do not stash, reset, rebase or commit unfinished changes.`;
-
 /**
  * The branch that a slice of the feature starts from and is reviewed against, made if it is missing. One that is
  * missing after a slice landed held that work, so it is not made again.
@@ -484,15 +467,8 @@ export async function launchAttempt(
     if (["spec", "implement", "review"].includes(role.kind) && isLineAssembly(definition, current.lane)) {
       sections.reference = definitionReference();
     }
-    const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
-    const before = worktree.dirty ? previousAttempt(db, id) : undefined;
-    // Another harness than the last one cannot resume its session, so the brief says what it takes over. After a passed
-    // task nothing is unfinished: the copy of the home alone makes the worktree dirty.
-    const handover = before?.harness && before.harness !== role.harness.type && before.taskState !== "passed"
-      ? before
-      : undefined;
-    if (handover && handover.attemptId !== ended) sections.unfinished = handoverSection(handover, role.harness.type);
-    else if (ended) sections.unfinished = unfinishedSection(ended);
+    const { body: unfinished, handover } = unfinishedRetrySection(db, id, worktree.dirty, role.harness.type);
+    if (unfinished) sections.unfinished = unfinished;
     let review: AttemptRecord["review"];
     const implementers = Object.values(definition.roles).filter((r) => r.kind === "implement").map((r) => r.name);
     // Added by the code, so that no part of a long draft is lost on its way through the foreman.

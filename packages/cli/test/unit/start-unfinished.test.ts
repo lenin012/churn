@@ -18,7 +18,7 @@ function setup() {
     endedAt = "at" as string | null } = {}) => {
     insert.run(id, task, result, outcome, summary, endedAt, result === "stopped" ? "hold" : null);
   };
-  const body = (dirty = true) => unfinishedRetrySection(db, "retry", dirty);
+  const body = (dirty = true) => unfinishedRetrySection(db, "retry", dirty, "codex").body;
   return { db, add, body };
 }
 
@@ -32,6 +32,50 @@ test("a retry brief quotes the failed attempt and asks to continue its work", ()
   assert.match(brief, /> Stored work summary/);
   assert.match(brief, /Inspect the uncommitted changes first and continue from them rather than restart/);
   assert.equal(body(false), undefined);
+  db.close();
+});
+
+test("legacy notices and retry details share one brief section", () => {
+  for (const kind of ["allowance", "switch", "same", "failure", "different"] as const) {
+    const { db, add } = setup();
+    add("first", { result: kind === "failure" ? "reported" : "lost", summary: kind === "failure" ? "Stored summary" : null });
+    db.prepare("UPDATE attempts SET harness = ?, allowance = ? WHERE attempt_id = 'first'")
+      .run(kind === "allowance" ? "codex" : "claude", ["allowance", "same", "different"].includes(kind) ? "ended" : null);
+    if (kind === "different") {
+      add("stopped", { task: "other", result: "stopped" });
+      db.prepare("UPDATE attempts SET harness = 'claude' WHERE attempt_id = 'stopped'").run();
+    }
+    add("retry", { result: "running" });
+    const { body, handover } = unfinishedRetrySection(db, "retry", true, "codex");
+    const brief = renderBrief({ attemptId: "retry", sections: { unfinished: body } });
+    assert.equal((brief.match(/^## Continue the unfinished work$/gm) ?? []).length, 1);
+    assert.equal((brief.match(/Inspect the uncommitted changes first and continue from them rather than restart/g) ?? []).length, 1);
+    assert.match(brief, /Do not stash, reset, rebase or commit unfinished changes\./);
+    if (["allowance", "same", "different"].includes(kind)) assert.match(brief, /Claude allowance ended the attempt `first`/);
+    if (["switch", "failure"].includes(kind)) assert.match(brief, /attempt `first` ran on claude/);
+    if (kind === "same") {
+      assert.doesNotMatch(brief, /ran on claude/);
+      assert.equal(handover?.attemptId, "first");
+    }
+    if (kind === "failure") {
+      assert.match(brief, /> Stored summary/);
+      assert.equal((brief.match(/`first`/g) ?? []).length, 2);
+    }
+    if (kind === "different") {
+      assert.match(brief, /attempt `stopped` ran on claude/);
+      assert.ok(brief.indexOf("attempt `stopped` ran") < brief.indexOf("Claude allowance ended"));
+    }
+    db.close();
+  }
+});
+
+test("a passed task does not produce a harness handover", () => {
+  const { db, add } = setup();
+  add("first", { result: "lost" });
+  db.prepare("UPDATE attempts SET harness = 'claude' WHERE attempt_id = 'first'").run();
+  db.prepare("UPDATE tasks SET state = 'passed' WHERE task_id = 'task'").run();
+  add("retry", { result: "running" });
+  assert.deepEqual(unfinishedRetrySection(db, "retry", true, "codex"), { body: undefined, handover: undefined });
   db.close();
 });
 
