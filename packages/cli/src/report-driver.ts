@@ -6,14 +6,14 @@ export function driverSection(sessions: DriverSession[], from: number, to: numbe
   const entries: { sessionId: string; usage: TimedUsage }[] = [];
   const unreadableSessions: string[] = [];
   for (const session of sessions) {
-    if (Date.parse(session.startedAt) >= to) continue;
     const usage = readTimedUsage(session.transcriptPath);
     if (!usage) {
-      if (Date.parse(session.startedAt) >= from) unreadableSessions.push(session.sessionId);
+      if (Date.parse(session.startedAt) >= from && Date.parse(session.startedAt) < to) unreadableSessions.push(session.sessionId);
       continue;
     }
-    entries.push(...usage.filter(({ timestamp }) => Date.parse(timestamp) >= from && Date.parse(timestamp) < to)
-      .map((usage) => ({ sessionId: session.sessionId, usage })));
+    for (const entry of usage) {
+      if (Date.parse(entry.timestamp) >= from && Date.parse(entry.timestamp) < to) entries.push({ sessionId: session.sessionId, usage: entry });
+    }
   }
   if (!entries.length && !unreadableSessions.length) return undefined;
   const summarize = (rows: typeof entries, missing: number) => {

@@ -5,6 +5,40 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { addPiRun, createOrder, openDb, recordDriverSession } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
+import { driverSection } from "../../src/report-driver.ts";
+
+test("older usage is reported before first observation and pricing is per entry", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-driver-pricing-"));
+  try {
+    const transcript = join(root, "session.jsonl");
+    const line = (id: string, cache: number) => JSON.stringify({ type: "assistant", timestamp: "2026-01-03T00:00:00.000Z",
+      message: { id, model: "known", usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: cache } } }) + "\n";
+    writeFileSync(transcript, line("priced", 0) + line("unpriced", 5));
+    const section = driverSection([{ repo: root, sessionId: "resumed", startedAt: "2026-01-05T00:00:00.000Z", transcriptPath: transcript }],
+      Date.parse("2026-01-01T00:00:00Z"), Date.parse("2026-01-05T00:00:00Z"),
+      { path: "test", models: { known: { input_cost_per_token: 1, output_cost_per_token: 2 } } });
+    assert.ok(section);
+    assert.equal(section.sessions, 1);
+    assert.equal(section.byModel.known!.tokens.input, 20);
+    assert.equal(section.byModel.known!.tokens.cacheRead, 5);
+    assert.equal(section.byModel.known!.listPriceUsd, 14);
+    assert.equal(section.byModel.known!.partial, true);
+    assert.deepEqual(section.unpricedSessions, ["resumed"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a large transcript does not exceed the function argument limit", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-driver-large-"));
+  try {
+    const transcript = join(root, "session.jsonl");
+    const lines = Array.from({ length: 150_000 }, (_, id) => JSON.stringify({ type: "assistant", timestamp: "2026-01-03T00:00:00.000Z",
+      message: { id: String(id), model: "known", usage: { input_tokens: 1, output_tokens: 0 } } }));
+    writeFileSync(transcript, lines.join("\n") + "\n");
+    const section = driverSection([{ repo: root, sessionId: "long", startedAt: "2026-01-01T00:00:00.000Z", transcriptPath: transcript }],
+      Date.parse("2026-01-01T00:00:00Z"), Date.parse("2026-01-05T00:00:00Z"), { path: "test", models: {} });
+    assert.equal(section!.tokens.input, 150_000);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("driver usage is windowed, priced by entry, and separate from factory usage", () => {
   const root = mkdtempSync(join(tmpdir(), "churn-report-driver-"));
