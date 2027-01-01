@@ -826,7 +826,7 @@ test("a compatible churn update ends the wait and starts the waiting task", limi
     assert.equal(earlier.waits, true);
     assert.equal(count(db, "attempts", waiting.orderId), 0);
 
-    const compatible = await update();
+    const compatible = await update(["--commit", landed]);
     assert.equal(compatible.status, 0, compatible.stderr);
     assert.match(compatible.stdout, new RegExp(`took ${landed}[\\s\\S]*no longer waits`));
     assert.equal(compatible.waits, false);
@@ -836,7 +836,7 @@ test("a compatible churn update ends the wait and starts the waiting task", limi
     // As if an update had switched and then died before the handoff.
     addRuntimeWait(db, { repo: source, orderId: waiting.orderId, target: "main", commit: landed, reason: "r" });
     setRuntimeWaitLanded(db, source, landed);
-    const again = await update();
+    const again = await update(["--commit", landed]);
     assert.equal(again.status, 0, again.stderr);
     assert.match(again.stdout, new RegExp(`already on ${landed}[\\s\\S]*no longer waits`));
     assert.equal(again.waits, false);
