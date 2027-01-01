@@ -457,7 +457,7 @@ A **runtime release** is a checked copy of one Churn commit ([ADR 0082](adr/0082
 
 **The first update.**
 
-1. Pull your checkout of Churn, so that it has this command.
+1. Pull your checkout of Churn, so that it has this command and the local release tags you want to use.
 2. Stop everything that runs older Churn code and could start work: driver sessions, the owner console, the dashboard, herdr-app's factory panels, and any other checkout of Churn that uses this state.
 3. Run it from the checkout, which must be the main checkout and not a linked worktree:
 
@@ -465,16 +465,28 @@ A **runtime release** is a checked copy of one Churn commit ([ADR 0082](adr/0082
    cd "$CHURN_HOME" && churn update
    ```
 
-The checkout becomes the **source**. The update takes the tip of its default branch, installs a copy, runs every check of that commit in full, backs up the databases, and switches. It prints `left the source checkout, took <commit>`. It takes as long as a full install and test suite.
+The checkout becomes the **source**. The update selects the highest stable version tag reachable from its local default branch, installs a copy of that commit, runs every check of that commit in full, backs up the databases, and switches. It prints `left the source checkout, took <commit>`. It takes as long as a full install and test suite. If the checkout has no reachable stable tag, bootstrap from the main checkout with `churn update --commit <rev>`, for example `churn update --commit refs/heads/main` when `main` is its default branch.
 
-**Later updates** work from any folder. The update fetches nothing, so pull the source first.
+**Cut a release** in a terminal of your own, from the source main checkout:
 
 ```sh
+churn release cut v1.0.0
+```
+
+Choose a canonical `vMAJOR.MINOR.PATCH` version higher than every stable tag reachable from the local default branch. The command pins that branch's commit and creates a local annotated tag after confirmation; it does not push it. The first tag is a baseline: its notes say `There is no earlier release range`. Later tags list recorded default-branch landings since the previous version, grouped by feature and with reserved ADR numbers. For each entry, classify any combination of `definition`, `database` and `output` compatibility changes, or answer `none`. Review the annotation and confirm to create the tag; cancel or decline to leave it unchanged. Lightweight stable tags also count for version selection, but have no notes.
+
+**Later updates** work from any folder. Update fetches nothing, so bring the desired commits and tags into the source first.
+
+```sh
+churn update --preview
 churn update
+churn update --commit <rev> --preview
 churn update --commit <rev>
 ```
 
-`--commit` takes a commit, branch or tag of the source. Uncommitted changes are never taken.
+Plain update selects the highest numeric stable tag reachable from the local default-branch tip, which can be earlier than that tip. The command prints `candidate <version> <commit>` and any tag notes before proceeding. Preview prints the same candidate and notes without installing, checking or switching it. It cannot be combined with rollback or backup restore.
+
+`--commit` takes a commit, branch or tag of the source. If that commit has a stable tag, the candidate shows it; when several match, an explicitly named stable tag wins, otherwise the highest version does. A commit without a matching stable tag is shown as `unversioned`. Uncommitted changes are never taken. A real update runs every check declared by its candidate, even for an explicit or unversioned commit.
 
 **An update can wait** ([ADR 0109](adr/0109-serialize-release-and-periodic-checks.md), proposed). Active work still refuses it first, with `<operation> <id> of project <project> is active`. A periodic full run of the source project is not such work: the update installs its copy, and then, before its first check, prints this and waits for the whole run:
 
@@ -492,7 +504,7 @@ If the earlier holder was killed, its checks may still run. The next one ends th
 churn update --rollback
 ```
 
-A second rollback goes forward again. If the previous release cannot open some database, because the current one migrated it, the command names the databases and the time of the backup, and changes nothing. To put them back as they were:
+A rollback selects the previous installed runtime copy; Git history and work stay in place. A second rollback goes forward again. If the previous release cannot open some database, because the current one migrated it, the command names the databases and the time of the backup, and changes nothing. To put them back as they were:
 
 ```sh
 churn update --rollback --restore-backup
@@ -505,6 +517,8 @@ churn update --rollback --restore-backup
 **Two installations,** each with its own `CHURN_STATE_DIR` and `CHURN_CONFIG_DIR`, select their releases apart, even from one source. Set both variables and update each one. Its first update runs from the checkout, as above.
 
 **What runs now.** `churn roster --json` has `release` with `commit`, `takenAt` and `ahead`, and the dashboard shows the same under **Runtime release**. `ahead` is how many commits the source's default branch has that the release lacks. It is `null` when the source cannot tell. Without a runtime release there is no `release` field.
+
+Run `churn releases` to list installed copies that are still present. Each line shows its version or `unversioned`, commit, copy ID and selection time; `*` marks the exact current copy. Older selections without stored version metadata remain usable as unversioned. For legacy selections, the current and previous copies are listed, but older folders that had already fallen out of the selection have no installation record and are not listed.
 
 **A landing that needs a newer release** ([ADR 0106](adr/0106-pause-starts-until-a-compatible-runtime-is-selected.md)). This concerns only the source checkout of your release: a change of Churn can use a factory key that the release does not know. The foreman does not merge such a change and hands it to you. Your `churn merge` installs a copy of the commit, has the copy read its own definition, runs every check that it declares or removes, and lands it. It waits, and then says on stderr and in the order's `merge.log` that the release cannot read the commit. Until you run `churn update`, nothing new starts in that project: queued tasks and unhandled events stay, and no attempt is counted. A merge of that project that was already in line blocks its order: run `churn merge <id>` again after the update. Meanwhile `churn roster --json` gives the project's entry `pendingRuntimeUpdate`, with the `commit`, the `reason` and the `nextStep`, even when it has no order. `churn reconcile` and `churn roster` end the wait once the selected release can read the commit, and then start what it held back. After a compatible `churn update` you need no other command: the update has the selected release reconcile, and says whether each waiting project goes on or still waits, and why. If that reconcile fails, the update still succeeds and tells you to run `churn reconcile`. The dashboard lists a waiting project first under **Needs you**, with the commit, the reason and `churn update`. It only shows the wait and never ends it.
 
@@ -527,6 +541,7 @@ Nothing deletes old releases or backups. A client that started earlier may still
 | `… is not a main checkout: run this from the Churn in <path>` or `<dir> is not in the main checkout: run it in <path>` | For the first update, run it in that folder. |
 | `the source of Churn, <path>, is not the top of a Git main checkout` | Put the checkout back at that path. No command changes the source; it is `source` in `releases/current.json`. |
 | `the default branch of <source> is not known: give --commit <rev>` | Give the commit. |
+| `no stable release tag is reachable from the default branch; give --commit <rev>` | Cut a release in the source main checkout, or select a source revision explicitly with `--commit <rev>`. |
 | `<source> has no commit <rev>` | Fetch it into the source, or give another. |
 | `<operation> <id> of project <project> is active` | Wait for it, or stop it. If nothing runs it, `churn reconcile` settles it. |
 | `another churn command is running; try again` or `an update is switching the runtime release; try again` | Try again when it has ended. |
