@@ -9,6 +9,8 @@ A worker waiting for a long `churn check` command cannot tell whether it is stil
 
 ## Decision
 
+[ADR 0134](0134-codex-check-progress.md) supersedes the Codex check-in timing and delivery described below. The configured one-shot Claude Code behavior remains in force.
+
 A factory may set `x-churn.commandCheckInMinutes` to a positive finite number of minutes. Omission disables check-ins. Each attempt snapshots the value from its resolved definition, including its pinned home and selected lane; an older attempt without it has check-ins disabled.
 
 For an explicit worker check, the clock runs only while a command executes, after any test-line wait and execution gate. Each executing command may produce one advisory when the interval elapses. A reused proof or an empty selection executes no command and produces no advisory. Delivery failure does not change the check's verdict or timeout.
