@@ -68,7 +68,7 @@ export const wtDriverCases: Case[] = [
     const moved = await s.advance("main", { "c": "c\n" }); assert.deepEqual(await d.fastForward(b.path, "main"), { status: "target_moved" });
     assert.equal(await d.resolve(repo, "main"), moved);
     const c = await d.ensure(repo, "c", "main"), main = await d.ensure(repo, "main", "main");
-    await s.edit(c.path, "c", "new\n"); await d.commit(c.path, "c"); await s.edit(main.path, "dirty", "dirty\n");
+    await s.edit(c.path, "c", "new\n"); await d.commit(c.path, "c"); await s.edit(main.path, "c", "dirty\n");
     assert.equal((await d.fastForward(c.path, "main")).status, "failed"); assert.equal(await d.resolve(repo, "main"), moved);
   } },
   { name: "Remove merged, unmerged, dirty, and absent worktrees", async run(s) {
@@ -85,9 +85,28 @@ export const wtDriverCases: Case[] = [
     const { driver: d, repo } = s, a = await d.ensure(repo, "a", "main");
     await s.edit(a.path, "committed.txt", "committed\n"); const head = (await d.commit(a.path, "change")).head;
     await s.edit(a.path, "working.txt", "working\n");
+    await s.advance("main", { "target-only.txt": "target-only\n" });
     assert.equal(await d.resolve(repo, "a"), head); assert.equal(await d.resolve(repo, "missing"), undefined);
-    assert.equal(await d.isAncestor(repo, "main", "a"), true); assert.equal(await d.isAncestor(repo, "a", "main"), false);
+    assert.equal(await d.isAncestor(a.path, "HEAD", "a"), true); assert.equal(await d.isAncestor(repo, "main", "a"), false); assert.equal(await d.isAncestor(repo, "a", "main"), false);
     assert.deepEqual(await d.changedPaths(a.path, "main"), ["committed.txt"]);
-    const diff = await d.diff(a.path, "main"); assert.match(diff, /committed/); assert.doesNotMatch(diff, /working/);
+    const diff = await d.diff(a.path, "main"); assert.match(diff, /committed/); assert.doesNotMatch(diff, /working|target-only/);
+  } },
+  { name: "Rebase preserves tracked edits and replays each commit", async run(s) {
+    const { driver: d, repo } = s;
+    await s.advance("main", { "file.txt": "base\n" });
+    const a = await d.ensure(repo, "a", "main");
+    await s.edit(a.path, "file.txt", "branch\n"); await d.commit(a.path, "first");
+    await s.edit(a.path, "file.txt", "base\n"); await d.commit(a.path, "second");
+    const b = await d.ensure(repo, "b", "a");
+    await s.edit(a.path, "file.txt", "working\n");
+    await s.advance("main", { "file.txt": "target\n" });
+    await assert.rejects(d.rebase(a.path, "main"));
+    assert.equal((await d.find(repo, "a"))?.dirty, true);
+    await d.commit(a.path, "preserved");
+    assert.match(await d.diff(a.path, "main"), /working/);
+    assert.deepEqual(await d.rebase(b.path, "main"), { status: "conflict", files: ["file.txt"] });
+    const c = await d.ensure(repo, "c", "main"); await s.edit(c.path, "untracked.txt", "untracked\n");
+    await s.advance("main", { "other.txt": "other\n" }); await d.rebase(c.path, "main");
+    await d.commit(c.path, "preserve untracked"); assert.match(await d.diff(c.path, "main"), /untracked/);
   } },
 ];

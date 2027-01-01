@@ -67,10 +67,22 @@ export function createWtStandIn(options: { repo?: string; head?: string; path?: 
     },
     async rebase(path, target) {
       record("rebase", path, target); const t = tree(path), old = headOf(t), onto = requireRef(target);
+      if (changed(commitOf(old).files, t.files).some((p) => commitOf(old).files[p] !== undefined)) throw new Error("dirty worktree");
       if (ancestors(old).includes(onto)) return { status: "unchanged", head: old };
-      const result = merge(onto, old); if (result.conflicts.length) return { status: "conflict", files: result.conflicts };
-      const head = ancestors(onto).includes(old) ? onto : make(onto, result.files, commitOf(old).subject);
-      branches.set(t.branch, head); t.files = { ...commitOf(head).files }; return { status: "rebased", head };
+      const base = baseOf(old, onto), replay = ancestors(old).filter((h) => h !== base && !ancestors(base).includes(h)).reverse();
+      let head = onto;
+      for (const original of replay) {
+        const commit = commitOf(original), parent = commitOf(commit.parent!), current = commitOf(head), files = { ...current.files }, conflicts: string[] = [];
+        for (const p of changed(parent.files, commit.files)) {
+          if (current.files[p] !== parent.files[p] && current.files[p] !== commit.files[p]) conflicts.push(p);
+          else if (commit.files[p] === undefined) delete files[p]; else files[p] = commit.files[p]!;
+        }
+        if (conflicts.length) return { status: "conflict", files: conflicts };
+        if (changed(current.files, files).length) head = make(head, files, commit.subject);
+      }
+      const untracked = Object.fromEntries(Object.entries(t.files).filter(([p]) => commitOf(old).files[p] === undefined));
+      if (Object.keys(untracked).some((p) => commitOf(head).files[p] !== undefined)) throw new Error("untracked file would be overwritten");
+      branches.set(t.branch, head); t.files = { ...commitOf(head).files, ...untracked }; return { status: "rebased", head };
     },
     async leaveConflict(path, target) {
       record("leaveConflict", path, target); const t = tree(path), old = headOf(t), onto = requireRef(target), result = merge(onto, old);
@@ -92,7 +104,7 @@ export function createWtStandIn(options: { repo?: string; head?: string; path?: 
       trees.delete(branch); if (!kept) branches.delete(branch); return { removed, branchKept: kept };
     },
     async resolve(_repo, name) { record("resolve", _repo, name); return name === "HEAD" ? (_repo === repo ? ref("main") : headOf(tree(_repo))) : ref(name); },
-    async isAncestor(_repo, ancestor, descendant) { record("isAncestor", _repo, ancestor, descendant); return ancestors(requireRef(descendant)).includes(requireRef(ancestor)); },
+    async isAncestor(_repo, ancestor, descendant) { record("isAncestor", _repo, ancestor, descendant); const resolve = (name: string) => name === "HEAD" ? (_repo === repo ? requireRef("main") : headOf(tree(_repo))) : requireRef(name); return ancestors(resolve(descendant)).includes(resolve(ancestor)); },
     async changedPaths(path, base) { record("changedPaths", path, base); const head = headOf(tree(path)); return changed(commitOf(baseOf(requireRef(base), head)).files, commitOf(head).files); },
     async diff(path, base) { record("diff", path, base); const head = headOf(tree(path)), a = commitOf(baseOf(requireRef(base), head)).files, b = commitOf(head).files; return changed(a, b).map((p) => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n${a[p] === undefined ? "" : `-${a[p]}\n`}${b[p] === undefined ? "" : `+${b[p]}\n`}`).join(""); },
   };

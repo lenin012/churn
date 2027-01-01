@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -11,7 +12,7 @@ import { hcDriverCases } from "../support/driver-contract.ts";
 const report = (body: string) => `printf '\\033]7501;${body}\\033\\\\'`;
 const program = [
   "trap 'echo interrupted' INT",
-  "echo earlier; echo ready",
+  "echo earlier; i=0; while [ $i -lt 500 ]; do echo filler; i=$((i + 1)); done; echo ready",
   "while IFS= read -r input; do",
   "case \"$input\" in",
   `working) ${report("state=working")} ;;`,
@@ -25,17 +26,23 @@ const program = [
 for (const contract of hcDriverCases) {
   test(`real hc: ${contract.name}`, async (t) => {
     const id = randomBytes(8).toString("hex");
-    const dir = mkdtempSync(join(tmpdir(), "churn-hc-contract-"));
-    const env = { ...process.env, HC_SESSION: `churn-test-${id}`, CHURN_STATE_DIR: join(dir, "state"), CHURN_CONFIG_DIR: join(dir, "config") };
-    const raw = createHcDriver({ env });
-    const cleanup = createHcDriver({ env });
+    const dir = realpathSync(mkdtempSync("/tmp/sfs-"));
+    const env = { ...process.env };
+    for (const name of Object.keys(env)) if (/^(HC_|SF_|XDG_|CHURN_)/.test(name)) delete env[name];
+    Object.assign(env, { HOME: join(dir, "h"), HC_SESSION: `sfs${id.slice(0, 6)}`, CHURN_STATE_DIR: join(dir, "state"), CHURN_CONFIG_DIR: join(dir, "config") });
+    mkdirSync(env.HOME!);
+    const localHc = join(homedir(), ".local", "bin", "hc");
+    const hcCommand = [existsSync(localHc) ? localHc : "hc", "connect"];
+    const raw = createHcDriver({ env, command: hcCommand });
+    const cleanup = createHcDriver({ env, command: hcCommand });
     const labels = { "churn.test": id };
     const subscriptions = new Set<AbortController>();
+    const cancelled = new AbortController();
     const deadline = async <T>(promise: Promise<T>, operation: string): Promise<T> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([promise, new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`${contract.name}: ${operation} timed out`)), 10000);
+          timer = setTimeout(() => { cancelled.abort(); for (const sub of subscriptions) sub.abort(); void raw.close(); reject(new Error(`${contract.name}: ${operation} timed out`)); }, operation === "contract case" ? 20000 : 10000);
         })]);
       } finally { if (timer) clearTimeout(timer); }
     };
@@ -50,6 +57,7 @@ for (const contract of hcDriverCases) {
         })(), "cleanup terminals");
       } finally {
         await deadline(Promise.all([raw.close(), cleanup.close()]).then(() => {}), "close connections");
+        try { execFileSync(hcCommand[0]!, ["server", "stop"], { env, stdio: "ignore", timeout: 10000 }); } catch { /* No server may have started. */ }
         rmSync(dir, { recursive: true, force: true });
       }
     });
@@ -69,18 +77,19 @@ for (const contract of hcDriverCases) {
     };
     const until = async (address: string, condition: (terminal: HcTerminal, output: string) => boolean, description: string) => {
       await deadline((async () => {
-        for (;;) {
+        while (!cancelled.signal.aborted) {
           const terminal = await raw.get(address);
+          if (cancelled.signal.aborted) return;
           if (terminal && condition(terminal, await raw.read(address, 0))) return;
-          await sleep(50);
+          await sleep(50, undefined, { signal: cancelled.signal });
         }
       })(), description);
     };
     const command = async (address: string, text: string) => raw.keys(address, [...text, "enter"]);
-    await contract.run({
+    await deadline(contract.run({
       driver,
       request(name, form, keep) {
-        return { name: `contract-${id}-${name}`, cwd: dir, labels, env: {}, command: "line" in form ? { line: program } : { argv: ["/bin/sh", "-c", program] }, ...(keep && { keep }) };
+        return { name: `c-${id.slice(0, 6)}-${name}`, cwd: dir, labels, env: {}, command: "line" in form ? { line: `echo line-command\n${program}` } : { argv: ["/bin/sh", "-c", `echo argv-command\n${program}`] }, ...(keep && { keep }) };
       },
       async ready(address) { await until(address, (_, output) => output.includes("ready"), "readiness"); },
       async working(address) { await command(address, "working"); await until(address, (terminal) => terminal.status?.state === "working", "working status"); },
@@ -89,6 +98,6 @@ for (const contract of hcDriverCases) {
       async input(address, text) { await until(address, (_, output) => output.includes(`input:${text}`), "input response"); },
       async keyResponse(address) { await until(address, (_, output) => output.includes("key-response"), "key response"); },
       async interrupted(address) { await until(address, (_, output) => output.includes("interrupted"), "interrupt response"); },
-    });
+    }), "contract case");
   });
 }

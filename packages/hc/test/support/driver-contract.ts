@@ -24,8 +24,9 @@ export const hcDriverCases: { name: string; run: (s: HcContractSetup) => Promise
     const d = s.driver, request = s.request("first", { line: "fixture" }, true), t = await d.run(request);
     await s.ready(t.address); const found = (await d.get(t.address))!;
     assert.equal(found.address, t.address); assert.equal(found.name, request.name); assert.equal(found.cwd, request.cwd); assert.deepEqual(found.labels, request.labels); assert.equal(found.keep, true);
-    assert.match(await d.read(t.address, 0), /earlier/); const last = await d.read(t.address, 1); assert.match(last, /ready/); assert.doesNotMatch(last, /earlier/);
+    assert.match(await d.read(t.address, 1000), /earlier/); const last = await d.read(t.address, 1); assert.match(last, /ready/); assert.doesNotMatch(last, /earlier/);
     const other = await d.run(s.request("second", { argv: ["/bin/sh", "-c", "fixture"] })); assert.equal(other.keep, false);
+    await s.ready(other.address); assert.match(await d.read(t.address, 1000), /line-command/); assert.match(await d.read(other.address, 1000), /argv-command/);
     await assert.rejects(d.run(request), kind("name_taken")); assert.equal(await d.get("missing-address"), undefined);
   } },
   { name: "List by labels, including finished terminals", async run(s) {
@@ -54,12 +55,15 @@ export const hcDriverCases: { name: string; run: (s: HcContractSetup) => Promise
     assert.equal(await d.get(t.address), undefined); assert.ok(!(await d.list(t.labels, { all: true })).some((x) => x.address === t.address));
   } },
   { name: "Follow events, abort, and close", async run(s) {
-    const d = s.driver, t = await start(s, "first"), abort = new AbortController(), iterator = d.events(t.labels, abort.signal)[Symbol.asyncIterator]();
-    const snapshot = await next(iterator, (e) => e.type === "snapshot"); assert.ok(snapshot.type === "snapshot"); assert.ok(snapshot.terminals.some((x) => x.address === t.address));
-    await d.label(t.address, { one: "1" }); const first = await next(iterator, (e) => e.type === "changed" && e.change === "labels"); assert.ok(first.type === "changed"); assert.deepEqual(first.terminal, await d.get(t.address));
-    await d.label(t.address, { two: "2" }); const second = await next(iterator, (e) => e.type === "changed" && e.change === "labels"); assert.ok(second.type === "changed"); assert.deepEqual(second.terminal, await d.get(t.address)); assert.equal(first.terminal.labels.two, undefined);
+    const d = s.driver, t = await start(s, "first"), excluded = await start(s, "excluded"); await d.label(excluded.address, { group: "outside" });
+    const filter = { ...t.labels, group: "inside" }; await d.label(t.address, { group: "inside" });
+    const abort = new AbortController(), iterator = d.events(filter, abort.signal)[Symbol.asyncIterator]();
+    const snapshot = await next(iterator, (e) => e.type === "snapshot"); assert.ok(snapshot.type === "snapshot"); assert.ok(snapshot.terminals.some((x) => x.address === t.address)); assert.ok(!snapshot.terminals.some((x) => x.address === excluded.address));
+    await d.label(excluded.address, { other: "update" });
+    await d.label(t.address, { one: "1" }); const first = await iterator.next(); assert.equal(first.done, false); assert.equal(first.value.type, "changed"); assert.ok(first.value.type === "changed"); assert.deepEqual(first.value.terminal, await d.get(t.address));
+    await d.label(t.address, { two: "2" }); const second = await next(iterator, (e) => e.type === "changed" && e.change === "labels"); assert.ok(second.type === "changed"); assert.deepEqual(second.terminal, await d.get(t.address)); assert.equal(first.value.terminal.labels.two, undefined);
     await d.kill(t.address); await d.rm(t.address); await next(iterator, (e) => e.type === "removed" && e.address === t.address);
-    const pending = iterator.next(); abort.abort(); assert.equal((await pending).done, true);
-    const closeIterator = d.events(t.labels, new AbortController().signal)[Symbol.asyncIterator](); await closeIterator.next(); const closing = closeIterator.next(); await d.close(); assert.equal((await closing).done, true); await assert.rejects(d.get(t.address), kind("disconnected"));
+    const pending = [iterator.next(), iterator.next()]; abort.abort(); for (const result of await Promise.all(pending)) assert.equal(result.done, true);
+    const closeIterator = d.events(filter, new AbortController().signal)[Symbol.asyncIterator](); await closeIterator.next(); const closing = [closeIterator.next(), closeIterator.next()]; await d.close(); for (const result of await Promise.all(closing)) assert.equal(result.done, true); await assert.rejects(d.get(t.address), kind("disconnected"));
   } },
 ];

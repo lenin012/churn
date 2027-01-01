@@ -100,9 +100,12 @@ const provers = ["implementer", fixer];
 /** The work order `t/a`, whose workers are really launched, up to the call of hc. */
 export async function station(t: TestContext, kind: Kind = "standalone") {
   const made = stationOf(t, kind === "slice" ? "standalone" : kind);
-  const hc = createHcStandIn({ firstAddress: "t1" }).driver;
+  const terminalFixture = createHcStandIn({ firstAddress: "t1" });
+  const hc = terminalFixture.driver;
+  const terminals = new Map<string, string>();
+  let lastTerminal = "";
   const run = hc.run.bind(hc);
-  hc.run = async (request) => { world.launched.push(request.cwd); return run(request); };
+  hc.run = async (request) => { world.launched.push(request.cwd); const terminal = await run(request); lastTerminal = terminal.address; return terminal; };
   const { db, dir, repo, paths, orderId, direct, all } = made;
   Object.assign(world, {
     dirty: false, unresolved: undefined, conflicts: [], gone: [], fixDiff: "", moves: [], compared: [], launched: [],
@@ -124,6 +127,7 @@ export async function station(t: TestContext, kind: Kind = "standalone") {
     await launchAttempt({ db, hc, paths, factory }, {
       id, order: "a", role, repo, title: "a", brief: "b", checks, runDir, startedAt: new Date().toISOString(),
     });
+    terminals.set(id, lastTerminal);
     const record = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8")) as AttemptRecord;
     return { id, runDir, record, brief: readFileSync(join(runDir, "brief.md"), "utf8") };
   };
@@ -131,6 +135,7 @@ export async function station(t: TestContext, kind: Kind = "standalone") {
     { outcome?: string; passed?: boolean; summary?: string; change?: string } = {}) => {
     recordResult(db, id, { result: "reported", outcome, summary, changedLines: 1, endedAt: new Date().toISOString() });
     finishAttempt(db, id, passed, undefined, change);
+    const address = terminals.get(id); if (address) terminalFixture.finish(address);
   };
   return {
     ...made, launch, end,

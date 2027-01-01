@@ -37,11 +37,11 @@ export function createHcStandIn(options: { firstAddress?: string } = {}) {
     async rm(address) { connected(); const t = get(address); terminals.delete(address); output.delete(address); for (const sub of subscriptions) if (matches(t, sub.labels)) sub.push({ type: "removed", address }); },
     events(labels, signal) {
       return { [Symbol.asyncIterator]() {
-        const queue: HcEvent[] = []; let resolve: ((result: IteratorResult<HcEvent>) => void) | undefined; let ended = false;
-        const stop = () => { if (ended) return; ended = true; subscriptions.delete(sub); signal.removeEventListener("abort", stop); resolve?.({ done: true, value: undefined }); resolve = undefined; };
-        const sub = { labels: { ...labels }, stop, push(event: HcEvent) { if (ended) return; if (resolve) { const pending = resolve; resolve = undefined; pending({ done: false, value: event }); } else queue.push(event); } };
+        const queue: HcEvent[] = []; const pending: ((result: IteratorResult<HcEvent>) => void)[] = []; let ended = false;
+        const stop = () => { if (ended) return; ended = true; subscriptions.delete(sub); signal.removeEventListener("abort", stop); for (const resolve of pending.splice(0)) resolve({ done: true, value: undefined }); };
+        const sub = { labels: { ...labels }, stop, push(event: HcEvent) { if (ended) return; const resolve = pending.shift(); if (resolve) resolve({ done: false, value: event }); else queue.push(event); } };
         if (signal.aborted || closed) stop(); else { subscriptions.add(sub); signal.addEventListener("abort", stop); sub.push({ type: "snapshot", terminals: [...terminals.values()].filter((t) => matches(t, labels)).map(copy) }); }
-        return { next(): Promise<IteratorResult<HcEvent>> { if (ended) return Promise.resolve({ done: true, value: undefined }); const value = queue.shift(); return value ? Promise.resolve({ done: false, value }) : new Promise((r) => { resolve = r; }); }, async return() { stop(); return { done: true as const, value: undefined }; } };
+        return { next(): Promise<IteratorResult<HcEvent>> { if (ended) return Promise.resolve({ done: true, value: undefined }); const value = queue.shift(); return value ? Promise.resolve({ done: false, value }) : new Promise((r) => { pending.push(r); }); }, async return() { stop(); return { done: true as const, value: undefined }; } };
       } };
     },
     async close() { closed = true; for (const sub of [...subscriptions]) sub.stop(); },
