@@ -25,7 +25,8 @@ function read(churn, timeout, ...args) {
   const command = `churn ${args.join(" ")}`;
   try {
     // The roster and the outbox grow with the history, past the default limit of 1 MiB.
-    const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: Infinity, ...(timeout && { timeout }) };
+    const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: Infinity,
+      ...(timeout && { timeout, killSignal: "SIGKILL" }) };
     return JSON.parse(execFileSync(churn, args, options));
   } catch (error) {
     if (timeout && error.code === "ETIMEDOUT") throw error;
@@ -33,17 +34,19 @@ function read(churn, timeout, ...args) {
   }
 }
 
-export async function wait(handled, after, { repo, read, timedRead, now, delay, poll, longAttempt, grace, heartbeat, deadline }) {
+export async function wait(handled, after, { repo, read, timedRead, now, delay, poll, longAttempt, grace, heartbeat, deadline, graceState }) {
   const started = now();
   let cursor = after ?? 0;
   // With no cursor to start from, what the first poll holds is history, not news.
   let baseline = after === undefined;
   // When each order was first seen idle, and each draft that rests on no guess first seen waiting.
-  let idle = new Map();
-  let drafts = new Map();
+  let idle = new Map(graceState?.idle ?? []);
+  let drafts = new Map(graceState?.drafts ?? []);
+  const withState = (lines) => graceState === undefined ? lines : lines.map((line) => ({ ...line,
+    graceState: { idle: [...idle], drafts: [...drafts] } }));
 
   for (;;) {
-    const expired = () => [{ reason: "heartbeat", ...(baseline ? {} : { cursor }) }];
+    const expired = () => withState([{ reason: "heartbeat", ...(baseline ? {} : { cursor }) }]);
     const get = (...args) => {
       if (deadline === undefined) return read(...args);
       const remaining = deadline - (now() - started);
@@ -135,9 +138,9 @@ export async function wait(handled, after, { repo, read, timedRead, now, delay, 
     idle = nextIdle;
     drafts = nextDrafts;
 
-    if (found.length) return found.map((line) => ({ ...line, cursor }));
+    if (found.length) return withState(found.map((line) => ({ ...line, cursor })));
     const left = Math.min(heartbeat, deadline ?? Infinity) - (now() - started);
-    if (left <= 0) return [{ reason: "heartbeat", cursor }];
+    if (left <= 0) return withState([{ reason: "heartbeat", cursor }]);
     // A longer delay than a timer takes would fire at once.
     await delay(Math.min(poll, left, 2 ** 31 - 1));
   }
@@ -145,7 +148,7 @@ export async function wait(handled, after, { repo, read, timedRead, now, delay, 
 
 if (import.meta.main) try {
   const { values, positionals } = parseArgs({ options: { after: { type: "string" }, codex: { type: "boolean" },
-    churn: { type: "string" } }, allowPositionals: true });
+    churn: { type: "string" }, "grace-state": { type: "string" } }, allowPositionals: true });
   if (values.codex && (!values.churn || !values.churn.startsWith("/"))) throw new Error("Codex wait requires an absolute --churn path");
   const options = {
     poll: seconds("CHURN_DRIVER_POLL_SECONDS", 15),
@@ -153,7 +156,8 @@ if (import.meta.main) try {
     grace: seconds("CHURN_DRIVER_IDLE_GRACE_SECONDS", 60),
     heartbeat: seconds("CHURN_DRIVER_HEARTBEAT_SECONDS", 1800),
     repo: mainCheckout(), read: (...args) => read("churn", undefined, ...args), now: Date.now,
-    ...(values.codex && { deadline: 20_000, timedRead: (timeout, ...args) => read(values.churn, timeout, ...args) }),
+    ...(values.codex && { deadline: 20_000, graceState: values["grace-state"] ? JSON.parse(values["grace-state"]) : {},
+      timedRead: (timeout, ...args) => read(values.churn, timeout, ...args) }),
     delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
   for (const line of await wait(new Set(positionals), values.after, options)) console.log(JSON.stringify(line));

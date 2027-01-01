@@ -211,7 +211,11 @@ export function driverSessionsOf(db: Db, repo: string): DriverSession[] {
       'claude-code' AS harness FROM driver_sessions WHERE repo = ?
     UNION ALL SELECT repo, session_id, started_at, transcript_path, 'codex' FROM codex_driver_sessions WHERE repo = ?
     ORDER BY startedAt, sessionId`).all(repo, repo) as unknown as DriverSession[];
-  return rows.map((row) => ({ ...row }));
+  return rows.map((row) => {
+    if (row.harness !== "claude-code") return { ...row };
+    const { harness, ...legacy } = row;
+    return legacy;
+  });
 }
 
 export type PiRun = Omit<Usage, "refusedCalls" | "modelParts" | "lowerBound"> & {

@@ -15,7 +15,7 @@ import { serveDashboard } from "./dashboard-server.ts";
 import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRows, runtimeWaits } from "./db.ts";
 import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
-import { driverHarness } from "./driver-codex.ts";
+import { dispatchDriver } from "./driver-codex.ts";
 import { driverFloor } from "./driver-floor.ts";
 import { driverMcp } from "./driver-mcp.ts";
 import { fullCheck, fullCheckRun } from "./full-check.ts";
@@ -214,6 +214,11 @@ async function main() {
   }
   // What follows the `--` of `churn driver` is claude's, and the parser would mix it with the positionals.
   const argv = process.argv.slice(2);
+  if (only === "driver") {
+    await dispatchDriver(argv.slice(1), driver);
+    if (!process.exitCode) await warnNoSide();
+    return;
+  }
   const cut = only === "driver" ? argv.indexOf("--") : -1;
   const { values, positionals } = parseArgs({
     args: cut < 0 ? argv : argv.slice(0, cut),
@@ -462,9 +467,6 @@ async function main() {
   } else if (command === "roster" && values.json) {
     await reconciled({ short: values.short, order: values.order });
     await warnHomes(await warnRefused());
-  } else if (command === "driver" && !second && Object.keys(values).every((name) => name === "harness")) {
-    const tail = cut < 0 ? [] : argv.slice(cut + 1);
-    await driver(first, tail, driverHarness(typeof values.harness === "string" ? values.harness : undefined, tail));
   } else if (command === "driver-mcp" && !first && values.repo?.trim() && Object.keys(values).length === 1) {
     await driverMcp(values.repo);
   } else if (command === "console" && !second && Object.keys(values).every((name) => name === "continue")) {

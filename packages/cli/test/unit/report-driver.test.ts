@@ -7,6 +7,15 @@ import { addPiRun, createOrder, driverSessionsOf, openDb, recordDriverSession } 
 import { reportOf, reportText } from "../../src/report.ts";
 import { driverSection } from "../../src/report-driver.ts";
 
+test("a Codex launch without measured usage reports unavailable tokens", () => {
+  const section = driverSection([{ repo: "/repo", sessionId: "launch", harness: "codex", startedAt: "2026-01-02T00:00:00Z" }],
+    Date.parse("2026-01-01T00:00:00Z"), Date.parse("2026-01-03T00:00:00Z"), { path: "test", models: {} });
+  assert.ok(section);
+  assert.equal(section.tokens, null);
+  assert.equal(JSON.parse(JSON.stringify(section)).tokens, null);
+  assert.equal(section.partial, true);
+});
+
 test("older usage is reported before first observation and pricing is per entry", () => {
   const root = mkdtempSync(join(tmpdir(), "churn-driver-pricing-"));
   try {
@@ -47,7 +56,7 @@ test("legacy driver-only databases migrate and Codex observations retain their i
     assert.throws(() => reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card), /schema version/);
     openDb(path).close();
     const baseline = reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card, true);
-    assert.equal(baseline.driver!.tokens.input, 10);
+    assert.equal(baseline.driver!.tokens!.input, 10);
     const db = openDb(path);
     recordDriverSession(db, { repo, harness: "codex", sessionId: "same", startedAt: at(2) });
     recordDriverSession(db, { repo, harness: "codex", sessionId: "same", startedAt: at(3), transcriptPath: codex });
@@ -59,7 +68,7 @@ test("legacy driver-only databases migrate and Codex observations retain their i
       type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100, cached_input_tokens: 50 } } } })).join("\n"));
     const report = reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card, true);
     assert.equal(report.driver!.sessions, 2);
-    assert.equal(report.driver!.tokens.input, 10);
+    assert.equal(report.driver!.tokens!.input, 10);
     assert.equal(report.driver!.listPriceUsd, 14);
     assert.deepEqual(report.driver!.codexNotCounted, ["same"]);
     assert.match(reportText(report), /Codex sessions not counted/);
@@ -84,7 +93,7 @@ test("a large transcript does not exceed the function argument limit", () => {
     writeFileSync(transcript, lines.join("\n") + "\n");
     const section = driverSection([{ repo: root, sessionId: "long", startedAt: "2026-01-01T00:00:00.000Z", transcriptPath: transcript }],
       Date.parse("2026-01-01T00:00:00Z"), Date.parse("2026-01-05T00:00:00Z"), { path: "test", models: {} });
-    assert.equal(section!.tokens.input, 150_000);
+    assert.equal(section!.tokens!.input, 150_000);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -127,10 +136,10 @@ test("driver usage is windowed, priced by entry, and separate from factory usage
     const first = reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card, true);
     assert.ok(first.driver);
     assert.equal(first.driver.sessions, 2);
-    assert.equal(first.driver.tokens.input, 20);
+    assert.equal(first.driver.tokens!.input, 20);
     assert.equal(first.driver.listPriceUsd, 25);
-    assert.equal(first.driver.tokens.cacheCreation5m, 1);
-    assert.equal(first.driver.tokens.cacheCreation1h, 2);
+    assert.equal(first.driver.tokens!.cacheCreation5m, 1);
+    assert.equal(first.driver.tokens!.cacheCreation1h, 2);
     assert.equal(first.driver.partial, true);
     assert.deepEqual(first.driver.unreadableSessions, ["missing"]);
     assert.deepEqual(first.driver.unpricedSessions, ["session"]);
@@ -146,9 +155,9 @@ test("driver usage is windowed, priced by entry, and separate from factory usage
     assert.ok(plain.includes('"driver":'));
     const next = reportOf(repo, Date.parse(at(4)), Date.parse(at(5)), card, true);
     assert.equal(next.driver!.sessions, 1);
-    assert.equal(next.driver!.tokens.input, 10);
+    assert.equal(next.driver!.tokens!.input, 10);
     appendFileSync(transcript, line("d", 4, "known"));
-    assert.equal(reportOf(repo, Date.parse(at(4)), Date.parse(at(5)), card).driver!.tokens.input, 20);
+    assert.equal(reportOf(repo, Date.parse(at(4)), Date.parse(at(5)), card).driver!.tokens!.input, 20);
     const inactive = reportOf(repo, Date.parse(at(5)), Date.parse(at(6)), card);
     assert.equal(inactive.driver, undefined);
     assert.doesNotMatch(reportText(inactive), /\nDriver\n/);

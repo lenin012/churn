@@ -104,3 +104,26 @@ test("deadline bounds delay and preserves an unfinished initial baseline", async
     timedRead: () => { throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }); } });
   assert.deepEqual(initial, [{ reason: "heartbeat" }]);
 });
+
+test("idle and assumption-free drafts survive successive Codex heartbeats", async () => {
+  let time = 0;
+  let state = {};
+  let cursor: number | undefined;
+  const read = (_timeout: number, ...args: string[]) => args[0] === "outbox" ? { cursor: 1, events: [] } :
+    args[0] === "roster" ? { repos: [{ repo: "/project", orders: [{ order: "idle", state: "open", updatedAt: "u",
+      tasks: [], waitsFor: [], queued: false, foreman: null, linePlace: null }] }] } :
+      { requests: [{ request: "draft", repo: "/project", state: "drafted", updatedAt: "u",
+        entries: [{ kind: "order", order: { assumptions: [] } }] }] };
+  for (let i = 0; i < 3; i++) {
+    const result = await wait(new Set(), cursor, { repo: "/project", now: () => time,
+      delay: async (ms: number) => { time += ms; }, poll: 15_000, longAttempt: 100_000, grace: 60_000,
+      heartbeat: 100_000, deadline: 20_000, graceState: state, timedRead: read });
+    state = result[0].graceState;
+    cursor = result[0].cursor;
+    assert.equal(result[0].reason, "heartbeat");
+  }
+  const result = await wait(new Set(), cursor, { repo: "/project", now: () => time,
+    delay: async (ms: number) => { time += ms; }, poll: 15_000, longAttempt: 100_000, grace: 60_000,
+    heartbeat: 100_000, deadline: 20_000, graceState: state, timedRead: read });
+  assert.deepEqual(result.map((line: { reason: string }) => line.reason), ["idle", "hand-in"]);
+});
