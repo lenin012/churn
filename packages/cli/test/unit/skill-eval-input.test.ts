@@ -8,6 +8,7 @@ import type { FactoryDefinition } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
 import { openDb, setWorkerHarness } from "../../src/db.ts";
 import { loadScenarios, loadShippedScenarios, parseScenarios, previewSkillDelivery, resolveSkillEvalInput, resolveSkillPlacement, saveScenarios, savedScenariosPath } from "../../src/skill-eval-input.ts";
+import { planSkillTrials } from "../../src/skill-eval-trials.ts";
 import type { Factory } from "../../src/start.ts";
 
 test("preview resolves the approved home and chosen harness without writing to either repository", async () => {
@@ -144,6 +145,56 @@ test("delivery previews each resolved recipient's harness and separates carrying
   assert.match(claude!.estimate.approximation, /not provider token counts/);
   const outside = { ...placement, placement: "outside" as const, recipients: ["codex"], role: { ...placement.role, skills: [candidate] } };
   assert.equal(previewSkillDelivery(factory, outside, "/run")[0]!.paths.length, 2);
+});
+
+test("only the candidate's own evals folder is left out of its delivery, wherever it is placed", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "skill-delivery-")));
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const tokens = (texts: string[]) => Math.ceil(Buffer.byteLength(texts.join("\n"), "utf8") / 4);
+  try {
+    git("init", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.test");
+    git("commit", "--allow-empty", "-m", "first");
+    const pin = git("rev-parse", "HEAD");
+    const files = { "SKILL.md": "instructions", "reference.md": "reference", "reference/evals/x.md": "nested",
+      "evals/one.json": JSON.stringify({ title: "Task", brief: "Work", kind: "fits", checks: [], startCommit: pin }) };
+    const delivered = ["SKILL.md", "reference.md", "reference/evals/x.md"];
+    const other = { name: "other", files: { "SKILL.md": "other", "evals/kept.json": "{}" } };
+    for (const [placement, path] of [["outside", "outside/sample"], ["shared", ".factory/skills/sample"],
+      ["local", ".factory/workers/first/skills/sample"]] as const) {
+      const project = join(root, placement);
+      const folder = join(project, path);
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(join(folder, name, ".."), { recursive: true });
+        writeFileSync(join(folder, name), text);
+      }
+      // The definition loader keeps the scenario files of a factory's skill.
+      const skills = placement === "outside" ? [other] : [{ name: "sample", files }, other];
+      const factory = { config: { factories: [] }, definition: { roles: {
+        first: { name: "first", harness: { type: "codex" }, permissions: { access: "write" }, skills },
+      } } } as unknown as Factory;
+
+      const resolved = await resolveSkillPlacement(factory, project, folder, "first");
+      assert.equal(resolved.placement, placement);
+      assert.deepEqual(Object.keys(resolved.candidate.files).sort(), delivered);
+
+      const [preview] = previewSkillDelivery(factory, resolved, "/run");
+      assert.deepEqual(preview!.paths.toSorted(), [...delivered.map((name) => `/run/skills/sample/${name}`),
+        "/run/skills/other/SKILL.md", "/run/skills/other/evals/kept.json"].sort());
+      assert.equal(preview!.estimate.onRead, tokens(["instructions", "reference", "nested", "other", "{}"]));
+
+      const scenarios = (await loadShippedScenarios(folder, repo, { checks: {} } as FactoryDefinition))!;
+      assert.deepEqual(scenarios.map((scenario) => [scenario.id, scenario.commit]), [["one", pin]]);
+      const [withArm] = planSkillTrials(scenarios, resolved, 1).trials;
+      assert.deepEqual(Object.keys(withArm!.role.skills.find((skill) => skill.name === "sample")!.files).sort(), delivered);
+      assert.deepEqual(withArm!.role.skills.find((skill) => skill.name === "other"), other);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("scenarios pin one default and copy declared checks", () => {

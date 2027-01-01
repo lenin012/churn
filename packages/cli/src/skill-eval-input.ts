@@ -35,16 +35,18 @@ export function previewSkillDelivery(factory: Factory, placement: SkillPlacement
     const role = placement.placement === "outside" ? placement.role : factory.definition.roles[recipient]!;
     const harness = role.harness.type;
     const delivery = harness === "claude-code" ? "plugin" : harness === "codex" ? "file-path listing" : "none";
-    const paths = delivery === "none" ? [] : role.skills.flatMap((skill) =>
+    // A definition's copy of the candidate still holds its scenario files, which are not delivered.
+    const skills = role.skills.map((skill) => skill.name === placement.candidate.name ? placement.candidate : skill);
+    const paths = delivery === "none" ? [] : skills.flatMap((skill) =>
       Object.keys(skill.files).map((file) => join(runDir, delivery === "plugin" ? "plugin/skills" : "skills", skill.name, file)));
     // Claude discovers skill metadata from SKILL.md frontmatter; it does not disclose its exact prompt representation.
-    const metadata = role.skills.map((skill) => {
+    const metadata = skills.map((skill) => {
       const text = skill.files["SKILL.md"] ?? "";
       return /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(text)?.[0] ?? "";
     }).join("\n");
     const listing = paths.length ? `# Skills\n\nRead a skill's files when its task fits:\n\n${paths.map((path) => `- \`${path}\``).join("\n")}` : "";
-    const contents = delivery === "none" ? "" : role.skills.flatMap((skill) => Object.values(skill.files)).join("\n");
-    const withoutSkills = role.skills.flatMap((skill) => skill.name !== placement.candidate.name ? [skill] :
+    const contents = delivery === "none" ? "" : skills.flatMap((skill) => Object.values(skill.files)).join("\n");
+    const withoutSkills = skills.flatMap((skill) => skill.name !== placement.candidate.name ? [skill] :
       placement.placement === "outside" && recipient === placement.role.name && placement.baselineSkill ? [placement.baselineSkill] : []);
     const withoutPaths = delivery === "none" ? [] : withoutSkills.flatMap((skill) =>
       Object.keys(skill.files).map((file) => join(runDir, delivery === "plugin" ? "plugin/skills" : "skills", skill.name, file)));
@@ -81,7 +83,8 @@ export async function resolveSkillPlacement(factory: Factory, repo: string, fold
   if (!isSlug.test(name)) throw new Error(`invalid skill name ${name}`);
   const source = inside ? sourceFor(factory.config, repo).source : directorySource(skill);
   const prefix = inside ? `.factory/${path}` : ".";
-  const files = await source.list(prefix);
+  // The skill's own scenarios would tell the evaluated worker what is being measured.
+  const files = (await source.list(prefix)).filter((file) => !file.slice(prefix.length + 1).startsWith("evals/"));
   const entries = await Promise.all(files.map(async (file) => [file.slice(prefix.length + 1), await source.read(file)] as const));
   const content = Object.fromEntries(entries.filter((entry): entry is readonly [string, string] => entry[1] !== undefined));
   if (!Object.hasOwn(content, "SKILL.md")) throw new Error(`skill has no SKILL.md in the effective definition: ${skill}`);

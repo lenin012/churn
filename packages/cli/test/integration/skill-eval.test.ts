@@ -79,6 +79,14 @@ for (const [name, text] of Object.entries(files)) writeFileSync(join(skill, name
 
 const tokens = (text: string) => Math.ceil(Buffer.byteLength(text, "utf8") / 4);
 
+test("churn skill-eval refuses to evaluate for anyone but the owner, by its own name", { timeout: TEST_LIMIT_MS }, () => {
+  const refused = churn(["skill-eval", skill, "--repo", repo, "--yes"], { CHURN_DRIVER: "1" });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /`churn skill-eval` is the owner's/);
+  assert.doesNotMatch(refused.stderr, /churn worker-harness/);
+  assert.equal(existsSync(marker), false);
+});
+
 test("churn skill-eval previews without a worker, and reconcile keeps an interrupted checkout", { timeout: TEST_LIMIT_MS }, async (t) => {
   const head = git(repo, "rev-parse", "HEAD");
   const preview = churn(["skill-eval", skill, "--repo", repo, "--repeats", "3"]);
@@ -90,9 +98,10 @@ test("churn skill-eval previews without a worker, and reconcile keeps an interru
   }
   assert.ok(preview.stdout.includes("Planned: 12 trials; 12 review opportunities."), preview.stdout);
   assert.ok(preview.stdout.includes(
-    `  Estimated tokens with candidate: ${tokens(frontmatter)} always carried; ${tokens(Object.values(files).join("\n"))} on read\n` +
+    `  Estimated tokens with candidate: ${tokens(frontmatter)} always carried; ${tokens(files["SKILL.md"])} on read\n` +
     "  Estimated tokens without candidate: 0 always carried; 0 on read\n",
   ), preview.stdout);
+  assert.doesNotMatch(preview.stdout, /evals\//);
   assert.doesNotMatch(preview.stdout, /\$|USD|cost|price/i);
   assert.equal(existsSync(marker), false);
 

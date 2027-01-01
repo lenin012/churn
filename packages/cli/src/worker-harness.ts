@@ -14,10 +14,10 @@ const MARKS = [
   "CHURN_AUTO_WAKE", "CHURN_ATTEMPT",
 ];
 
-export function assertOwnerSwitches(): void {
+export function assertOwnerSwitches(command = "churn worker-harness"): void {
   const mark = MARKS.find((name) => process.env[name] !== undefined);
   if (mark) {
-    throw new Error(`\`churn worker-harness\` is the owner's: run it in a terminal of your own (${mark} is set)`);
+    throw new Error(`\`${command}\` is the owner's: run it in a terminal of your own (${mark} is set)`);
   }
 }
 

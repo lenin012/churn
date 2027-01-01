@@ -140,7 +140,7 @@ export async function runSkillEval(args: SkillEvalArgs, boundaries: {
   planOutput?: (line: string) => void;
   state?: string;
 } = {}) {
-  (boundaries.owner ?? assertOwnerSwitches)();
+  (boundaries.owner ?? assertOwnerSwitches)("churn skill-eval");
   if (!args.yes || args.writeScenarios) throw new Error("evaluation requires --yes");
   const preview = await (boundaries.preview ?? previewSkillEval)(args, { state: boundaries.state });
   if (!preview.scenarios?.length) throw new Error("no valid scenario set exists");
@@ -186,7 +186,7 @@ export async function writeSkillEvalScenarios(args: SkillEvalArgs, boundaries: {
   print?: (line: string) => void;
   state?: string;
 } = {}): Promise<string> {
-  (boundaries.owner ?? assertOwnerSwitches)();
+  (boundaries.owner ?? assertOwnerSwitches)("churn skill-eval");
   if (!args.writeScenarios || args.yes || args.scenarios < 2 || !Number.isSafeInteger(args.scenarios))
     throw new Error("scenario generation requires --write-scenarios and at least two scenarios");
   const preview = await (boundaries.preview ?? previewSkillEval)(args, { state: boundaries.state });
