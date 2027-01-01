@@ -261,6 +261,12 @@ export async function loadFactory(
 
 export type AdapterOf = (harness: string) => AgentAdapter | LateSessionAdapter;
 
+export function attemptBriefSections(sections: BriefSections, harness: string, checks: readonly unknown[]): BriefSections {
+  if (harness !== "codex" || !checks.length) return sections;
+  const guidance = "Checks can take many minutes. A progress reply without a verdict is expected and is no reason to cancel the check or report failure. Repeat the same tool arguments until a verdict arrives.";
+  return { ...sections, note: [sections.note, guidance].filter(Boolean).join("\n\n") };
+}
+
 /** The adapter of the role, after checking that its agent may work in the repository. */
 async function trustedAdapter(
   { definition, config }: Factory, roleName: string, repo: string, adapterOf: AdapterOf = workerAdapter,
@@ -573,7 +579,7 @@ export async function launchAttempt(
     if (session?.why) console.error(`attempt ${id} ${session.why}`);
     // Every retry and step gets it again, from what Hand in stored.
     if (role.kind === "spec" || role.kind === "implement") sections.adrNumbers = adrNumbersSection(adrNumbersOf(db, orderId));
-    const briefSections: BriefSections = { assignment: attempt.brief, ...attempt.sections, ...sections };
+    const briefSections = attemptBriefSections({ assignment: attempt.brief, ...attempt.sections, ...sections }, role.harness.type, checks);
     const reminder = "Sub-agents are for search and reading only; they do not plan, review, or write code.";
     if (role.subagentModel && !briefSections.assignment?.includes(reminder)) {
       briefSections.assignment = [briefSections.assignment, reminder].filter(Boolean).join("\n\n");
