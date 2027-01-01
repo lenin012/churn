@@ -22,13 +22,30 @@ export function originEvent(db: Db, event: Event): Event {
 export function insertInput(
   db: Db,
   orderId: string,
-  payload: { text: string; direct?: boolean; provenance?: Provenance; delegated?: string; revisesAfter?: number } &
+  payload: { text: string; direct?: boolean; provenance?: Provenance; delegated?: string; revisesAfter?: number; say?: boolean } &
     Partial<GateInput>,
 ): string {
   const eventId = `input:${randomUUID()}`;
+  const qualifying = !payload.answer && (payload.say || payload.revisesAfter !== undefined || payload.delegated);
+  const boundary = qualifying
+    ? { budgetAfter: db.prepare("SELECT attempt_id FROM attempts WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId)?.attempt_id ?? null }
+    : {};
   db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(
-    eventId, orderId, JSON.stringify(payload), now());
+    eventId, orderId, JSON.stringify({ ...payload, ...boundary }), now());
   return eventId;
+}
+
+const qualifyingReply = `kind = 'input' AND json_extract(payload, '$.answer') IS NULL AND
+  (json_extract(payload, '$.say') = 1 OR json_extract(payload, '$.revisesAfter') IS NOT NULL
+   OR json_extract(payload, '$.delegated') IS NOT NULL)`;
+
+export function isQualifyingReply(db: Db, orderId: string, eventId: string): boolean {
+  return Boolean(db.prepare(`SELECT 1 FROM events WHERE order_id = ? AND event_id = ? AND ${qualifyingReply}`).get(orderId, eventId));
+}
+
+export function latestQualifyingReply(db: Db, orderId: string) {
+  return db.prepare(`SELECT event_id, payload, created_at, rowid FROM events WHERE order_id = ? AND ${qualifyingReply}
+    ORDER BY rowid DESC LIMIT 1`).get(orderId);
 }
 
 /** What the input event of an owner gate's answer carries beside its text. */

@@ -1,7 +1,7 @@
 // The claims of tasks for events, and the starts that wait in the queue.
 import { waitMessage } from "../wait-message.ts";
 import { allowanceRefusal, insertAttempt, type StartAllowance } from "./attempt-claims.ts";
-import { isCharged, isPendingStop, setNotStarted, shownSummary } from "./attempts.ts";
+import { budgetUsed, isCharged, isPendingStop, setNotStarted, shownSummary } from "./attempts.ts";
 import { type Db, now, transaction } from "./connection.ts";
 import type { Event } from "./events.ts";
 import { isWaiting, orderById, waitsFor } from "./orders.ts";
@@ -89,10 +89,8 @@ export function claimTask(
     if (task.retired_at !== null) return refused(`task ${claim.n} is retired`);
     const role = task.role as string;
     if (!Object.hasOwn(claim.minutes, role)) return refused(`the factory has no role "${role}" any more`);
-    const used = db
-      .prepare(`SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND ${isCharged}`)
-      .get(task.task_id!)!;
-    if (Number(used.n) >= claim.attempts) return refused(`task ${claim.n} has no attempts left`);
+    const used = budgetUsed(db, claim.orderId, task.task_id as string);
+    if (used >= claim.attempts) return refused(`task ${claim.n} has no attempts left`);
     const queued = db.prepare("SELECT n, queued_at FROM queued_starts WHERE order_id = ?").get(claim.orderId);
     // The foreman does what a refusal allows, so this one tells it to stop rather than block the order.
     if (queued && !claim.fromQueue) return refused(`task ${queued.n} already waits for a free worker and starts by itself. Stop now.`);

@@ -6,10 +6,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addInput, addReviewedTask, addTask, blockOrder, blockRejected, finishAttempt, holdOrder, latestReview, mergeRefusal,
-  orderById, recordMergeFailure, recordResult, releaseOrder, reopenDelegated, retireTask, setNotStarted, settleLost,
+  orderById, orderHistory, recordMergeFailure, recordResult, releaseOrder, reopenDelegated, retireTask, setNotStarted, settleLost,
   settleRejected, settleStopped,
 } from "../../src/db.ts";
 import { changeId } from "../../src/review.ts";
+import { eventPrompt } from "../../src/prompt.ts";
 
 type Records = ReturnType<typeof records>;
 
@@ -54,7 +55,7 @@ test("retries-01: a task gets its charged attempts, however many uncharged ones 
     const { orderId } = order(`s${seed}`);
     addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
     const attempts = 1 + random(3);
-    // The owner's input gives no attempt back.
+    // An unmarked input gives no attempt back.
     const next = () => addInput(db, orderId, "Go on.");
     for (let used = 0; used < attempts; ) {
       const id = started(orderId, next(), { attempts, fromQueue: true });
@@ -71,6 +72,103 @@ test("retries-01: a task gets its charged attempts, however many uncharged ones 
     }
   });
   assert.ok(free > 20, `${free} uncharged`);
+});
+
+test("retries-01: qualifying replies renew the same task's budget at the recorded attempt boundary", (t) => {
+  const { db, order, start, started, settleAll } = project(t);
+  for (const kind of ["say", "delegated", "send-back"] as const) {
+    const { orderId, eventId } = order(kind);
+    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+    const first = started(orderId, eventId, { attempts: 1 });
+    settleLost(db, first);
+    const old = addInput(db, orderId, "unmarked");
+    assert.deepEqual(start(orderId, old, { attempts: 1 }), { refused: "task 1 has no attempts left" });
+    settleAll(orderId);
+    let reply: string;
+    if (kind === "delegated") {
+      blockOrder(db, orderId, "stuck");
+      reply = reopenDelegated(db, orderId, "continue", "grant")!;
+    } else {
+      if (kind === "send-back") blockOrder(db, orderId, "owner merge", { action: { kind: "merge", protectedPaths: [] } });
+      reply = addInput(db, orderId, "continue", "say");
+    }
+    assert.equal(orderHistory(db, orderId).tasks[0]!.used, 0);
+    const second = started(orderId, reply, { attempts: 1, fromQueue: true });
+    db.prepare("UPDATE attempts SET started_at = '2026-01-01T00:00:00.000Z' WHERE attempt_id IN (?, ?)").run(first, second);
+    db.prepare("UPDATE events SET created_at = '2026-01-01T00:00:00.000Z' WHERE event_id = ?").run(reply);
+    settleLost(db, second);
+    assert.equal(orderHistory(db, orderId).tasks[0]!.used, 1);
+    for (const fromQueue of [false, true]) {
+      assert.deepEqual(start(orderId, addInput(db, orderId, "unmarked"), { attempts: 1, fromQueue }),
+        { refused: "task 1 has no attempts left" });
+    }
+  }
+});
+
+test("retries-01: unrelated and nonqualifying input does not renew a task's budget", (t) => {
+  const { db, order, start, started, settleAll } = project(t);
+  const { orderId, eventId } = order("budget");
+  const other = order("other");
+  addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+  settleLost(db, started(orderId, eventId, { attempts: 1 }));
+  addInput(db, other.orderId, "continue", "say");
+  const gate = addInput(db, orderId, "gate");
+  db.prepare("UPDATE events SET payload = json_set(payload, '$.say', 1, '$.answer', 'revise') WHERE event_id = ?").run(gate);
+  const retirement = addInput(db, orderId, "Task retired.");
+  for (const event of [gate, retirement]) {
+    assert.deepEqual(start(orderId, event, { attempts: 1 }), { refused: "task 1 has no attempts left" });
+  }
+  settleAll(orderId);
+  const pending = addInput(db, orderId, "pending");
+  blockOrder(db, orderId, "stuck");
+  assert.equal(reopenDelegated(db, orderId, "continue", "grant"), null);
+  assert.equal(orderHistory(db, orderId).tasks[0]!.used, 1);
+  assert.deepEqual(start(orderId, pending, { attempts: 1, fromQueue: true }), { refused: "task 1 has no attempts left" });
+});
+
+test("retries-01: the foreman's attempts left agrees with immediate and queued claims", (t) => {
+  const { db, order, start, started, settleAll } = project(t);
+  for (const fromQueue of [false, true]) {
+    const { orderId, eventId } = order(`prompt-${fromQueue}`);
+    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+    settleLost(db, started(orderId, eventId, { attempts: 1 }));
+    settleAll(orderId);
+    const reply = addInput(db, orderId, "continue", "say");
+    settleAll(orderId);
+    const prompt = () => eventPrompt(orderHistory(db, orderId),
+      { eventId: reply, kind: "input", payload: { text: "continue" } }, { roles: ["implementer"], attempts: 1 });
+    assert.match(prompt(), /Task 1: implementer, failed, attempts left: 1/);
+    // A queued claim can still carry the event from before the reply.
+    const attempt = started(orderId, fromQueue ? eventId : reply, { attempts: 1, fromQueue });
+    settleLost(db, attempt);
+    assert.match(prompt(), /Task 1: implementer, failed, attempts left: 0/);
+    assert.deepEqual(start(orderId, reply, { attempts: 1, fromQueue }), { refused: "task 1 has no attempts left" });
+  }
+});
+
+test("retries-01: legacy replies use timestamps and causal events at equal times", (t) => {
+  const { db, order, started, settleAll } = project(t);
+  const { orderId, eventId } = order("legacy-budget");
+  addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+  const attempt = started(orderId, eventId);
+  settleLost(db, attempt);
+  settleAll(orderId);
+  const reply = addInput(db, orderId, "continue", "say");
+  const later = addInput(db, orderId, "later");
+  db.prepare("UPDATE events SET payload = json_remove(payload, '$.budgetAfter'), created_at = ? WHERE event_id = ?")
+    .run("2026-01-01T00:00:00.000Z", reply);
+  const set = db.prepare("UPDATE attempts SET started_at = ?, event_id = ? WHERE attempt_id = ?");
+  for (const [time, cause, used] of [
+    ["2025-12-31T23:59:59.999Z", eventId, 0],
+    ["2026-01-01T00:00:00.001Z", eventId, 1],
+    ["2026-01-01T00:00:00.000Z", eventId, 0],
+    ["2026-01-01T00:00:00.000Z", reply, 1],
+    ["2026-01-01T00:00:00.000Z", later, 1],
+    ["2026-01-01T00:00:00.000Z", null, 1],
+  ] as const) {
+    set.run(time, cause, attempt);
+    assert.equal(orderHistory(db, orderId).tasks[0]!.used, used, `${time} ${cause}`);
+  }
 });
 
 test("retries-01: a queued start takes the limit from `limits.attempts` of the factory", async (t) => {

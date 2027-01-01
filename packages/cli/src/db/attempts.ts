@@ -2,6 +2,7 @@
 import type { AllowanceRejection, AnnouncedSession, SettlementReading } from "@churn/contracts";
 import { type Finding, reviewText } from "../review-findings.ts";
 import { type Db, now, transaction } from "./connection.ts";
+import { latestQualifyingReply } from "./events.ts";
 import { startTime } from "./locks.ts";
 import { block, type BlockCause, isOwnerInput, type OwnerStep, repairStep } from "./orders.ts";
 import { addAttemptOutbox } from "./outbox.ts";
@@ -50,6 +51,20 @@ export type StopCause = "hold" | "cancel";
 
 /** An attempt that uses up one of its task's attempts. */
 export const isCharged = `result NOT IN ('not_started', 'stopped') AND allowance IS NULL`;
+
+/** Charged attempts since the order's latest qualifying reply. */
+export function budgetUsed(db: Db, orderId: string, taskId: string): number {
+  const reply = latestQualifyingReply(db, orderId);
+  if (!reply) return Number(db.prepare(`SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND ${isCharged}`).get(taskId)!.n);
+  const payload = JSON.parse(reply.payload as string);
+  if (Object.hasOwn(payload, "budgetAfter")) {
+    const anchor = payload.budgetAfter === null ? 0 : Number(db.prepare("SELECT rowid FROM attempts WHERE order_id = ? AND attempt_id = ?").get(orderId, payload.budgetAfter)?.rowid ?? 0);
+    return Number(db.prepare(`SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND rowid > ? AND ${isCharged}`).get(taskId, anchor)!.n);
+  }
+  return Number(db.prepare(`SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND ${isCharged} AND
+    (started_at > ? OR (started_at = ? AND (event_id IS NULL OR event_id NOT IN
+      (SELECT event_id FROM events WHERE order_id = ? AND rowid < ?))))`).get(taskId, reply.created_at!, reply.created_at!, orderId, reply.rowid!)!.n);
+}
 
 /** A stopped attempt whose processes may still run, until `settleStopped`. */
 export const isPendingStop = `result = 'stopped' AND ended_at IS NULL`;

@@ -78,7 +78,7 @@ export async function say(orderId: string, textFile: string, key?: string): Prom
   const db = openDb(paths.db);
   const authority = await replyAuthority(db, orderId);
   const { result, repeated } = once(db, "say", key, () => {
-    const event = addInput(db, orderId, text);
+    const event = addInput(db, orderId, text, "say");
     releaseEnded(db, orderId, authority);
     return { order: orderId, slug: orderById(db, orderId).slug, event };
   });

@@ -1,7 +1,7 @@
 // The records of work orders: their state, blocks, dependencies and revisions.
 import { createHash } from "node:crypto";
 import type { SQLOutputValue } from "node:sqlite";
-import { isCharged, reviewState, shownSummary } from "./attempts.ts";
+import { budgetUsed, isCharged, reviewState, shownSummary } from "./attempts.ts";
 import { type Db, now, transaction } from "./connection.ts";
 import { insertInput } from "./events.ts";
 import { isLanding, oneOrderFeature } from "./features.ts";
@@ -298,7 +298,7 @@ export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
             ? null
             : { by: task.retired_by as string, at: task.retired_at as string, reason: task.retired_reason as string },
           brief: task.brief as string,
-          used: attempts.filter((a) => a.task_id === task.task_id && a.charged).length,
+          used: budgetUsed(db, orderId, task.task_id as string),
           attempts: attempts
             .filter((a) => a.task_id === task.task_id)
             .map((a) => ({
