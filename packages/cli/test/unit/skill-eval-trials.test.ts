@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,7 +9,39 @@ import { observeChecks, observeReviewFindings, observeRun, observeSkillUse, prep
 import type { observeRoleSettlement } from "../../src/attempt.ts";
 import { parseScenarios } from "../../src/skill-eval-input.ts";
 import type { guardedRunCheck } from "../../src/checks.ts";
-import { planSkillTrials } from "../../src/skill-eval-trials.ts";
+import { createTrialLedger, planSkillTrials, readTrialLedger, settleTrialEntry } from "../../src/skill-eval-trials.ts";
+
+test("trial ledgers retain frozen plans and independently settled measurements", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trial-ledger-"));
+  try {
+    const skill = { name: "candidate", files: { "SKILL.md": "content" } };
+    const role: Role = { name: "implementer", kind: "implement", instructions: "goal",
+      harness: { type: "codex", model: "model", effort: "high" }, guidance: [], secrets: [],
+      permissions: { access: "write", unlisted: "deny", allow: [], deny: [] }, limits: { minutes: 5 },
+      mcpServers: {}, skills: [skill], setupCommands: [], hooks: [] };
+    const scenarios = parseScenarios({ one: { title: "One", brief: "brief", kind: "fits", checks: [] } },
+      {}, () => "base", (id) => id);
+    const plan = planSkillTrials(scenarios, { candidate: skill, role, placement: "shared", recipients: [role.name] }, 1);
+    const path = createTrialLedger(dir, dir, dir, plan);
+    plan.trials[0]!.scenario.brief = "changed";
+    assert.equal(readTrialLedger(path).plan.trials[0]!.scenario.brief, "brief");
+    assert.deepEqual(readTrialLedger(path).entries.map((row) => [row.trial.status, row.review?.status]),
+      [["pending", "pending"], ["pending", "pending"]]);
+    const run = observeRun(undefined, "codex", { path: "fixture", models: {} });
+    const measurements = { run: { ...run, transcript: "SECRET TRANSCRIPT" }, skillUse: "unknown" as const,
+      checks: [{ name: "unit", verdict: "unknown" as const, error: "SECRET ERROR" }], env: "SECRET ENV" };
+    settleTrialEntry(path, 0, "trial", { status: "complete", measurements });
+    settleTrialEntry(path, 0, "review", { status: "complete", measurements: { run, findings: { total: 0, required: 0 } } });
+    settleTrialEntry(path, 1, "trial", { status: "refused" });
+    assert.throws(() => settleTrialEntry(path, 1, "trial", { status: "interrupted" }), /not pending/);
+    const partial = readTrialLedger(path);
+    assert.equal(partial.entries[1]!.review!.status, "pending");
+    assert.doesNotMatch(await readFile(path, "utf8"), /SECRET/);
+    settleTrialEntry(path, 1, "review", { status: "incomplete" });
+    assert.deepEqual(readTrialLedger(path).entries.map((row) => [row.trial.status, row.review?.status]),
+      [["complete", "complete"], ["refused", "incomplete"]]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 
 test("paired plans snapshot scenarios and roles with only the candidate differing", () => {
   const candidateSkill = { name: "candidate", files: { "SKILL.md": "candidate contents" } };
