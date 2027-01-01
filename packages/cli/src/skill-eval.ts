@@ -6,6 +6,10 @@ import { loadScenarios, parseScenarios, previewSkillDelivery, resolveSkillEvalIn
 import { runIsolatedRole } from "./isolated-role-run.ts";
 import { resolveCommit } from "./release-prepare.ts";
 import { assertOwnerSwitches } from "./worker-harness.ts";
+import { reviewRole } from "./review.ts";
+import { configuredCard } from "./list-price.ts";
+import { createTrialLedger, executeSkillTrials, planSkillTrials, readTrialLedger } from "./skill-eval-trials.ts";
+import { assessSkillTrials, renderSkillAssessmentText, saveSkillAssessment } from "./skill-eval-assessment.ts";
 
 export interface SkillEvalArgs {
   skill: string;
@@ -87,6 +91,44 @@ export function renderSkillEvalPreview(preview: Awaited<ReturnType<typeof previe
     lines.push(`Planned: ${preview.trials} trials; ${preview.reviews} review opportunities.`);
   }
   return lines.join("\n");
+}
+
+/** Run exactly the existing scenarios after explicit owner consent. */
+export async function runSkillEval(args: SkillEvalArgs, boundaries: {
+  preview?: typeof previewSkillEval;
+  owner?: typeof assertOwnerSwitches;
+  card?: typeof configuredCard;
+  create?: typeof createTrialLedger;
+  execute?: typeof executeSkillTrials;
+  read?: typeof readTrialLedger;
+  save?: typeof saveSkillAssessment;
+  print?: (line: string) => void;
+  planOutput?: (line: string) => void;
+  state?: string;
+} = {}) {
+  (boundaries.owner ?? assertOwnerSwitches)();
+  if (!args.yes || args.writeScenarios) throw new Error("evaluation requires --yes");
+  const preview = await (boundaries.preview ?? previewSkillEval)(args, { state: boundaries.state });
+  if (!preview.scenarios?.length) throw new Error("no valid scenario set exists");
+  const { input } = preview;
+  if (!input.recipients.includes(input.role.name) || !["claude-code", "codex"].includes(input.role.harness.type))
+    throw new Error("selected role cannot receive the candidate skill");
+  if (input.role.permissions.access === "write" && !reviewRole(input.factory.definition))
+    throw new Error("no eligible cold reviewer is defined");
+  const plan = planSkillTrials(preview.scenarios, input, args.repeats);
+  const print = boundaries.print ?? console.log;
+  const planOutput = boundaries.planOutput ?? (args.json ? console.error : print);
+  planOutput(renderSkillEvalPreview({ ...preview, trials: plan.trials.length, reviews: plan.reviewOpportunities }));
+  const card = await (boundaries.card ?? configuredCard)();
+  const state = boundaries.state ?? statePaths(process.env, input.factory.definition.id).root;
+  const ledgerPath = (boundaries.create ?? createTrialLedger)(state, input.repo, args.skill, plan);
+  await (boundaries.execute ?? executeSkillTrials)({ path: ledgerPath, factory: input.factory, repo: input.repo,
+    candidate: input.candidate.name, card });
+  const assessment = assessSkillTrials((boundaries.read ?? readTrialLedger)(ledgerPath));
+  const paths = (boundaries.save ?? saveSkillAssessment)(ledgerPath);
+  if (args.json) print(JSON.stringify({ assessment, ledgerPath, ...paths }, null, 2));
+  else print(`${renderSkillAssessmentText(assessment)}\nTrial records: ${ledgerPath}\nAssessment: ${paths.textPath}\nJSON assessment: ${paths.jsonPath}`);
+  return { assessment, ledgerPath, ...paths };
 }
 
 /** Generate one scenario set after the owner explicitly requests a single planner run. */

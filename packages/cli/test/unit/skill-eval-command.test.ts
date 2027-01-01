@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseSkillEvalArgs, previewSkillEval, renderSkillEvalPreview, writeSkillEvalScenarios } from "../../src/skill-eval.ts";
+import { parseSkillEvalArgs, previewSkillEval, renderSkillEvalPreview, runSkillEval, writeSkillEvalScenarios } from "../../src/skill-eval.ts";
 import type { Scenario, resolveSkillEvalInput } from "../../src/skill-eval-input.ts";
 
 test("skill-eval parses defaults and its exact options", () => {
@@ -89,4 +89,45 @@ test("preview presents delivery, every scenario and the exact trial and review c
   assert.match(renderSkillEvalPreview(absent), /one read-only generation run/);
   assert.match(renderSkillEvalPreview(absent), /--write-scenarios/);
   await assert.rejects(previewSkillEval(args, { ...boundaries, scenarios: async () => { throw new Error("invalid shipped set"); } }), /invalid shipped set/);
+});
+
+test("consented evaluation preflights and runs only the printed opportunities", async () => {
+  const args = parseSkillEvalArgs(["skill", "--repo", "/repo", "--yes", "--json", "--repeats", "2"]);
+  const skill = { name: "sample", files: { "SKILL.md": "Instructions" } };
+  const role = { name: "implementer", harness: { type: "codex" }, skills: [skill], permissions: { access: "write" } };
+  const definition = { id: "test", roles: { implementer: role, reviewer: { kind: "review" } },
+    stages: { review: { role: "reviewer", to: [{ outcomes: ["approve", "changes_requested"] }] } } };
+  const input = { repo: "/repo", factory: { definition }, candidate: skill, placement: "outside", recipients: ["implementer"], role } as unknown as Awaited<ReturnType<typeof resolveSkillEvalInput>>;
+  const scenarios = [{ id: "fit", title: "Fit", brief: "Task", kind: "fits", commit: "a".repeat(40), checks: {} }] as Scenario[];
+  const preview = { input, delivery: [], scenarios, trials: 4, reviews: 4 };
+  const output: string[] = [], plans: string[] = [];
+  let launches = 0;
+  let ledger: import("../../src/skill-eval-trials.ts").TrialLedger;
+  const boundaries = {
+    state: "/state", owner: () => {}, preview: async () => preview,
+    card: async () => ({}) as Awaited<ReturnType<typeof import("../../src/list-price.ts").configuredCard>>,
+    print: (line: string) => output.push(line), planOutput: (line: string) => plans.push(line),
+    create: (_state: string, _repo: string, _skill: string, plan: import("../../src/skill-eval-trials.ts").TrialPlan) => {
+      assert.match(plans[0]!, /4 trials; 4 review opportunities/);
+      ledger = { version: 1, plan, entries: plan.trials.map(() => ({ trial: { status: "pending" }, review: { status: "pending" } })) };
+      return "/ledger";
+    },
+    execute: async () => { launches++; }, read: () => ledger!,
+    save: () => ({ textPath: "/assessment.txt", jsonPath: "/assessment.json" }),
+  };
+  await runSkillEval(args, boundaries);
+  assert.equal(launches, 1);
+  assert.equal(JSON.parse(output[0]!).ledgerPath, "/ledger");
+  assert.equal(JSON.parse(output[0]!).jsonPath, "/assessment.json");
+  assert.match(plans[0]!, /fit: Fit/);
+  await assert.rejects(runSkillEval({ ...args, yes: false }, boundaries), /requires --yes/);
+  await assert.rejects(runSkillEval(args, { ...boundaries, preview: async () => ({ ...preview, scenarios: undefined }) }), /scenario set/);
+  await assert.rejects(runSkillEval(args, { ...boundaries, preview: async () => ({ ...preview, input: { ...input, recipients: [] } }) }), /cannot receive/);
+  await assert.rejects(runSkillEval(args, { ...boundaries, preview: async () => ({ ...preview, input: { ...input, role: { ...input.role, harness: { ...input.role.harness, type: "pi" } } } }) }), /cannot receive/);
+  await assert.rejects(runSkillEval(args, { ...boundaries, preview: async () => ({ ...preview, input: { ...input, factory: { ...input.factory, definition: { ...input.factory.definition, stages: {} } } } }) }), /reviewer/);
+  assert.equal(launches, 1);
+  output.length = 0;
+  await runSkillEval({ ...args, json: false }, boundaries);
+  assert.match(output[0]!, /Trial records: \/ledger/);
+  assert.match(output[0]!, /JSON assessment: \/assessment.json/);
 });
