@@ -6,7 +6,7 @@ import { assertAuthority, DelegationError, expiry, type Grant } from "./delegati
 import { driverProject } from "./driver-project.ts";
 import { pathsForNew } from "./state.ts";
 
-export const DRIVER_ACTIONS = ["answer", "hand_in", "reply", "hold", "release", "retire_task", "merge"];
+export const DRIVER_ACTIONS = ["answer", "hand_in", "reply", "hold", "release", "retire_task"];
 
 export function driverAuthority(authority: Authority): Authority {
   return { ...authority, route: `driver:${authority.route}` };

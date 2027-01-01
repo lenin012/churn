@@ -153,7 +153,7 @@ export async function release(orderId: string): Promise<void> {
 }
 
 /** Fills the free workers, and wakes `orders`. A queued start with no event takes its turn in the queue instead. */
-function wakeInTurn(db: Db, paths: StatePaths, orders: { orderId: string; slug: string }[]) {
+export function wakeInTurn(db: Db, paths: StatePaths, orders: { orderId: string; slug: string }[]) {
   const queued = new Set(queuedCandidates(db).map(({ orderId }) => orderId));
   return wakeWork(db, paths, orders.filter(({ orderId }) => nextEvent(db, orderId) || !queued.has(orderId)));
 }

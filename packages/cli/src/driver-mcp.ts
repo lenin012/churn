@@ -14,7 +14,7 @@ import { assertPiSignIn } from "./pi.ts";
 import { driverGrant, resolveDriverProject } from "./driver-grant.ts";
 import { answerDriver, handInDriver, holdDriver, releaseDriver, replyDriver, retireTaskDriver } from "./driver-relay.ts";
 import { wakeDetached } from "./detach.ts";
-import { finishStops } from "./order.ts";
+import { finishStops, wakeInTurn } from "./order.ts";
 import { landingDefinition } from "./merge.ts";
 import { loadFactory } from "./start.ts";
 import { orderGit } from "./order-git.ts";
@@ -336,7 +336,8 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
     }
     if (name === "relay") {
       const fields = Object.hasOwn(relayFields, args.operation as string) ? relayFields[args.operation as string] : undefined;
-      if (!fields || fields.required.some((key) => !(key in args)) ||
+      if (!fields) return answer({ id, result: { content: [{ type: "text", text: "This action is unavailable to the driver; run the action yourself" }], isError: true } });
+      if (fields.required.some((key) => !(key in args)) ||
         Object.keys(args).some((key) => !["operation", "key", ...fields.required, ...fields.optional].includes(key))) {
         return error(id, -32602, "Invalid params");
       }
@@ -357,7 +358,8 @@ export async function driverMcpProject(repo: string, resolve = driverProject, en
   return resolve(repo);
 }
 
-export async function relayDriver(project: Project, args: Arguments): Promise<unknown> {
+export async function relayDriver(project: Project, args: Arguments, pathsFor = { request: pathsOfRequest, order: pathsOfOrder },
+  deps = { admit: assertRecordAdmitted, signIn: assertPiSignIn, project: resolveDriverProject, wakeInTurn }): Promise<unknown> {
   const operation = args.operation as string;
   if (operation === "merge") throw new Error(driverMergeRefusal);
   const id = args.id as string;
@@ -365,24 +367,26 @@ export async function relayDriver(project: Project, args: Arguments): Promise<un
   if (!["answer", "hand-in", "reply", "hold", "release", "retire-task"].includes(operation)) {
     throw new Error("This action is unavailable to the driver; run the action yourself");
   }
-  const paths = request ? pathsOfRequest(id) : pathsOfOrder(id);
+  const paths = request ? pathsFor.request(id) : pathsFor.order(id);
   const db = openDb(paths.db);
   try {
     const row = request ? requestRows(db).find((item) => item.requestId === id) : orderById(db, id);
     if (!row || canonical(row.repo) !== project.repo) throw new Error("target is outside the bound project");
-    if (driverGrant(db, project.repo)?.state !== "active") throw new Error("No live driver grant; run the action yourself");
-    const admitted = await assertRecordAdmitted(paths, request ? { request: id } : { order: id });
-    if (operation === "reply" && admitted && !admitted.saved) await assertPiSignIn(admitted.repo, admitted.pin);
-    const current = await resolveDriverProject(project.repo);
+    const grant = driverGrant(db, project.repo);
+    if (grant?.state !== "active") throw new Error("No live driver grant; run the action yourself");
+    const admitted = await deps.admit(paths, request ? { request: id } : { order: id });
+    if (operation === "reply" && admitted && !admitted.saved) await deps.signIn(admitted.repo, admitted.pin);
+    if (operation === "answer" && admitted && !admitted.saved) await deps.signIn(admitted.repo);
+    const current = await deps.project(project.repo);
     if (current.repo !== project.repo) throw new Error("project has changed");
-    const input = { id, key: args.key as string, revision: args.revision as string };
+    const input = { id, key: args.key as string, revision: args.revision as string, grantId: grant.grantId };
     if (operation === "answer") return answerDriver(db, current.authority, { ...input, text: args.text as string }, () => { startRun(paths, db, id); });
     if (operation === "hand-in") return await handInDriver(paths, db, current.authority, { ...input, lane: args.lane as string | undefined });
     const order = orderById(db, id);
     const wake = () => { wakeDetached(paths, { orderId: id, slug: order.slug }); };
     if (operation === "reply") return await replyDriver(db, current.authority, { ...input, text: args.text as string }, wake);
     if (operation === "hold") return await holdDriver(db, current.authority, { ...input, until: args.until as string | undefined }, (stopped) => finishStops(db, paths, stopped));
-    if (operation === "release") return await releaseDriver(db, current.authority, input, async (target) => { wakeDetached(paths, target); });
+    if (operation === "release") return await releaseDriver(db, current.authority, input, async (target) => { await deps.wakeInTurn(db, paths, [target]); });
     const { definition } = await loadFactory(order.repo, order.homeCommit);
     const roles = Object.values(definition.roles).filter((role) => role.kind === "review").map((role) => role.name);
     return retireTaskDriver(db, current.authority, { ...input, task: args.task as number, reason: args.reason as string }, roles, wake);

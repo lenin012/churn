@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, isRevision, openDb, orderById, orderRevision, ownerHold, requestRows, requestRevision } from "../../src/db.ts";
+import { isQualifyingReply } from "../../src/db/events.ts";
 import { driverAuthority, issueDriverGrant, revokeDriverGrant } from "../../src/driver-grant.ts";
 import { answerDriver, handInDriver, holdDriver, releaseDriver, replyDriver, retireTaskDriver } from "../../src/driver-relay.ts";
-import { granted } from "./orders-31-45-fixtures.ts";
+import { fitting, granted } from "./orders-31-45-fixtures.ts";
 
 test("driver retires a superseded task and audits before wake without the reason", () => {
   const root = mkdtempSync(join(tmpdir(), "driver-retire-"));
@@ -105,7 +106,9 @@ test("driver replies only to blocked local orders and audits before waking", asy
     db.prepare("DELETE FROM owner_gates WHERE attempt_id = ?").run("attempt");
     let wakes = 0;
     const observed = () => { wakes++; assert.equal(grantOperations(db, grant.grantId).at(-1)?.action, "reply"); };
-    const result = await replyDriver(db, authority, args, observed);
+    const result = await replyDriver(db, authority, args, observed) as { event: string };
+    assert.equal(isQualifyingReply(db, id, result.event), true);
+    assert.equal(JSON.parse(db.prepare("SELECT payload FROM events WHERE event_id = ?").get(result.event)!.payload as string).delegated, grant.grantId);
     assert.deepEqual(await replyDriver(db, authority, args, observed), result);
     assert.equal(wakes, 1);
     assert.equal(orderById(db, id).state, "open");
@@ -150,6 +153,7 @@ test("a behavior answer and its attribution commit together before wake", () => 
     revokeDriverGrant(db, root);
     assert.throws(() => answerDriver(db, authority, args, wake), /live driver grant/);
     issueDriverGrant(db, authority, "2099-01-01T00:00:00Z");
+    assert.throws(() => answerDriver(db, authority, { ...args, key: "new-key", grantId: grant.grantId }, wake), /revoked/);
     assert.throws(() => answerDriver(db, authority, args, wake), /key/);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
@@ -199,6 +203,10 @@ test("driver Hand in records its orders before wake and replays without another 
   };
   const result = await handInDriver(l.paths, l.db, authority, input, wake);
   assert.ok(result.orders.length);
+  for (const order of result.orders) {
+    const event = l.db.prepare("SELECT payload FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1").get(order.order)!;
+    assert.equal(JSON.parse(event.payload as string).provenance, "grant_hand_in");
+  }
   assert.deepEqual(grantOperations(l.db, grant.grantId).at(-1)?.result, result);
   assert.equal(requestRows(l.db).find((row) => row.requestId === id)?.origin, "external");
   assert.deepEqual(await handInDriver(l.paths, l.db, authority, input, wake), result);
@@ -206,4 +214,19 @@ test("driver Hand in records its orders before wake and replays without another 
   await assert.rejects(handInDriver(l.paths, l.db, authority, { ...input, lane: "other" }, wake), /key/);
   revokeDriverGrant(l.db, authority.repo);
   await assert.rejects(handInDriver(l.paths, l.db, authority, input, wake), /live driver grant/);
+});
+
+test("driver Hand in leaves a stale lane removal preview and audit unchanged", async (t) => {
+  const l = await granted(t, { lanes: true });
+  const authority = driverAuthority(l.authority);
+  const grant = issueDriverGrant(l.db, authority, "2099-01-01T00:00:00Z");
+  const id = l.drafted({ ...fitting, lane_definition: { operation: "remove", lane: "docs", goal: "", stages: [], new_roles: [], checks: [], approvals: [] }, affected_orders: [] });
+  l.order("late", { lane: "docs" });
+  const before = requestRows(l.db).find((row) => row.requestId === id)!;
+  const orders = l.db.prepare("SELECT count(*) AS n FROM orders").get()!.n;
+  const audit = grantOperations(l.db, grant.grantId);
+  await assert.rejects(handInDriver(l.paths, l.db, authority, { id, key: "stale", revision: requestRevision(before)! }, () => { throw new Error("unexpected wake"); }), /more orders are now in lane/);
+  assert.deepEqual(requestRows(l.db).find((row) => row.requestId === id), before);
+  assert.equal(l.db.prepare("SELECT count(*) AS n FROM orders").get()!.n, orders);
+  assert.deepEqual(grantOperations(l.db, grant.grantId), audit);
 });

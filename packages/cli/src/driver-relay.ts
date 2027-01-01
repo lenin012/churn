@@ -7,14 +7,14 @@ import type { wakeDetached } from "./detach.ts";
 import { releaseEnded, replyAuthority } from "./delegation.ts";
 import { canonical } from "./project-home.ts";
 
-type Answer = { id: string; key: string; text: string; revision: string };
-type OrderInput = { id: string; key: string; revision: string };
+type OrderInput = { id: string; key: string; revision: string; grantId?: string };
+type Answer = OrderInput & { text: string };
 
 function guardedDriverEffect(
-  db: Db, authority: Authority, input: { id: string; key: string; revision: string }, action: string,
+  db: Db, authority: Authority, input: OrderInput, action: string,
   hash: string, effect: (grantId: string) => unknown, wake: () => void, target: "request" | "order" = "request",
 ): unknown {
-  const grant = driverGrant(db, authority.repo);
+  const grant = input.grantId ? { grantId: input.grantId, state: "active" } : driverGrant(db, authority.repo);
   if (!grant || grant.state !== "active") throw new Error("No live driver grant; run the action yourself");
   const result = transaction(db, () => {
     authorizeDriverGrant(db, grant.grantId, authority);
@@ -42,8 +42,8 @@ function guardedDriverEffect(
 
 export async function replyDriver(db: Db, authority: Authority, input: Answer, wake: () => void): Promise<unknown> {
   const reply = await replyAuthority(db, input.id);
-  return guardedDriverEffect(db, authority, input, "reply", digest([input.text]), () => {
-    const event = addInput(db, input.id, input.text, { blockedOnly: true });
+  return guardedDriverEffect(db, authority, input, "reply", digest([input.text]), (grantId) => {
+    const event = addInput(db, input.id, input.text, { blockedOnly: true, delegated: grantId });
     releaseEnded(db, input.id, reply);
     return { order: input.id, slug: orderById(db, input.id).slug, event };
   }, wake, "order");
@@ -106,7 +106,7 @@ export function answerDriver(db: Db, authority: Authority, input: Answer, wake: 
 
 export async function handInDriver(
   paths: StatePaths, db: Db, authority: Authority,
-  input: { id: string; key: string; revision: string; lane?: string }, wake?: typeof wakeDetached,
+  input: OrderInput & { lane?: string }, wake?: typeof wakeDetached,
 ): Promise<HandedIn> {
   let result!: HandedIn;
   await handInDraft(paths, db, input.id, {

@@ -22,6 +22,7 @@ test("issue requires a future expiry and only one live grant; revoke and expiry 
   try {
     for (const value of ["", "invalid", now.toISOString()]) assert.throws(() => issueDriverGrant(db, authority, value, now));
     const first = issueDriverGrant(db, authority, until, now);
+    assert.deepEqual(first.actions, ["answer", "hand_in", "reply", "hold", "release", "retire_task"]);
     assert.throws(() => issueDriverGrant(db, authority, until, now), /already has/);
     assert.equal(driverGrant(db, authority.repo, new Date(until))?.state, "expired");
     assert.throws(() => authorizeDriverGrant(db, first.grantId, authority, new Date(until)), /expired/);

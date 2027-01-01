@@ -1,12 +1,99 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDriverMcpHandler, readDriverOrder, relayDriver } from "../../src/driver-mcp.ts";
-import { createOrder, openDb } from "../../src/db.ts";
-import { driverAuthority, issueDriverGrant } from "../../src/driver-grant.ts";
+import { createOrder, createRequest, finishRequest, grantOperations, holdOrder, openDb, orderRevision, requestRevision, requestRows } from "../../src/db.ts";
+import { driverAuthority, issueDriverGrant, revokeDriverGrant } from "../../src/driver-grant.ts";
+import { statePaths } from "@churn/journal";
 import { holdDriver, releaseDriver } from "../../src/driver-relay.ts";
+
+test("production relay retains the admitted grant, checks answer sign-in, and wakes releases in turn", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "driver-routing-")));
+  const paths = { ...statePaths({ CHURN_STATE_DIR: root }), db: join(root, "db") };
+  const db = openDb(paths.db);
+  try {
+    const authority = driverAuthority({ repo: root, side: "work", account: "account", route: "route" });
+    const grant = issueDriverGrant(db, authority, "2099-01-01T00:00:00Z");
+    const project = { repo: root } as Parameters<typeof createDriverMcpHandler>[0];
+    const request = createRequest(db, { repo: root, text: "request", origin: "external" });
+    finishRequest(db, request, { kind: "questions", questions: [{ question: "Behavior?", kind: "behavior" }] } as never);
+    const before = requestRows(db).find((row) => row.requestId === request)!;
+    const order = createOrder(db, { factory: "test", repo: root, slug: "held", title: "held", goal: "goal", direct: true, definitionHash: "hash" }).orderId;
+    holdOrder(db, order, "owner");
+    type Deps = NonNullable<Parameters<typeof relayDriver>[3]>;
+    const deps: Deps = {
+      admit: (async () => ({ repo: root, saved: false })) as Deps["admit"],
+      signIn: (async () => {}) as Deps["signIn"],
+      project: (async () => ({ repo: root, authority })) as unknown as Deps["project"],
+      wakeInTurn: (async () => { throw new Error("unexpected wake"); }) as Deps["wakeInTurn"],
+    };
+    const call = (args: object, overrides: Deps) => relayDriver(project, args as Parameters<typeof relayDriver>[1], { request: () => paths, order: () => paths }, overrides);
+    const answer = { operation: "answer", id: request, key: "answer", revision: requestRevision(before)!, text: "yes" };
+    const audit = grantOperations(db, grant.grantId);
+    await assert.rejects(call(answer, { ...deps, signIn: (async () => { throw new Error("sign-in unavailable"); }) as Deps["signIn"] }), /sign-in unavailable/);
+    assert.deepEqual(requestRows(db).find((row) => row.requestId === request), before);
+    assert.deepEqual(grantOperations(db, grant.grantId), audit);
+    await assert.rejects(call(answer, { ...deps, admit: (async () => {
+      revokeDriverGrant(db, root);
+      issueDriverGrant(db, authority, "2099-01-01T00:00:00Z");
+      return { repo: root, saved: false };
+    }) as Deps["admit"] }), /revoked/);
+    assert.deepEqual(requestRows(db).find((row) => row.requestId === request), before);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM operations WHERE action = 'answer'").get()!.n, 0);
+    const replacement = grantOperations(db, grant.grantId);
+    let wakes = 0;
+    await call({ operation: "release", id: order, key: "release", revision: orderRevision(db, order)! }, {
+      ...deps, wakeInTurn: (async (wakeDb, wakePaths, targets) => {
+        wakes++;
+        assert.equal(wakePaths.db, paths.db);
+        assert.deepEqual(targets, [{ orderId: order, slug: "held" }]);
+        assert.equal(wakeDb.prepare("SELECT count(*) AS n FROM operations WHERE action = 'release'").get()!.n, 1);
+        return [];
+      }) as Deps["wakeInTurn"],
+    });
+    assert.equal(wakes, 1);
+    assert.deepEqual(grantOperations(db, grant.grantId), replacement);
+  } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("production relay refuses every action when authority is absent, expired or revoked", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "driver-no-grant-")));
+  const paths = { ...statePaths({ CHURN_STATE_DIR: root }), db: join(root, "db") };
+  const db = openDb(paths.db);
+  try {
+    const authority = driverAuthority({ repo: root, side: "work", account: "account", route: "route" });
+    const order = createOrder(db, { factory: "test", repo: root, slug: "order", title: "order", goal: "goal", direct: true, definitionHash: "hash" }).orderId;
+    const request = createRequest(db, { repo: root, text: "request", origin: "external" });
+    const project = { repo: root } as Parameters<typeof createDriverMcpHandler>[0];
+    const handle = createDriverMcpHandler(project, { relay: (p, args) => relayDriver(p, args, { request: () => paths, order: () => paths }) });
+    const actions = [
+      { operation: "answer", id: request, text: "The owner instructed me to answer" }, { operation: "hand-in", id: request },
+      { operation: "reply", id: order, text: "reply" }, { operation: "hold", id: order },
+      { operation: "release", id: order }, { operation: "retire-task", id: order, task: 1, reason: "reason" },
+    ];
+    const check = async () => {
+      const before = db.prepare("SELECT count(*) AS n FROM operations").get()!.n;
+      const requestBefore = requestRows(db);
+      const orderBefore = orderRevision(db, order);
+      for (const action of actions) {
+        const response = JSON.parse((await handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "relay", arguments: { ...action, key: action.operation, revision: "rev" } } })))!);
+        assert.equal(response.result.isError, true);
+        assert.match(response.result.content[0].text, /run the action yourself/);
+      }
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operations").get()!.n, before);
+      assert.deepEqual(requestRows(db), requestBefore);
+      assert.equal(orderRevision(db, order), orderBefore);
+    };
+    await check();
+    issueDriverGrant(db, authority, "2000-01-02T00:00:00Z", new Date("2000-01-01T00:00:00Z"));
+    await check();
+    issueDriverGrant(db, authority, "2099-01-01T00:00:00Z");
+    revokeDriverGrant(db, root);
+    await check();
+  } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
 
 test("order read revisions guard relay mutations", async () => {
   const root = mkdtempSync(join(tmpdir(), "driver-mcp-revision-"));
@@ -57,12 +144,15 @@ test("relay validates typed actions and refuses other mutations", async () => {
   ];
   for (const args of valid) assert.deepEqual(JSON.parse((await send(args)).result.content[0].text), args);
   for (const args of [
-    { operation: "new", key: "k", text: "x" },
-    { operation: "cancel", key: "k", id: "o" }, { operation: "__proto__", key: "k" },
     { operation: "reply", key: "k", id: "o", text: "x" },
     { operation: "answer", key: "k", id: "r", text: "x", revision: "r", owner: true },
     { operation: "retire-task", key: "k", id: "o", revision: "r", task: 0, reason: "x" },
   ]) assert.equal((await send(args)).error.code, -32602);
+  for (const operation of ["new", "cancel", "__proto__"]) {
+    const result = (await send({ operation, key: "k", id: "o" })).result;
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /run the action yourself/);
+  }
   assert.equal(calls.length, valid.length);
 });
 
