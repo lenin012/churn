@@ -91,6 +91,7 @@ function connect([file, ...args]: string[], env: NodeJS.ProcessEnv | undefined) 
   let started = false;
   const startup = new Promise<HcError | undefined>((resolve) => {
     child.once("spawn", () => { started = true; resolve(undefined); });
+    lines.once("line", () => { started = true; resolve(undefined); });
     child.on("error", (error) => {
       if (!started) {
         resolve(new HcError("disconnected", `cannot start ${file}: ${error.message}`));
@@ -159,9 +160,13 @@ async function* subscribe(
     let seq = 0;
     try {
       write(1, "events.subscribe", { labels });
+      const reader = lines[Symbol.asyncIterator]();
+      let next = reader.next();
       const failure = await startup;
       if (failure) throw failure;
-      for await (const line of lines) {
+      for (let item = await next; !item.done; item = await next) {
+        const line = item.value;
+        next = reader.next();
         if (signal.aborted) return;
         const message: Message = JSON.parse(line);
         // `missed` means this reader fell behind; its params are a fresh snapshot.

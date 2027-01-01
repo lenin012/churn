@@ -115,6 +115,30 @@ test("events reconnect and deliver a replacement snapshot", async (t) => {
   await iterator.return!();
 });
 
+test("a response establishes startup when a child does not emit spawn", async (t) => {
+  const { driver, children } = fixture(t);
+  const abort = new AbortController();
+  const iterator = driver.events({}, abort.signal)[Symbol.asyncIterator]();
+  const first = iterator.next();
+  children[0]!.stdout.write(JSON.stringify({ result: { seq: 1, terminals: [{ address: "first" }] } }) + "\n");
+  assert.deepEqual((await first).value, { type: "snapshot", terminals: [{ address: "first" }] });
+  const second = iterator.next();
+  children[0]!.stdout.write(JSON.stringify({ method: "event", params: {
+    seq: 2, type: "removed", terminal: "first", data: {},
+  } }) + "\n");
+  assert.deepEqual((await second).value, { type: "removed", address: "first" });
+  abort.abort();
+  await iterator.return!();
+
+  const call = driver.list({});
+  await Promise.resolve();
+  const rpc = children[1]!;
+  const request = JSON.parse(rpc.stdin.read().toString());
+  rpc.stdout.write(JSON.stringify({ id: request.id, result: { terminals: [] } }) + "\n");
+  assert.deepEqual(await call, []);
+  rpc.stdout.end();
+});
+
 test("a dropped RPC is not replayed on a later connection", async (t) => {
   const { driver, children } = fixture(t);
   const first = driver.list({ first: "yes" });
