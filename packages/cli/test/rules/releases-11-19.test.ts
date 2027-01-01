@@ -24,6 +24,7 @@ const commit = "c".repeat(40);
 const fresh = () => ({
   /** The folder whose `.factory/` the commit holds. */
   tree: "",
+  candidate: "",
   /** The commands that fail: `fetch`, `npm ci` or the name of a check. */
   failing: new Set<string>(),
   /** The shell commands that ran. */
@@ -54,10 +55,11 @@ function files(): Map<string, string> {
 }
 
 function git(args: string[]): string {
-  const [, ...given] = args.slice(args.indexOf("-C") + 1);
+  const [checkout, ...given] = args.slice(args.indexOf("-C") + 1);
   const [command, ...rest] = given[0] === "-c" ? given.slice(2) : given;
   const last = rest.at(-1)!;
   if (command === "init") {
+    world.candidate = last;
     mkdirSync(dirname(mainOf(last)), { recursive: true });
     writeFileSync(mainOf(last), "");
     return "";
@@ -66,8 +68,13 @@ function git(args: string[]): string {
   if (command === "fetch" || command === "checkout") return "";
   if (command === "rev-parse") {
     if (world.updating) {
-      assert.deepEqual(rest, ["--verify", "--end-of-options", `${commit}^{commit}`]);
-      world.revisionLookups++;
+      if (checkout === world.tree) {
+        assert.deepEqual(rest, ["--verify", "--end-of-options", `${commit}^{commit}`]);
+        world.revisionLookups++;
+      } else {
+        assert.equal(checkout, world.candidate);
+        assert.deepEqual(rest, ["HEAD"]);
+      }
     }
     return `${commit}\n`;
   }
