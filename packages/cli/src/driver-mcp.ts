@@ -229,7 +229,7 @@ export function driverOrderPath(id: string, dirs = dbDirs()): string {
   for (const paths of dirs.filter((item) => item.root === item.top || basename(item.root) === factory)) {
     const db = openAsIs(paths.db);
     try {
-      if (readSnapshot(db, () => hasOrder(db, id))) return paths.db;
+      if (readSnapshot(db, () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orders'").get() !== undefined && hasOrder(db, id))) return paths.db;
     } finally { db.close(); }
   }
   throw new Error(`no work order ${id}`);

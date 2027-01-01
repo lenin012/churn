@@ -26,6 +26,8 @@ The driver can read and relay within its project while the commands keep their e
 
 A key already used by another project in a shared store is passed on and follows the command's own checks, without storing ownership of keys. A changed path that is also a folder prefix of another changed path, and a filename starting with a colon, are known limitations of diff selection.
 
+Duplicate order IDs across stores can make a project's order inaccessible when an earlier store holds the same ID for another project.
+
 ## Alternatives considered
 
 - **Accept arbitrary commands or projects:** this would give tool arguments authority beyond the bound project and existing operations.

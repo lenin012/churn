@@ -9,15 +9,19 @@ import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDi
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
 
-test("order resolution refuses an unreadable version-zero shared store without migrating it", () => {
+test("order resolution skips a version-zero shared store without migrating it", () => {
   const root = mkdtempSync(join(tmpdir(), "driver-old-store-"));
   try {
     const path = join(root, "shared.sqlite");
     const db = new DatabaseSync(path);
     db.exec("CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (0)");
     db.close();
-    const dirs = [{ db: path, root, top: root }] as Parameters<typeof driverOrderPath>[1];
-    assert.throws(() => driverOrderPath("t/order", dirs));
+    const projectPath = join(root, "project.sqlite");
+    const project = openDb(projectPath);
+    const id = createOrder(project, { factory: "t", repo: root, slug: "order", title: "order", goal: "g", direct: true, definitionHash: "h" }).orderId;
+    project.close();
+    const dirs = [{ db: path, root, top: root }, { db: projectPath, root, top: root }] as Parameters<typeof driverOrderPath>[1];
+    assert.equal(driverOrderPath(id, dirs), projectPath);
     const after = new DatabaseSync(path, { readOnly: true });
     assert.equal(after.prepare("SELECT version FROM schema_version").get()?.version, 0);
     assert.equal(after.prepare("SELECT name FROM sqlite_master WHERE name = 'orders'").get(), undefined);
