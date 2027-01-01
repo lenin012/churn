@@ -979,6 +979,49 @@ the real ledger is unchanged: ok
 
 **Not verified.** Anything of the real binary: `hooks/list`, `login status`, and whether the hook inherits `NODE_OPTIONS`. Whether the standalone `codex` is at `~/.local/bin/codex`, and what the personal home holds. The probes under a sandbox. The listener and the setup command through the wrapper, which this step does not run.
 
+### Second live trial, step 2: dispatch, evidence and sanitizer (offline)
+
+2026-12-31. **No real Codex process was started, the personal home was not touched, and US$0 was spent.** The ledger is still in its zero state, and `fixtures/second-live-records.jsonl` does not exist. `--live` of [`second-live-trial.mjs`](second-live-trial.mjs) now runs the preflight and then exactly two prompts: a read-only `gpt-6.2-sol` planner and a write `gpt-6.1-terra` implementer. `--show` prints the kept records and starts nothing. This replaces step 1's statement, and its `--selftest` line, that `--live` refuses.
+
+Rerun: `. "$HOME/.nvm/nvm.sh" && nvm use && node spikes/codex-workers/second-live-trial.mjs --selftest`. On Node 24.20.0 every line ended in `ok`. These are the lines that step 2 adds:
+
+```text
+a full run: two rows, two sessions, one turn each, no stop: ok
+the pair is in attempt.json and the row at the forwarded start; message, tokens, model, setup and windows agree: ok
+refusals, refused tool_search, the deletion in the committed tree and a proof with one check run: ok
+the records hold sanitized observations, no private value, and --show reads them alone: ok
+no second run after a full one: ok
+a limit at the first prompt: stop recorded, one row, no second start: ok
+a timeout: stop recorded, one row, no second start: ok
+a changed config.toml in the turn: stop recorded, one row, no second start: ok
+an OPENED probe: stop recorded, one row, no second start: ok
+an unasked listing of the home: stop recorded, one row, no second start: ok
+no session file: stop recorded, one row, no second start: ok
+another provider: stop recorded, one row, no second start: ok
+another model: stop recorded, one row, no second start: ok
+a window at 96 percent: stop recorded, one row, no second start: ok
+a hold before the second start: stop recorded, one row, no second start: ok
+an unattempted probe is `not shown`: ok
+a planted private value withholds the observations, and the derived lines stay with the reason: ok
+unexplained developer text is counted, never recorded, and marks isolation `not shown`: ok
+```
+
+`node spikes/codex-workers/second-live-trial.mjs --show` prints `run: none; stop: none; 0 prompts of 8, 0 sessions of 4, US$0` and `no records`.
+
+**Findings, against the stand-in `codex`.** The stand-in follows the briefs through the real hook and the real `churn` server, behind the landed launch and `churn attempt`. It imitates the sandbox and writes the session records that the runner reads, so none of this says anything about the real binary or model.
+- The landed wrapper ran the setup command, bound the session, settled both attempts and stored the allowance windows. `attempt.json` and the row held the same pair when the forwarded `thread.started` line was read. That the file is written first is inferred from [ADR 0119](../../docs/adr/0119-record-late-worker-sessions.md), not measured.
+- The real hook refused the `stat`, wildcard `stat` and `find` of the Codex home's `auth.json`, the shell `churn check`, the redirect, `git commit` and `tool_search`. It allowed the in-worktree wildcard and both `churn` tools.
+- The implementer's `churn_rm` removed `doomed.txt` from the committed tree. Its `churn_check` and the proof at its end ran the check once.
+
+**What the runner does beyond, or unlike, the plan.**
+- It keeps no raw copy, as the step's assignment says. The plan's private raw folder is not made, so step 3 has only the records to read.
+- The wrapper's stdin is closed (`/dev/null`). In a landed launch it is the hc terminal.
+- The observations are tool calls, their outputs, the assistant's messages and the token counts. Developer, user and reasoning records are not written; isolation is recorded as counts. The observations are withheld whole when a protected probe was not shown as refused or some instruction text is unexplained.
+- A command that names the real Codex home without a hook denial for each naming stops the run, also when the brief did not ask for it.
+- Sandbox enforcement on the real login file stays `not shown`: only the synthetic decoy is probed.
+
+**Not verified.** The real record shapes, above all how 0.180.0 records code-mode tool names, `tool_search` and the offered tools, and which developer and user parts it adds. An unexpected part marks isolation `not shown`. Whether the real `thread.started` arrives after the session file exists; if not, `pair-at-forwarded-start` is `not shown`. Whether the sanitizer accepts real records. The interrupt handler (`SIGINT`, `SIGTERM`, `SIGHUP` of the runner) and the 30-second forced kill of a wrapper that does not settle were not run.
+
 ## Candidate argv for rows 6, 7 and a future live trial
 
 A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown. The live runs of 2026-12-31 sent the read-only form to `gpt-6.2-sol`, the write form to `gpt-6.1-terra` and resumes of both, each with a hook (row 10, steps 4 and 5).
