@@ -2,13 +2,12 @@ import { strict as assert } from "node:assert";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { serve } from "../../src/codex-worker-actions.ts";
 import { RESPONSE_MS, TAIL_BYTES } from "../../src/codex-check-progress.ts";
-import { boundedCheckOutput, forwardCheckOutput } from "../../src/check.ts";
+import { boundedCheckOutput, reportCheckFailure } from "../../src/check.ts";
 
 function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => void) {
   let time = 0;
@@ -115,23 +114,6 @@ test("matching calls have independent deadlines and share the original elapsed t
   assert.equal(s.children.length, 1);
 });
 
-test("runner bytes are forwarded separately from verdict diagnostics", async () => {
-  const original = process.stdout.write;
-  const diagnostics: string[] = [];
-  const output: string[] = [];
-  process.stdout.write = ((chunk: string | Buffer) => { diagnostics.push(chunk.toString()); return true; }) as typeof process.stdout.write;
-  try {
-    await forwardCheckOutput(async () => {
-      process.stdout.write(Buffer.from("runner output"));
-      process.stdout.write("ordinary diagnostic");
-    }, (chunk) => output.push(chunk.toString()));
-    assert.deepEqual(output, ["runner output"]);
-    assert.deepEqual(diagnostics, ["ordinary diagnostic"]);
-  } finally {
-    process.stdout.write = original;
-  }
-});
-
 test("cancellation holds the active slot until the child closes", () => {
   const s = setup();
   s.call(1);
@@ -202,60 +184,20 @@ test("delayed buffered output cannot cross a check boundary", () => {
   assert.doesNotMatch(s.text(1)!, /unit delayed|unit first/);
 });
 
-test("a failed check's mutation diagnostic reaches the Codex verdict", async () => {
-  const s = setup();
-  s.call(1);
+test("a failed check reports its mutation diagnostic before the log and remaining checks", () => {
   const dir = mkdtempSync(join(tmpdir(), "churn-mutation-"));
   const diagnostic = "tracked file mutation";
   const log = join(dir, "check.log");
-  writeFileSync(log, "");
-  writeFileSync(join(dir, "attempt.json"), JSON.stringify({
-    id: "test", repo: dir, worktree: dir, harness: "codex", checks: [{ name: "typecheck" }],
-  }));
-  const modules: Record<string, string> = {
-    "./admission.ts": "export async function assertAttemptAdmitted() {}",
-    "./state.ts": "export function pathsOfRun() { return { db: 'test' }; }",
-    "./db.ts": "export function openDb() { return { close() {} }; } export function lock() { return () => {}; } export function featureOf() {} export function isStopped() {} export function orderOfAttempt() {} export function unfinishedAttempts() {}",
-    "./checks.ts": `export function filesTree() { return 'old'; } export function readSelections() { return new Map(); }
-      export async function passOrRun() { return [{ passed: false, ran: true, logPath: ${JSON.stringify(log)}, mutationReason: ${JSON.stringify(diagnostic)} }]; }
-      export function assertNamed() {} export function changedNamed() {} export function pickFiles() {} export function saveSelection() {}`,
-  };
-  const hook = registerHooks({ resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.includes("/src/check.ts?") && modules[specifier]) {
-      return { url: `data:text/javascript,${encodeURIComponent(modules[specifier])}`, shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  } });
-  const originalLog = console.log;
-  const originalConnected = Object.getOwnPropertyDescriptor(process, "connected");
-  const originalSend = process.send;
-  const originalExit = process.exitCode;
-  const originalAttempt = process.env.CHURN_ATTEMPT;
-  const originalEnv = process.env.CHURN_CHECK_ENV;
   try {
-    process.env.CHURN_ATTEMPT = dir;
-    process.env.CHURN_CHECK_ENV = "{}";
-    Object.defineProperty(process, "connected", { configurable: true, value: true });
-    process.send = ((message: unknown, callback: () => void) => { s.children[0]!.emit("message", message); callback(); return true; }) as typeof process.send;
-    console.log = (message) => { s.children[0]!.stdout.emit("data", Buffer.from(`${message}\n`)); };
-    const moduleUrl = new URL("../../src/check.ts?mutation-test", import.meta.url).href;
-    const { check } = await import(moduleUrl) as typeof import("../../src/check.ts");
-    await check();
-    assert.equal(process.exitCode, 1);
-    s.children[0]!.emit("close", 1);
+    writeFileSync(log, "check output\n");
+    const output: string[] = [];
+    const failed = { name: "typecheck", passed: false, ran: true, logPath: log, mutationReason: diagnostic,
+      command: "check", exitCode: 0, timedOut: false, outputSha256: "hash", ranAt: "now" };
+    assert.equal(reportCheckFailure([failed], ["unit"], true, (text) => output.push(text)), true);
+    assert.deepEqual(output, [diagnostic, "check output", "not run: unit"]);
   } finally {
-    hook.deregister();
-    console.log = originalLog;
-    if (originalConnected) Object.defineProperty(process, "connected", originalConnected);
-    else delete (process as { connected?: boolean }).connected;
-    process.send = originalSend;
-    process.exitCode = originalExit;
-    if (originalAttempt === undefined) delete process.env.CHURN_ATTEMPT; else process.env.CHURN_ATTEMPT = originalAttempt;
-    if (originalEnv === undefined) delete process.env.CHURN_CHECK_ENV; else process.env.CHURN_CHECK_ENV = originalEnv;
     rmSync(dir, { recursive: true, force: true });
   }
-  assert.ok(s.text(1)!.includes(diagnostic));
-  assert.equal(s.answers.get(1).isError, true);
 });
 
 test("a fast verdict clears its deadline", () => {

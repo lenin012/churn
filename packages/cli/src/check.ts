@@ -61,20 +61,6 @@ export async function withCheckedTree<T>(checked: CheckedTree, run: () => Promis
   }
 }
 
-export async function forwardCheckOutput<T>(run: () => Promise<T>, send: (chunk: Buffer) => void): Promise<T> {
-  const streams = [process.stdout, process.stderr];
-  const writes = streams.map((stream) => stream.write);
-  for (const [i, stream] of streams.entries()) {
-    stream.write = ((chunk: any, ...args: any[]) => {
-      if (Buffer.isBuffer(chunk)) { send(chunk); return true; }
-      return (writes[i] as any).call(stream, chunk, ...args);
-    }) as typeof stream.write;
-  }
-  try { return await run(); } finally {
-    for (const [i, stream] of streams.entries()) stream.write = writes[i]!;
-  }
-}
-
 export function boundedCheckOutput(send: (chunk: Buffer, done: () => void) => void) {
   let busy = false;
   let pending = Buffer.alloc(0);
@@ -91,14 +77,14 @@ export function boundedCheckOutput(send: (chunk: Buffer, done: () => void) => vo
   };
 }
 
-export function reportCheckFailure(results: Awaited<ReturnType<typeof passOrRun>>, rest: string[], codex: boolean) {
+export function reportCheckFailure(results: Awaited<ReturnType<typeof passOrRun>>, rest: string[], codex: boolean, sink: (text: string) => void = console.log) {
   const failed = results.find((result) => !result.passed);
   if (!failed) return false;
   const mutationReason = "mutationReason" in failed && typeof failed.mutationReason === "string" ? failed.mutationReason : undefined;
-  if (codex && mutationReason) console.log(mutationReason);
+  if (codex && mutationReason) sink(mutationReason);
   const output = excerpt(failed.logPath, TAIL_LINES);
-  if (output) console.log(output);
-  if (rest.length) console.log(`not run: ${rest.join(", ")}`);
+  if (output) sink(output);
+  if (rest.length) sink(`not run: ${rest.join(", ")}`);
   return true;
 }
 
@@ -194,8 +180,13 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
             }
           },
         } : undefined;
-      const run = () => passOrRun(db, record.id, check, {
+      const onChunk = record.harness === "codex" && process.connected && process.send
+        ? boundedCheckOutput((chunk, done) => {
+          process.send!({ type: "check-output", name: check.name, data: chunk.toString("base64") }, done);
+        }) : undefined;
+      const results = await passOrRun(db, record.id, check, {
         worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: !(record.harness === "codex" && process.connected),
+        onChunk,
         onStart: record.harness === "codex" && process.connected ? async (pid) => {
           await turn?.onStart(pid);
           if (process.connected && process.send) {
@@ -203,11 +194,6 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
           }
         } : turn?.onStart, checkIn,
       });
-      const results = record.harness === "codex" && process.connected && process.send
-        ? await forwardCheckOutput(run, boundedCheckOutput((chunk, done) => {
-          process.send!({ type: "check-output", name: check.name, data: chunk.toString("base64") }, done);
-        }))
-        : await run();
       return { picked, results };
       });
       if (record.layered) {

@@ -291,7 +291,7 @@ export async function passOrRun(
   db: Db,
   attemptId: string,
   check: Check,
-  { worktree, runDir, tree, logDir, env, files, quiet, onStart, checkIn }: {
+  { worktree, runDir, tree, logDir, env, files, quiet, onStart, checkIn, onChunk }: {
     worktree: string;
     runDir: string;
     tree: string;
@@ -299,6 +299,7 @@ export async function passOrRun(
     env: NodeJS.ProcessEnv;
     files?: string[];
     quiet?: boolean;
+    onChunk?: (chunk: Buffer) => void;
     onStart?: (pid: number) => void | Promise<void>;
     checkIn?: { minutes: number; notify: (elapsedMs: number, signal: AbortSignal) => Promise<void> };
   },
@@ -325,7 +326,7 @@ export async function passOrRun(
     // An earlier check may have changed the files.
     const heldBefore = filesTree(worktree, runDir) === tree;
     const header = named && `tree ${tree}\nfiles ${JSON.stringify(named)}\n`;
-    const ran = await guardedRunCheck(check, worktree, runDir, logPath, env, { files: named, header, quiet, onStart, checkIn });
+    const ran = await guardedRunCheck(check, worktree, runDir, logPath, env, { files: named, header, quiet, onStart, checkIn, onChunk });
     run = { ...ran, logPath, ranAt: new Date().toISOString() };
     held = ran.passed && heldBefore && filesTree(worktree, runDir) === tree;
     if (quiet && "mutationReason" in ran) console.log(ran.mutationReason);
@@ -407,10 +408,11 @@ export async function runCheck(
   worktree: string,
   logPath: string,
   env = process.env,
-  { files, header, quiet, onStart, checkIn, set = [], whole }: {
+  { files, header, quiet, onStart, checkIn, onChunk, set = [], whole }: {
     files?: string[];
     header?: string;
     quiet?: boolean;
+    onChunk?: (chunk: Buffer) => void;
     onStart?: (pid: number) => void | Promise<void>;
     checkIn?: { minutes: number; notify: (elapsedMs: number, signal: AbortSignal) => Promise<void> };
     set?: string[];
@@ -464,7 +466,8 @@ export async function runCheck(
   for (const [from, to] of [[child.stdout!, process.stdout], [child.stderr!, process.stderr]] as const) {
     from.on("data", (chunk: Buffer) => {
       writeSync(log, chunk);
-      if (!quiet) to.write(chunk);
+      if (onChunk) onChunk(chunk);
+      else if (!quiet) to.write(chunk);
     });
   }
 
