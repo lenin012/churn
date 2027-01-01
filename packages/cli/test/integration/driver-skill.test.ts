@@ -6,6 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { basename, delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { statePaths } from "@churn/journal";
 import {
   addForemanRun, addMerge, addRuntimeWait, addTask, blockOrder, claimTask, createOrder, createRequest, type Db,
   failRequest, finishAttempt, finishRequest, handIn, holdOrder, openDb, type OwnerAction, recordMergeFailure,
@@ -591,32 +592,38 @@ const printed = (args: string[], env: Record<string, string> = {}) => {
   return JSON.parse(stdout);
 };
 
-/** A roster of seeded rows, which together have each state that the roster's documented fields tell apart. */
+/** Adds the order's first task and claims it. Returns the attempt. */
+function claim(db: Db, { orderId, eventId }: { orderId: string; eventId: string }) {
+  addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+  const claimed = claimTask(db, {
+    orderId, n: 1, eventId, starterPid: process.pid, attempts: 1, workers: 100,
+    minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+  });
+  assert.ok("attemptId" in claimed, JSON.stringify(claimed));
+  return claimed.attemptId;
+}
+
+/**
+ * A roster of seeded rows, which together have each state that the roster's documented fields tell apart: as the short
+ * roster shows them, and each order's own record.
+ */
 function rosterSample() {
   const db = openDb(join(root, "roster.sqlite"));
-  const make = (slug: string, dependsOn: string[] = [], of = "/repo") =>
-    createOrder(db, { factory: "t", repo: of, slug, title: slug, goal: "g", direct: true, definitionHash: "h", dependsOn });
+  const make = (slug: string, dependsOn: string[] = [], of = "/repo", lane?: string) => createOrder(db, {
+    factory: "t", repo: of, slug, title: slug, goal: "g", direct: true, definitionHash: "h", dependsOn, lane,
+  });
   const passed = (orderId: string) => {
     addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
     db.prepare("UPDATE tasks SET state = 'passed' WHERE order_id = ?").run(orderId);
   };
-  const claim = ({ orderId, eventId }: { orderId: string; eventId: string }) => {
-    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
-    const claimed = claimTask(db, {
-      orderId, n: 1, eventId, starterPid: process.pid, attempts: 1, workers: 100,
-      minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
-    });
-    assert.ok("attemptId" in claimed, JSON.stringify(claimed));
-    return claimed.attemptId;
-  };
   const { orderId: waiting } = make("other", [], "/other");
   addRuntimeWait(db, { repo: "/other", orderId: waiting, target: "main", commit: "c", reason: "r" });
   setRuntimeWaitLanded(db, "/other", "c");
-  db.prepare("UPDATE attempts SET harness = 'codex' WHERE attempt_id = ?").run(claim(make("running")));
-  const reported = claim(make("reported"));
+  db.prepare("UPDATE attempts SET harness = 'codex' WHERE attempt_id = ?").run(claim(db, make("running")));
+  const reported = claim(db, make("reported"));
   const endedAt = new Date().toISOString();
   recordResult(db, reported, { result: "reported", outcome: "done", summary: "s", changedLines: 1, endedAt });
-  const target = make("target").orderId;
+  const target = make("target", [], "/repo", "docs").orderId;
   make("required", [target]);
   const lead = make("lead").orderId;
   setLeadWaits(db, "/repo", [{ order: lead, waitsFor: [target], reason: "same files" }]);
@@ -644,11 +651,19 @@ function rosterSample() {
   setWorkerHarness(db, "/repo", "codex");
 
   const rows = rosterRows(db);
-  // `addAllowanceHolds` sets it from a factory, which this sample has none of.
+  // `addAllowanceHolds` sets `harnessWait` from a factory, and `addHomePatches` sets `homePatch` from a home. This
+  // sample has neither.
   Object.assign(rows.find((row: any) => row.slug === "held")!, { harnessWait: "why" });
-  const sample = JSON.parse(JSON.stringify(shownRoster(rows, runtimeWaits(db))));
+  Object.assign(rows.find((row: any) => row.slug === "merged")!, {
+    homePatch: { patch: "/home.patch", base: "b", command: "git -C /home apply --index /home.patch" },
+  });
+  const found = shownRoster(rows, runtimeWaits(db));
   db.close();
-  return sample;
+  const viewed = (options: Parameters<typeof rosterView>[1]) => JSON.parse(JSON.stringify(rosterView(found, options)));
+  return {
+    short: viewed({ short: true }),
+    orders: found.repos.flatMap(({ orders }) => orders).map((record: any) => viewed({ order: record.order })),
+  };
 }
 
 const draftOrder = {
@@ -674,6 +689,78 @@ const blocked = (orderId: string) =>
       !waking(orderId),
     `${orderId} to be blocked`,
   );
+
+/**
+ * The compact floor and the single requests of records that no live command acts on: they have a state, a config and a
+ * home of their own, so that their fake merge, foreman run and lanes reach nothing else.
+ */
+function recordedSamples(): Record<string, object[]> {
+  const dir = join(root, "recorded");
+  const env = { CHURN_STATE_DIR: join(dir, "state"), CHURN_CONFIG_DIR: join(dir, "config") };
+  const home = join(dir, "home");
+  mkdirSync(join(home, ".factory"), { recursive: true });
+  mkdirSync(env.CHURN_CONFIG_DIR);
+  writeFileSync(join(home, ".factory/factory.yaml"), "x-churn: { id: floor, account: personal }\n");
+  git(home, "init", "-q", "-b", "main");
+  git(home, "add", ".");
+  git(
+    home, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-q", "-m", "factory",
+  );
+  const commit = git(home, "rev-parse", "HEAD");
+  writeFileSync(join(env.CHURN_CONFIG_DIR, "config.yaml"), JSON.stringify({
+    factories: [{ path: repo, home: { path: home, commit } }], accounts: { personal: {} },
+  }));
+
+  const db = openDb(statePaths({ ...process.env, ...env }, "floor").db);
+  const order = (slug: string, extra: { homeCommit?: string; homePatch?: boolean } = {}) => createOrder(db, {
+    factory: "floor", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", ...extra,
+  });
+  blockOrder(db, order("protected").orderId, "stuck", { action: { kind: "merge", protectedPaths: ["p"] } });
+  holdOrder(db, order("held").orderId, "ann");
+  claim(db, order("claimed"));
+  // Claiming always adds an attempt, so a running task without one is seeded as such.
+  const unclaimed = order("unclaimed").orderId;
+  addTask(db, unclaimed, { role: "implementer", brief: "b", checks: [] });
+  db.prepare("UPDATE tasks SET state = 'running' WHERE order_id = ?").run(unclaimed);
+  addForemanRun(db, order("foreman").orderId);
+  const merging = order("merging").orderId;
+  addTask(db, merging, { role: "implementer", brief: "b", checks: [] });
+  db.prepare("UPDATE tasks SET state = 'passed' WHERE order_id = ?").run(merging);
+  // This process lives while `churn` reads, and is not the process that reads.
+  assert.equal(addMerge(db, merging, "owner", () => process.pid), undefined);
+  const patched = order("patched", { homeCommit: commit, homePatch: true }).orderId;
+  setMerged(db, patched, null);
+  db.prepare("UPDATE home_patches SET patch_path = ? WHERE order_id = ?").run(join(dir, "home.patch"), patched);
+
+  const request = (end: (id: string) => void, origin?: "external") => {
+    const id = createRequest(db, { repo, text: "t", origin });
+    end(id);
+    return id;
+  };
+  const drafted = (id: string, draft: object = draftOrder) =>
+    finishRequest(db, id, { kind: "order", order: draft } as any);
+  const questions = [{ field: "name", question: "Which?", options: ["a"], default: "a", blocks: true }];
+  const requests = [
+    request((id) => finishRequest(db, id, { kind: "questions", questions } as any)),
+    request((id) => drafted(id, { ...draftOrder, lane: "docs", lane_reason: "words only" }), "external"),
+    request((id) => finishRequest(db, id, { kind: "feature", feature: { title: "F", assumptions: ["a guess"] } } as any)),
+    request((id) => failRequest(db, id, "overloaded")),
+    request((id) => {
+      drafted(id);
+      handIn(db, id, { id: "floor", hash: "h", lane: "docs" }, () => [
+        { id: "handed", title: "handed", slug: "handed", goal: "g", after: [], kind: "fix", need: "n", files: [] },
+      ]);
+    }),
+  ];
+  db.close();
+
+  return {
+    "churn driver-floor --repo <repo> --json": [printed(["driver-floor", "--repo", repo, "--json"], env)],
+    "churn curate list --json --request <request id>": requests.map((id) =>
+      printed(["curate", "list", "--json", "--request", id], env)),
+  };
+}
 
 /** What each command with a table of fields prints, by the command in the table's header. */
 async function samples(): Promise<Record<string, object[]>> {
@@ -749,12 +836,15 @@ async function samples(): Promise<Record<string, object[]>> {
     }),
     ...helped({}, { env: short }),
   ];
+  const rosters = rosterSample();
   return {
+    ...recordedSamples(),
     "churn factories --json": [printed(["factories", "--json"])],
     "churn curate new": [curateNew, externalNew],
-    "churn curate list --json": [printed(["curate", "list", "--json"])],
+    "churn curate list --json --short": [printed(["curate", "list", "--json", "--short"])],
     "churn curate hand-in": [handedIn],
-    "churn roster --json": [rosterSample()],
+    "churn roster --json --short": [rosters.short],
+    "churn roster --json --order <order id>": rosters.orders,
     "churn hold": [hold],
     "churn cancel": [cancel, cancelledFeature],
     "churn wake": [wake],
@@ -776,11 +866,15 @@ function at(value: any, [segment, ...rest]: string[]): unknown[] {
 test("each documented field is printed, and is null or absent where the skill says so", async () => {
   const printedBy = await samples();
   const paths: string[] = [];
-  const origins = tables.flatMap((table) => table.rows).find(([path]) => path === "requests[].origin")![1]!;
-  assert.deepEqual(
-    [...new Set(at(printedBy["churn curate list --json"]![0], ["requests[]", "origin"]))].sort(),
-    [...origins.matchAll(/`(\w+)`/g)].map(([, value]) => value!).sort(),
-  );
+  for (const command of ["churn driver-floor --repo <repo> --json", "churn curate list --json --short"]) {
+    const { rows } = tables.find(({ header }) => header[0] === `Field of \`${command}\``)!;
+    const origins = rows.find(([path]) => path === "requests[].origin")![1]!;
+    assert.deepEqual(
+      [...new Set(printedBy[command]!.flatMap((output) => at(output, ["requests[]", "origin"])))].sort(),
+      [...origins.matchAll(/`(\w+)`/g)].map(([, value]) => value!).sort(),
+      command,
+    );
+  }
   for (const { header, rows } of tables) {
     const command = /^Field of `(.+)`$/.exec(header[0]!)?.[1];
     if (!command) continue;
