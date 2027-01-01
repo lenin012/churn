@@ -3,7 +3,9 @@ import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, git, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
   worker,
 } from "../env.ts";
-import { codexHome, codexLaunch, codexWrapper, fake, installFakeCodex } from "../fake-codex.ts";
+import {
+  announcement, codexHome, codexLaunch, codexWrapper, fake, installFakeCodex, openCodexAllowance,
+} from "../fake-codex.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -49,6 +51,7 @@ secrets:
   key: { env: KEY_SOURCE }
 `,
 );
+openCodexAllowance();
 process.env.KEY_SOURCE = "kept-from-setup";
 // As if the wrapper's terminal had it too.
 process.env.ACCOUNT_KEY = "kept-from-setup";
@@ -80,7 +83,7 @@ async function setUp(t: TestContext, slug: string, setupCommands: string[], minu
 
 /** Lets the agent finish. */
 async function finish(wrapper: ReturnType<typeof codexWrapper>) {
-  await until(() => wrapper.stdout().includes("thread.started"), "the announcement");
+  await announcement(wrapper);
   writeFileSync(fake("go"), "");
   await wrapper.closed;
 }
@@ -198,7 +201,9 @@ const fs = require('node:fs');
 const file = process.argv[4];
 fs.appendFileSync('runs', file + '\\n');
 if (file === 'short') { console.log('still running'); process.exit(0); }
-process.send({ type: 'check-in', name: 'unit', elapsedMs: 1000 });
+process.send({ type: 'check-current', name: 'unit' });
+process.send({ type: 'check-executing' });
+process.send({ type: 'check-output', name: 'unit', data: Buffer.from('live ' + file + '\\n').toString('base64') });
 const timer = setInterval(() => {
   if (fs.existsSync(file + '.release')) {
     clearInterval(timer);
@@ -252,11 +257,13 @@ test("a role that may name only some checks runs the bare form and those", optio
     const { isError, content } = await ask("tools/call", { name, arguments: input });
     return [isError, content[0].text.trim()];
   };
-  const ran = (args: string) => [false, `ran ${args} 1 ${runDir} {}`];
+  // The stand-in reports no checked tree.
+  const unknown = "\n\nChecked tree: unknown or mixed. Freshness unknown.";
+  const ran = (args: string) => [false, `ran ${args} 1 ${runDir} {}${unknown}`];
   assert.deepEqual(await call("churn_check", {}), ran("check"));
   assert.deepEqual(await call("churn_check", { check: "unit" }), ran("check unit"));
   assert.deepEqual(await call("churn_check", { check: "unit", files: ["a.ts", "b.ts"] }), ran("check unit a.ts b.ts"));
-  assert.deepEqual(await call("churn_check", { check: "unit", files: ["broken.ts"] }), [true, "failed"]);
+  assert.deepEqual(await call("churn_check", { check: "unit", files: ["broken.ts"] }), [true, `failed${unknown}`]);
   const refused: [string, object][] = [
     ["churn_check", { check: "typecheck" }],
     ["churn_check", { check: "integration", files: ["a.ts"] }],
@@ -271,30 +278,47 @@ test("a role that may name only some checks runs the bare form and those", optio
   }
 });
 
+/** Asserts that an answer is the progress of an executing check, and returns its elapsed seconds. */
+function progress(message: any, check: string, args: object): number {
+  assert.equal(message.result.isError, false);
+  const { text } = message.result.content[0];
+  const found = text.match(new RegExp(`^Check ${check}: executing, (\\d+) seconds elapsed\\.`));
+  assert.ok(found, text);
+  assert.ok(text.endsWith("This progress is neither a verdict nor a proof. " +
+    `Repeat churn_check with the same arguments ${JSON.stringify(args)} to collect the verdict.`), text);
+  assert.doesNotMatch(text, /Checked tree/);
+  return Number(found[1]);
+}
+
 test("running checks return their original result on a matching call", options, async (t) => {
-  const { answers, begin, inWorktree } = server(t, "notices", true);
-  const first = begin("held");
-  const notice = await until(() => answers.get(first), "running notice");
-  assert.match(notice.result.content[0].text, /still running.*same arguments/);
-  const follow = begin("held");
-  writeFileSync(inWorktree("held.release"), "");
-  const verdict = await until(() => answers.get(follow), "verdict");
+  const passing = server(t, "notices", true);
+  const failing = server(t, "notices-failure", true);
+  // Both begin before either wait, so that one response window covers both.
+  const first = passing.begin("held");
+  const failed = failing.begin("failure");
+  const notice = await until(() => passing.answers.get(first), "running notice");
+  progress(notice, "unit", { check: "unit", files: ["held"] });
+  assert.match(notice.result.content[0].text, /\nRecent output:\nlive held\n/);
+  const follow = passing.begin("held");
+  writeFileSync(passing.inWorktree("held.release"), "");
+  const verdict = await until(() => passing.answers.get(follow), "verdict");
   assert.equal(verdict.result.isError, false);
   assert.match(verdict.result.content[0].text, /passed output/);
-  assert.equal(readFileSync(inWorktree("runs"), "utf8"), "held\n");
+  assert.equal(readFileSync(passing.inWorktree("runs"), "utf8"), "held\n");
 
-  const failed = begin("failure");
-  await until(() => answers.get(failed), "failure notice");
-  writeFileSync(inWorktree("failure.release"), "");
-  await until(() => readFileSync(inWorktree("runs"), "utf8").includes("failure"), "failure execution");
-  const retrieval = begin("failure");
-  const failure = await until(() => answers.get(retrieval), "failure verdict");
+  const failureNotice = await until(() => failing.answers.get(failed), "failure notice");
+  progress(failureNotice, "unit", { check: "unit", files: ["failure"] });
+  assert.match(failureNotice.result.content[0].text, /\nRecent output:\nlive failure\n/);
+  writeFileSync(failing.inWorktree("failure.release"), "");
+  const retrieval = failing.begin("failure");
+  const failure = await until(() => failing.answers.get(retrieval), "failure verdict");
   assert.equal(failure.result.isError, true);
   assert.match(failure.result.content[0].text, /failed output/);
+  assert.equal(readFileSync(failing.inWorktree("runs"), "utf8"), "failure\n");
 
-  const short = begin("short");
-  const shortResult = await until(() => answers.get(short), "short verdict");
-  assert.equal(shortResult.result.content[0].text.trim(), "still running");
+  const short = passing.begin("short");
+  const shortResult = await until(() => passing.answers.get(short), "short verdict");
+  assert.equal(shortResult.result.content[0].text, "still running\n\nChecked tree: unknown or mixed. Freshness unknown.");
 });
 
 test("a running notice keeps the real check lock and test-line turn until its verdict", options, async (t) => {
@@ -304,7 +328,7 @@ test("a running notice keeps the real check lock and test-line turn until its ve
   const started = join(root, "real-notice-started");
   const count = join(root, "real-notice-runs");
   writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, testLine: true, layered: false,
-    commandCheckInMinutes: 0.005, checks: [{ name: "slow", timeoutMinutes: 1,
+    commandCheckInMinutes: 0.005, checks: [{ name: "slow", timeoutMinutes: 10,
       run: `echo ran >> '${count}'; touch '${started}'; while test ! -e '${release}'; do sleep 0.05; done` }] }));
   writeFileSync(join(runDir, "codex-check-env.json"), JSON.stringify(process.env));
   const module = fileURLToPath(new URL("../../src/codex-worker-actions.ts", import.meta.url));
@@ -321,7 +345,7 @@ test("a running notice keeps the real check lock and test-line turn until its ve
   call(1);
   await until(() => existsSync(started), "real check starts");
   const notice = await until(() => answers.get(1), "real check notice");
-  assert.match(notice.result.content[0].text, /still running.*same arguments/);
+  progress(notice, "slow", {});
   assert.equal(locked(join(runDir, "check.lock")), true);
   const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { timeout: 5_000 });
   try {
@@ -336,6 +360,8 @@ test("a running notice keeps the real check lock and test-line turn until its ve
     const verdict = await until(() => answers.get(2), "real check verdict");
     assert.equal(verdict.result.isError, false, verdict.result.content[0].text);
     assert.match(verdict.result.content[0].text, /slow passed/);
+    const tree = git(record.worktree, "rev-parse", "HEAD^{tree}");
+    assert.ok(verdict.result.content[0].text.includes(`Checked tree: ${tree}. Verdict is current.`), verdict.result.content[0].text);
     assert.equal(readFileSync(count, "utf8"), "ran\n");
     assert.equal(locked(join(runDir, "check.lock")), false);
     assert.equal(db.prepare("SELECT count(*) AS n FROM test_line WHERE order_id = ?").get("t/real-notice")!.n, 0);
@@ -378,7 +404,7 @@ test("real multi-check calls report each executing command once and collect one 
   const first = join(root, "multiple-first");
   const second = join(root, "multiple-second");
   const count = join(root, "multiple-runs");
-  const command = (name: string, release: string) => ({ name, timeoutMinutes: 1,
+  const command = (name: string, release: string) => ({ name, timeoutMinutes: 10,
     run: `echo ${name} >> '${count}'; while test ! -e '${release}'; do sleep 0.05; done` });
   writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, testLine: true, layered: false,
     commandCheckInMinutes: 0.005, checks: [command("first", first), command("second", second)] }));
@@ -392,16 +418,19 @@ test("real multi-check calls report each executing command once and collect one 
   const call = (id: number) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call",
     params: { name: "churn_check", arguments: {} } })}\n`);
   call(1);
-  assert.match((await until(() => answers.get(1), "first notice")).result.content[0].text, /first is still running/);
+  progress(await until(() => answers.get(1), "first notice"), "first", {});
   call(2);
   writeFileSync(first, "");
-  assert.match((await until(() => answers.get(2), "second notice")).result.content[0].text, /second is still running/);
+  const elapsed = progress(await until(() => answers.get(2), "second notice"), "second", {});
+  assert.ok(elapsed >= 110, `the clock restarted: ${elapsed}`);
   writeFileSync(second, "");
   await until(() => !locked(join(runDir, "check.lock")), "multiple checks complete");
   call(3);
   const verdict = await until(() => answers.get(3), "collected verdict");
   assert.equal(verdict.result.isError, false);
   assert.match(verdict.result.content[0].text, /first passed[\s\S]*second passed/);
+  const tree = git(record.worktree, "rev-parse", "HEAD^{tree}");
+  assert.ok(verdict.result.content[0].text.includes(`Checked tree: ${tree}. Verdict is current.`), verdict.result.content[0].text);
   assert.equal(readFileSync(count, "utf8"), "first\nsecond\n");
   child.stdin.end();
 });
@@ -411,71 +440,133 @@ for (const mode of ["cancel", "disconnect"] as const) {
     const slug = `real-${mode}`;
     const { runDir } = await codexLaunch("terra", slug, { checks: ["typecheck"] });
     const record = json(runDir, "attempt.json");
-    const started = join(root, `${slug}-started`);
-    const release = join(root, `${slug}-release`);
+    const file = (name: string) => join(root, `${slug}-${name}`);
+    const [count, checkPid, shellPid, descendantPid, release] =
+      ["runs", "check", "started", "descendant", "release"].map(file) as [string, string, string, string, string];
+    // `$PPID` is the `churn check` that the server started, and `sleep 600` a descendant that only a stop ends.
+    const run = `echo ran >> '${count}'; sleep 600 & echo $! > '${descendantPid}'; echo $PPID > '${checkPid}'; ` +
+      `echo $$ > '${shellPid}'; while test ! -e '${release}'; do sleep 0.05; done; kill $!`;
     writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, testLine: true, layered: false,
-      commandCheckInMinutes: 0.005, checks: [{ name: "slow", timeoutMinutes: 1,
-        run: `echo $$ > '${started}'; while test ! -e '${release}'; do sleep 0.05; done` }] }));
+      commandCheckInMinutes: 0.005, checks: [{ name: "slow", timeoutMinutes: 10, run }] }));
     writeFileSync(join(runDir, "codex-check-env.json"), JSON.stringify(process.env));
     const module = fileURLToPath(new URL("../../src/codex-worker-actions.ts", import.meta.url));
-    const launch = () => spawn(process.execPath, [module, join(CHURN_STATE_DIR!, "bin", "churn"), runDir],
-      { stdio: ["pipe", "pipe", "inherit"] });
-    const child = launch();
-    t.after(() => { writeFileSync(release, ""); child.kill("SIGKILL"); });
-    const answers = new Map<number, any>();
-    createInterface({ input: child.stdout }).on("line", (line) => { const message = JSON.parse(line); answers.set(message.id, message); });
-    const call = (server: typeof child, id: number) => server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id,
-      method: "tools/call", params: { name: "churn_check", arguments: {} } })}\n`);
-    call(child, 1);
-    await until(() => answers.get(1), "notice before stop");
-    const pid = Number(readFileSync(started, "utf8"));
-    if (mode === "cancel") child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled",
-      params: { requestId: 1 } })}\n`);
-    else child.stdin.end();
-    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, "check child ends");
-    // A new turn sweeps the stopped invocation's stale ticket.
-    writeFileSync(release, "");
-    const next = launch();
-    t.after(() => next.kill("SIGKILL"));
-    const nextAnswers = new Map<number, any>();
-    createInterface({ input: next.stdout }).on("line", (line) => { const message = JSON.parse(line); nextAnswers.set(message.id, message); });
-    call(next, 2);
-    const verdict = await until(() => nextAnswers.get(2), "next check verdict");
-    assert.equal(verdict.result.isError, false, verdict.result.content[0].text);
+    const launch = () => {
+      const child = spawn(process.execPath, [module, join(CHURN_STATE_DIR!, "bin", "churn"), runDir],
+        { stdio: ["pipe", "pipe", "inherit"] });
+      t.after(() => { writeFileSync(release, ""); child.kill("SIGKILL"); });
+      const answers = new Map<number, any>();
+      createInterface({ input: child.stdout }).on("line", (line) => { const message = JSON.parse(line); answers.set(message.id, message); });
+      const send = (method: string, params: object, id?: number) =>
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      const call = (id: number) => send("tools/call", { name: "churn_check", arguments: {} }, id);
+      const ping = async (id: number) => {
+        send("ping", {}, id);
+        await until(() => answers.get(id), "ping");
+      };
+      return { child, answers, send, call, ping };
+    };
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const first = launch();
+    first.call(1);
+    progress(await until(() => first.answers.get(1), "notice before stop"), "slow", {});
+    const pids = [checkPid, shellPid, descendantPid].map((path) => Number(readFileSync(path, "utf8")));
+    first.call(2);
+    await first.ping(3);
+    assert.equal(first.answers.has(2), false);
+    assert.deepEqual(pids.map(alive), [true, true, true]);
+    if (mode === "cancel") {
+      // Progress has answered call 1, so that cancelling it stops nothing.
+      first.send("notifications/cancelled", { requestId: 1 });
+      await first.ping(4);
+      await sleep(500);
+      assert.deepEqual(pids.map(alive), [true, true, true]);
+      assert.equal(first.answers.has(2), false);
+      first.send("notifications/cancelled", { requestId: 2 });
+    } else {
+      const closed = once(first.child, "close");
+      first.child.stdin.end();
+      await closed;
+      const reply = first.answers.get(2);
+      if (reply) assert.equal(reply.result.isError, true, reply.result.content[0].text);
+    }
+    await until(() => !pids.some(alive), "the check, its command and its descendant end");
+    await until(() => !locked(join(runDir, "check.lock")), "the check's lock is free");
     const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { timeout: 5_000 });
-    try { assert.equal(db.prepare("SELECT count(*) AS n FROM test_line WHERE order_id = ?").get(`t/${slug}`)!.n, 0); }
-    finally { db.close(); next.stdin.end(); child.stdin.end(); }
+    try {
+      const rows = (table: string, more = "") =>
+        db.prepare(`SELECT count(*) AS n FROM ${table} WHERE order_id = ?${more}`).get(`t/${slug}`)!.n;
+      assert.equal(rows("check_passes"), 0);
+      assert.equal(rows("proofs"), 0);
+      if (mode === "cancel") assert.equal(first.answers.has(2), false);
+
+      // A new turn sweeps the stopped invocation's stale ticket.
+      rmSync(shellPid);
+      const next = launch();
+      next.call(1);
+      await until(() => existsSync(shellPid), "the next check starts");
+      assert.equal(locked(join(runDir, "check.lock")), true);
+      assert.equal(rows("test_line"), 1);
+      assert.equal(rows("test_line", " AND granted = 1"), 1);
+      assert.equal(rows("check_passes"), 0);
+      writeFileSync(release, "");
+      const verdict = await until(() => next.answers.get(1), "next check verdict");
+      assert.equal(verdict.result.isError, false, verdict.result.content[0].text);
+      assert.match(verdict.result.content[0].text, /slow passed/);
+      assert.equal(rows("check_passes"), 1);
+      assert.equal(rows("test_line"), 0);
+      assert.equal(locked(join(runDir, "check.lock")), false);
+      assert.equal(readFileSync(count, "utf8"), "ran\nran\n");
+      next.child.stdin.end();
+    } finally {
+      db.close();
+      first.child.stdin.end();
+    }
   });
 }
 
 test("cancellation and disconnect after a notice end the child", options, async (t) => {
-  const { child, answers, send, begin, inWorktree } = server(t, "notice-ended", true);
-  const cancelled = begin("cancelled");
-  await until(() => answers.get(cancelled), "notice before cancellation");
-  const waiting = begin("cancelled");
-  send("notifications/cancelled", { requestId: cancelled });
-  const cancelledResult = await until(() => answers.get(waiting), "waiting caller cancelled");
+  const stopped = server(t, "notice-cancelled", true);
+  const gone = server(t, "notice-closed", true);
+  const cancelled = stopped.begin("cancelled");
+  const closed = gone.begin("closed");
+  await until(() => stopped.answers.get(cancelled), "notice before cancellation");
+  await until(() => gone.answers.get(closed), "notice before disconnect");
+
+  const first = stopped.begin("cancelled");
+  const other = stopped.begin("cancelled");
+  // Progress has answered this call, so that cancelling it stops nothing.
+  stopped.send("notifications/cancelled", { requestId: cancelled });
+  await stopped.ask("ping");
+  await sleep(500);
+  assert.equal(stopped.answers.has(first), false);
+  assert.equal(stopped.answers.has(other), false);
+  assert.equal(existsSync(stopped.inWorktree("cancelled.ended")), false);
+  stopped.send("notifications/cancelled", { requestId: first });
+  const cancelledResult = await until(() => stopped.answers.get(other), "waiting caller cancelled");
   assert.equal(cancelledResult.result.isError, true);
-  assert.match(cancelledResult.result.content[0].text, /cancelled/i);
-  await until(() => existsSync(inWorktree("cancelled.ended")), "cancelled child");
-  const closed = begin("closed");
-  await until(() => answers.get(closed), "notice before disconnect");
-  const ended = once(child, "close");
-  child.stdin.end();
+  assert.equal(cancelledResult.result.content[0].text, "Check cancelled.");
+  await until(() => existsSync(stopped.inWorktree("cancelled.ended")), "cancelled child");
+
+  const ended = once(gone.child, "close");
+  gone.child.stdin.end();
   await ended;
-  await until(() => existsSync(inWorktree("closed.ended")), "disconnected child");
+  await until(() => existsSync(gone.inWorktree("closed.ended")), "disconnected child");
 });
 
-test("matching calls before a notice each run independently", options, async (t) => {
-  const { answers, begin, inWorktree, send } = server(t, "independent");
-  const first = begin("slow-same");
-  const second = begin("slow-same");
-  await until(() => existsSync(inWorktree("slow-same.runs")) &&
-    readFileSync(inWorktree("slow-same.runs"), "utf8") === "ran\nran\n", "both checks start");
-  assert.equal(answers.has(first), false);
-  assert.equal(answers.has(second), false);
-  send("notifications/cancelled", { requestId: first });
-  send("notifications/cancelled", { requestId: second });
+test("matching calls before a notice share one run and both collect its verdict", options, async (t) => {
+  const { answers, ask, begin, inWorktree } = server(t, "matching", true);
+  const calls = [begin("same"), begin("same")];
+  // The server reads in order, so that it has taken both calls once it answers.
+  await ask("ping");
+  await until(() => existsSync(inWorktree("runs")), "the shared check");
+  assert.deepEqual(calls.map((id) => answers.has(id)), [false, false]);
+  writeFileSync(inWorktree("same.release"), "");
+  for (const id of calls) {
+    const verdict = await until(() => answers.get(id), "the shared verdict");
+    assert.equal(verdict.result.isError, false);
+    assert.match(verdict.result.content[0].text, /passed output/);
+  }
+  assert.equal(readFileSync(inWorktree("runs"), "utf8"), "same\n");
 });
 
 test("a cancelled call and a closed server end the command", options, async (t) => {
@@ -485,12 +576,17 @@ test("a cancelled call and a closed server end the command", options, async (t) 
   send("notifications/cancelled", { requestId: cancelled });
   await until(() => existsSync(inWorktree("slow-cancelled.ended")), "the cancelled command to end");
 
-  begin("slow-closed");
-  await until(() => existsSync(inWorktree("slow-closed.begun")), "the second command");
-  const closed = once(child, "close");
-  child.stdin.end();
+  // Its own server: this one refuses a call as active until the cancelled child has closed.
+  const other = server(t, "ended-closed");
+  other.begin("slow-closed");
+  await until(() => existsSync(other.inWorktree("slow-closed.begun")), "the second command");
+  const closed = once(other.child, "close");
+  other.child.stdin.end();
   await closed;
-  await until(() => existsSync(inWorktree("slow-closed.ended")), "the second command to end");
+  await until(() => existsSync(other.inWorktree("slow-closed.ended")), "the second command to end");
+  const drained = once(child, "close");
+  child.stdin.end();
+  await drained;
   assert.equal(answers.has(cancelled), false);
 });
 
