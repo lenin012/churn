@@ -554,12 +554,14 @@ test("a place that a reconcile frees starts a queued order whose wake lock is he
 
 const METER = join(CHURN_STATE_DIR!, "codex-meter.json");
 /** A recorded window, with its reset and its observation so many seconds from now. */
-const recorded = (window: "primary" | "secondary", usedPercent: number, reset = 3600, observed = 0): CodexWindow => ({
+const recorded = (
+  window: "primary" | "secondary", usedPercent: number, reset = 3600, observed = 0, now = Date.now(),
+): CodexWindow => ({
   window,
   usedPercent,
   windowMinutes: window === "primary" ? 300 : 10080,
-  resetsAt: new Date(Date.now() + reset * 1000).toISOString(),
-  observedAt: new Date(Date.now() + observed * 1000).toISOString(),
+  resetsAt: new Date(now + reset * 1000).toISOString(),
+  observedAt: new Date(now + observed * 1000).toISOString(),
 });
 const meter = (...rows: CodexWindow[]) =>
   writeFileSync(METER, JSON.stringify({ version: 1, codex: { personal: rows } }));
@@ -570,19 +572,25 @@ function holdCodex() {
 }
 
 test("only a fresh and complete reading below 95% is open for Codex", () => {
-  const level = (...rows: CodexWindow[]) => evaluateCodexMeter(rows, new Date()).level;
-  assert.equal(evaluateCodexMeter(undefined, new Date()).level, "slow");
+  const at = new Date();
+  const seen = (window: "primary" | "secondary", usedPercent: number, reset?: number, observed?: number) =>
+    recorded(window, usedPercent, reset, observed, at.getTime());
+  const level = (...rows: CodexWindow[]) => evaluateCodexMeter(rows, at).level;
+  assert.equal(evaluateCodexMeter(undefined, at).level, "slow");
   assert.equal(level(), "slow");
-  assert.equal(level(recorded("primary", 94)), "open");
-  assert.equal(level(recorded("primary", 94), recorded("secondary", 10)), "open");
-  assert.equal(level(recorded("secondary", 10)), "slow");
-  assert.equal(level(recorded("primary", 94, 3600, -301)), "slow");
-  assert.equal(level(recorded("primary", 94, 3600, 60)), "slow");
-  assert.equal(level(recorded("primary", 94), recorded("secondary", 99, -1)), "slow");
-  assert.equal(level(recorded("primary", 10), recorded("secondary", 95, 3600, -86_400)), "hold");
+  assert.equal(level(seen("primary", 94)), "open");
+  assert.equal(level(seen("primary", 94), seen("secondary", 10)), "open");
+  assert.equal(level(seen("secondary", 10)), "slow");
+  assert.equal(level(seen("primary", 94, 3600, -301)), "open");
+  assert.equal(level(seen("primary", 94, 3600, -3600)), "open");
+  assert.equal(level(seen("primary", 94, 3600, -3601)), "slow");
+  assert.equal(level(seen("primary", 94), seen("secondary", 10, 3600, -3601)), "slow");
+  assert.equal(level(seen("primary", 94, 3600, 60)), "slow");
+  assert.equal(level(seen("primary", 94), seen("secondary", 99, -1)), "slow");
+  assert.equal(level(seen("primary", 10), seen("secondary", 95, 3600, -86_400)), "hold");
 
-  const long = recorded("secondary", 95, 7200);
-  assert.deepEqual(evaluateCodexMeter([recorded("primary", 99), long], new Date()), {
+  const long = seen("secondary", 95, 7200);
+  assert.deepEqual(evaluateCodexMeter([seen("primary", 99), long], at), {
     level: "hold", windowMinutes: 10080, until: long.resetsAt,
   });
 });
@@ -602,7 +610,7 @@ test("at 95% a direct Codex start is refused and the foreman's is queued, until 
   await assertQueued("codex-held");
   assert.equal(queuedRow("codex-held").allowance_key, JSON.stringify(["codex", "personal"]));
 
-  meter(recorded("primary", 96, 3600, -3600));
+  meter(recorded("primary", 96, 3600, -7200));
   run();
   await assertQueued("codex-held");
 
