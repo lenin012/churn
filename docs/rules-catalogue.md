@@ -131,7 +131,7 @@ A pass is proof only for the exact tree and command; a failure is run again, and
 A pass of picked or named files is never proof of the whole check.
 - ADR: `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`
 - Code: `packages/cli/src/db/proofs.ts` (`fileProof`)
-- Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`
+- Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/rules/orders-16-30.test.ts` (orders-19)
 
 ### orders-20
 A worker names only test files that match its check and exist in its worktree; picked files are those the branch or worktree adds or changes.
@@ -209,7 +209,7 @@ On a route with a review and a verify stage and no owner gate, a new feature wit
 The foreman has a merge tool only in a factory whose merge policy is `auto`.
 - ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0028-a-merge-lands-the-proved-commit.md`
 - Code: `packages/cli/src/foreman.ts:166-171`, `packages/cli/src/pi.ts:42`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/rules/orders-31-45.test.ts` (orders-32)
 
 ### orders-33
 An event with a recorded decision is never asked again; a foreman's run that fails blocks the order, and its event is asked again only after the owner's reply; until then a wake keeps the order's events unsettled.
@@ -621,7 +621,7 @@ A rebase that fails because of local changes that Git names is logged with what 
 An order merges only when it is open, has a task, and every task has passed or is retired; the owner may also merge a blocked one.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`, `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0058-retired-failures-count-as-settled.md`
 - Code: `packages/cli/src/db/merges.ts` (`mergeRefusal`)
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/rules/landing-01-15.test.ts` (landing-01)
 
 ### landing-02
 In a factory with a review stage, a standalone order or a slice merges only if its latest review approves and no later task committed.
@@ -646,7 +646,7 @@ What lands is exactly the commit that was rebased and proved, by a fast-forward,
 When the target moves during a merge, the merge rebases and proves again.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`
 - Code: `packages/cli/src/merge.ts:458-473`, `packages/cli/src/merge.ts:541`, `packages/cli/src/merge.ts:571`
-- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
+- Tests: `packages/cli/test/rules/landing-01-15.test.ts` (landing-05), `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
 
 ### landing-06
 A merge gives up after the target moved during four tries.
@@ -658,7 +658,7 @@ A merge gives up after the target moved during four tries.
 A worktree with uncommitted changes or an unresolved conflict does not land.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md` for a conflict; none states the part about uncommitted changes.
 - Code: `packages/cli/src/merge.ts:448-449`
-- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
+- Tests: `packages/cli/test/rules/landing-01-15.test.ts` (landing-07), `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### landing-08
 In an order that has a foreman, a merge that a conflict, a failed check or a needed review stops becomes an event with its cause, as long as failed merges are left; every other failure, and every one without a foreman, blocks the order.
@@ -670,7 +670,7 @@ In an order that has a foreman, a merge that a conflict, a failed check or a nee
 Only the owner's merge lands a change to a protected path, by the patterns of the main checkout's definition or, with a project home, of its approved commit.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0070-home-approval-and-landing-proofs.md`
 - Code: `packages/cli/src/merge.ts:398-406`, `packages/cli/src/merge.ts:487-493`
-- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/delegated-hand-in.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`
+- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/rules/landing-01-15.test.ts` (landing-09), `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/delegated-hand-in.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`
 
 ### landing-10
 Without a project home, only the owner's merge lands a change to the declared checks on the default branch, and every check then runs afresh, as the commit declares it, with the removed ones as the target declares them.
@@ -700,7 +700,7 @@ Without layered checks, a merge into the default branch in a factory with worker
 The foreman lands no order that no check can prove; only the owner may.
 - ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`
 - Code: `packages/cli/src/merge.ts:187-192`
-- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
+- Tests: `packages/cli/test/rules/landing-01-15.test.ts` (landing-14), `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### landing-15
 At the foreman's merge, an order whose tasks name no check is proved by every declared check, and a check that failed once stays required, except one of level `full` with layered checks or one of another lane.
@@ -737,7 +737,7 @@ When a merge killed after its fast-forward runs again, it records the order as m
 Merges into the default branch take turns in the project's test line in the order in which they were asked, and a slice takes no turn. With layered checks a waiting merge goes ahead of the waiting diagnostics, but at most two merges are granted the turn ahead of the oldest one; without them the whole line keeps the order of asking.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0050-each-project-has-one-test-line.md`, `docs/adr/0099-bounded-merge-priority-in-the-test-line.md` for the order between merges and diagnostics
 - Code: `packages/cli/src/db/test-line.ts` (`grantOrder`, `grantTurn`, `joinLine`), `packages/cli/src/db/merges.ts` (`addMerge`), `packages/cli/src/merge.ts:617-626`, `packages/cli/src/test-line.ts:185-207`
-- Tests: `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/move.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`
+- Tests: `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/rules/landing-16-30.test.ts` (landing-20), `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/move.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`
 
 ### landing-21
 Each project has its own test line with one turn at a time, and a dead runner gives up its turn only when nothing of its check runs.
@@ -755,7 +755,7 @@ A tester-fixer's `churn check` takes a turn in the test line, except for the typ
 With the merge policy `manual`, a finished order waits for the owner to merge it.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`
 - Code: `packages/cli/src/wake.ts:84`, `packages/cli/src/wake.ts:414-436`
-- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/tools.test.ts`
+- Tests: `packages/cli/test/rules/landing-16-30.test.ts` (landing-23), `packages/cli/test/integration/tools.test.ts`
 
 ### landing-24
 `churn full-check` runs every declared check on a copy of one commit, takes no turn and gives no proof for a merge; with layered checks off it records nothing, and with them on it claims the project's one full run, opts the project in and stores its result, which can change the status of the default branch and draft a repair.

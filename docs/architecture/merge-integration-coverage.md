@@ -1,24 +1,35 @@
 # Merge integration coverage inventory
 
-This inventory describes parent revision `3221b24ff547b5a216c3faae5fbd6834ed797941`, before any cuts. Paths and line numbers below identify that tree. No case has been removed in this step. Every disposition is provisional: a later worker must verify both direct assertions and surviving real boundaries before deleting anything. In particular, the assessment's proposed cuts are leads, not proof that a cut is safe.
+This inventory describes the registrations in parent revision `3221b24ff547b5a216c3faae5fbd6834ed797941` and their final dispositions. Paths and original line numbers identify that tree.
 
-Outcomes: **Covered (removed)** means a later audit has verified and removed the case; none qualify yet. **Kept, needs a process or a tool** preserves a real boundary or an as-yet unaudited candidate for removal. **Kept, whole flow** preserves a distinct end-to-end sequence. **Gap (kept)** identifies behavior requiring a direct proof before pruning. The notation `L`, `N`, `O`, and `R` refers respectively to landing, lanes, orders, and retries rules in `packages/cli/test/rules/`; IDs are catalogue IDs. Uncatalogued means no specific catalogue ID has been established for that assertion.
+Outcomes: **Covered (removed)** means the case or variant was removed after its surviving proofs were checked. **Kept, needs a process or a tool** preserves a real boundary. **Kept, whole flow** preserves a distinct end-to-end sequence. **Gap (kept)** identifies behavior requiring a direct proof before pruning. The notation `L`, `N`, `O`, and `R` refers respectively to landing, lanes, orders, and retries rules in `packages/cli/test/rules/`; IDs are catalogue IDs. Uncatalogued means no specific catalogue ID has been established for that assertion.
 
 The assessment found opportunities in all six suites, but no suite is presently eligible for wholesale removal. It also identified conditional unit proofs and several missing direct rules. The proposed decisions in ADRs 0048, 0084, 0085, and 0094 govern the gate: worker checks and merge proofs have different scopes, ordinary layered merges omit full checks except changed `runFiles` files, periodic full runs remain independent, and proofs identify the exact commit. This inventory proposes no change to those decisions.
 
 ## Registration and baseline
 
-The historical baseline is commit `7932b5c70e394736ccee20d25c5f0f07dfa984a5`, release `7932b5c70e394736ccee20d25c5f0f07dfa984a5-3e28281f`, `logs/integration.log`. The planner matched all 83 parent registered titles and summed 1,060.374 case-seconds, not elapsed wall time. The request's 976 is unexplained; no current timing was collected. Final savings must count only fully removed registrations, with nested variants contributing no separately timed saving. Provenance and the prior merge recommendation are in [the earlier assessment](prune-cli-integration-tests.md).
+The historical baseline is commit `7932b5c70e394736ccee20d25c5f0f07dfa984a5`, release `7932b5c70e394736ccee20d25c5f0f07dfa984a5-3e28281f`, external historical input `~/.local/state/churn/releases/7932b5c70e394736ccee20d25c5f0f07dfa984a5-3e28281f/logs/integration.log`. All 83 parent registered titles match the baseline. The request's 976 seconds is unexplained; the five suites excluding conflict sum to 968.096 seconds. No current timing was collected. Provenance and the prior merge recommendation are in [the earlier assessment](prune-cli-integration-tests.md).
 
-| Suite | Parent registrations | Historical case-seconds |
-| --- | ---: | ---: |
-| merge | 11 | 102.655 |
-| merge-2 | 13 | 175.102 |
-| merge-3 | 20 | 267.913 |
-| merge-candidate-checks | 15 | 205.543 |
-| layered-merge | 13 | 216.884 |
-| conflict | 11 | 92.278 |
-| Total | 83 | 1,060.374 |
+| Suite | Baseline registrations | Parent | After | Removed nested variants | Historical case-seconds | Estimated savings in summed case-seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| merge | 11 | 11 | 5 | 0 | 102.655 | 51.213 |
+| merge-2 | 13 | 13 | 9 | 0 | 175.102 | 59.939 |
+| merge-3 | 20 | 20 | 18 | 0 | 267.913 | 24.032 |
+| merge-candidate-checks | 15 | 15 | 15 | 0 | 205.543 | 0 |
+| layered-merge | 13 | 13 | 8 | 1 | 216.884 | 79.273 |
+| conflict | 11 | 11 | 11 | 0 | 92.278 | 0 |
+| Total | 83 | 83 | 66 | 1 | 1,060.375 | 214.457 |
+
+The planner's displayed suite figures sum to 1,060.375, not its reported 1,060.374: rounding each suite before adding loses precision. The unrounded historical total is reported as 1,060.374. The baseline and parent registrations match; retained cases exceed the planner's proposed counts because their audits found missing assertions or real boundaries. No suite was deleted. Only fully removed registrations earn savings; the untimed nested `foreman` variant earns zero because its registration survives. Separately registered variants have their own times. These are estimated savings in summed case-seconds, not measured wall time. Sum milliseconds before rounding:
+
+| Suite | Removed titles in ledger order and their logged milliseconds |
+| --- | --- |
+| merge | moved target 9560.666750; target moves while checks run 12941.771542; uncommitted changes 6067.100500; unresolved conflict 7619.958292; finishes removal 7292.632625; policy manual 7730.617208 |
+| merge-2 | two orders 21129.494666; protected path 15674.641000; tasks name no check 8763.206125; without a declared check 14372.035250 |
+| merge-3 | restarted foreman protected path 9599.034959; restarted owner 14432.822833 |
+| layered-merge | task or earlier failure 11832.563917; station proof 15017.354500; no changed file 12638.750792; turned-on 19678.577292; one-level 20105.969834 |
+
+The abbreviated titles above refer to the exact original titles in the rows below; the generated switch variants are separately registered titles.
 
 Rows are not registration counts: `void`, `buried`, `ordinary`, and the all-full safeguard each split one registration; `no-role`, `taken-name`, and each switch/level variant are separate registrations. Each row below names a case by its exact title or its uniquely named variant within the file heading. Gap rows identify the original proving case themselves.
 
@@ -158,6 +169,6 @@ These original proofs remain in `packages/cli/test/integration/lane-landing.test
 
 **Not submitted — one-order feature lane gate:** Add direct rules coverage that a one-order feature uses its own lane's additions and gate, including failure and successful retry, without sibling checks. Retain the whole-flow case.
 
-**Not submitted — remaining gaps:** Add direct assertions for every Gap row above, including exact diagnostics, actor and roster states, retry sequences, candidate selection, proof identity, changed-line accounting and path refusals. Prove lanes-07's conditional remedy text with and without listed lanes, retaining the roster and real recovery case. Audit real boundaries separately before pruning.
+**Not submitted — remaining gaps:** Add direct assertions for every Gap row above, including exact diagnostics, actor and roster states, retry sequences, candidate selection, proof identity, changed-line accounting and path refusals. The conditional lanes-07 remedy now has a direct unit proof; retain the roster and real recovery case. Audit real boundaries separately before pruning.
 
-The earlier assessment links to `merge.test.ts#L31`, `merge-2.test.ts#L207`, and `merge-3.test.ts#L406`; if later cuts remove those cases, the links will outlive the cases they cite. That assessment is outside this step.
+The earlier assessment links to `merge.test.ts#L31`, `merge-2.test.ts#L207`, and `merge-3.test.ts#L406`; line numbers moved and the first two cases were removed. That assessment is outside this step.
