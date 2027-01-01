@@ -10,7 +10,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { TestContext } from "node:test";
-import type { HcDriver, RebaseResult, Unresolved } from "@churn/contracts";
+import type { RebaseResult, Unresolved } from "@churn/contracts";
+import { createHcStandIn } from "@churn/hc/test-support";
 import { wtDriver } from "@churn/wt";
 import { createRequest, finishAttempt, recordResult } from "../../src/db.ts";
 import { chooseSession } from "../../src/session.ts";
@@ -93,20 +94,15 @@ Object.assign(wtDriver, {
   },
 } satisfies Partial<typeof wtDriver>);
 
-const hc = {
-  list: async () => [],
-  run: async ({ cwd }: { cwd: string }) => {
-    world.launched.push(cwd);
-    return { address: "t1" };
-  },
-} as unknown as HcDriver;
-
 type Kind = "standalone" | "slice" | "whole" | "landing";
 const provers = ["implementer", fixer];
 
 /** The work order `t/a`, whose workers are really launched, up to the call of hc. */
 export async function station(t: TestContext, kind: Kind = "standalone") {
   const made = stationOf(t, kind === "slice" ? "standalone" : kind);
+  const hc = createHcStandIn({ firstAddress: "t1" }).driver;
+  const run = hc.run.bind(hc);
+  hc.run = async (request) => { world.launched.push(request.cwd); return run(request); };
   const { db, dir, repo, paths, orderId, direct, all } = made;
   Object.assign(world, {
     dirty: false, unresolved: undefined, conflicts: [], gone: [], fixDiff: "", moves: [], compared: [], launched: [],

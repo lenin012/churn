@@ -12,7 +12,8 @@ import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
-import type { CheckSpec, HcDriver } from "@churn/contracts";
+import type { CheckSpec } from "@churn/contracts";
+import { createHcStandIn } from "@churn/hc/test-support";
 
 type Files = Record<string, string>;
 /** What a commit changes. `null` deletes a file. */
@@ -506,7 +507,7 @@ export function landing(
     async station(role: string, checks: string[]) {
       const id = direct("a", role);
       const runDir = paths.attempt(id);
-      const hc = { list: async () => [], run: async () => ({ address: "t1" }) } as unknown as HcDriver;
+      const hc = createHcStandIn({ firstAddress: "t1" }).driver;
       await launchAttempt({ db, hc, paths, factory: await loadFactory(repo, undefined, { lane }) }, {
         id, order: "a", role, repo, title: "a", brief: "b", checks, runDir, startedAt: new Date().toISOString(),
       });

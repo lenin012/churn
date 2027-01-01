@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import type { HcDriver, HcTerminal } from "@churn/contracts";
+import type { HcDriver } from "@churn/contracts";
+import { createHcStandIn } from "@churn/hc/test-support";
 import { statePaths } from "@churn/journal";
 import {
   addTask, claimAttempt, claimTask, createOrder, finishAttempt, nextEvent, openDb, setLeadWaits, settleEvent, waitsFor,
@@ -73,7 +74,7 @@ type Extra = Partial<Parameters<typeof createOrder>[1]>;
 
 /** An hc without terminals, but for what a test gives it. */
 export const hcWith = (own: Partial<Pick<HcDriver, "list" | "kill">> = {}) =>
-  ({ list: async (): Promise<HcTerminal[]> => [], kill: async () => {}, ...own }) as unknown as HcDriver;
+  Object.assign(createHcStandIn().driver, own);
 
 export function project(t: TestContext, { lead = false } = {}) {
   const dir = mkdtempSync(join(root, "project-"));

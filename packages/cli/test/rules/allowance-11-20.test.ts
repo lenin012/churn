@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { Direction, HcDriver, TokenCounts } from "@churn/contracts";
+import { createHcStandIn } from "@churn/hc/test-support";
 import {
   addInput, addTask, blockOrder, linkWork, nextEvent, orderById, originEvent, recordMergeFailure, reopenDelegated,
   reservationById, settleRejected,
@@ -441,7 +442,9 @@ for (const [what, bound, refused] of launches) {
     delegate(orderId, 1000);
     const id = started(orderId, eventId, { fromQueue: true });
     const held: unknown[] = [];
-    const hc = { list: async () => [], run: async () => (held.push(reservations()), { address: "t1" }) } as unknown as HcDriver;
+    const hc = createHcStandIn({ firstAddress: "t1" }).driver;
+    const run = hc.run.bind(hc);
+    hc.run = async (request: Parameters<HcDriver["run"]>[0]) => { held.push(reservations()); return run(request); };
     const launch = async () => launchAttempt({ db, hc, paths, factory: await loadFactory(repo), bound: () => bound }, {
       id, order: "a", role: "implementer", repo, title: "a", brief: "b", checks: [], runDir: runDirOf(id), startedAt: "now",
     });

@@ -13,6 +13,7 @@ import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 import type { AllowanceHold } from "@churn/contracts";
 import { wtDriver } from "@churn/wt";
+import { createWtStandIn } from "@churn/wt/test-support";
 import { attempt } from "../../src/attempt.ts";
 import { addTask, claimTask, orderHistory } from "../../src/db.ts";
 import type { AttemptRecord } from "../../src/start.ts";
@@ -112,22 +113,6 @@ Object.assign(childProcess, {
 });
 syncBuiltinESMExports();
 
-function worktreeOf(repo: string, branch: string) {
-  const path = join(dirname(repo), `repo.${basename(branch)}`);
-  mkdirSync(path, { recursive: true });
-  return { branch, path, head, dirty: world.dirty };
-}
-Object.assign(wtDriver, {
-  ensure: async (repo, branch) => worktreeOf(repo, branch),
-  find: async (repo, branch) => worktreeOf(repo, branch),
-  unresolved: async () => undefined,
-  rebase: async (_, target) => {
-    world.rebases.push(target);
-    return { status: "unchanged", head };
-  },
-  resolve: async (_, ref) => (ref === "HEAD" ? head : ref),
-} satisfies Partial<typeof wtDriver>);
-
 const on = (type: string, model: string) => `harness:\n  type: ${type}\n  model: ${model}\n`;
 const worker = (role: string, harness: string) =>
   `---\ndescription: A worker of the test factory.\nworkerRole: ${role}\n${harness}---\nDo what the brief says.\n`;
@@ -192,6 +177,29 @@ export function station(t: TestContext, { side, workers = 3 }: { side?: "persona
   const made = project(t);
   const { db, dir, repo, paths, all, order, settleAll } = made;
   Object.assign(world, { dirty: false, rebases: [], probes: [], launched: [], terminals: [], listed: () => {} });
+  const standIn = createWtStandIn({ repo, head, path: (branch) => join(dirname(repo), `repo.${basename(branch)}`) });
+  const previous = { ensure: wtDriver.ensure, find: wtDriver.find, unresolved: wtDriver.unresolved, rebase: wtDriver.rebase, resolve: wtDriver.resolve };
+  Object.assign(wtDriver, {
+    async ensure(repository, branch, base, settings) {
+      standIn.seedBranch(base);
+      const tree = await standIn.driver.ensure(repository, branch, base, settings);
+      mkdirSync(tree.path, { recursive: true });
+      return { ...tree, dirty: world.dirty };
+    },
+    async find(repository, branch) {
+      const tree = await standIn.driver.find(repository, branch) ?? await standIn.driver.ensure(repository, branch, "main");
+      mkdirSync(tree.path, { recursive: true });
+      return { ...tree, dirty: world.dirty };
+    },
+    unresolved: standIn.driver.unresolved,
+    async rebase(path, target) {
+      world.rebases.push(target);
+      standIn.seedBranch(target);
+      return standIn.driver.rebase(path, target);
+    },
+    async resolve(repository, ref) { return await standIn.driver.resolve(repository, ref) ?? ref; },
+  } satisfies Partial<typeof wtDriver>);
+  t.after(() => { Object.assign(wtDriver, previous); });
   const files = {
     "factory.yaml": factoryYaml(workers),
     "workers/implementer/worker.md": worker("custom", on("claude-code", "sonnet")),
