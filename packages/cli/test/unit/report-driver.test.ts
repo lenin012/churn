@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { addPiRun, createOrder, driverSessionsOf, migrations, openDb, recordDriverSession } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
 import { driverSection, driverText } from "../../src/report-driver.ts";
+import { openLegacyDb } from "../legacy-db.ts";
 
 test("a Codex launch without measured usage reports unavailable tokens", () => {
   const section = driverSection([{ repo: "/repo", sessionId: "launch", harness: "codex", startedAt: "2026-01-02T00:00:00Z" }],
@@ -79,16 +80,11 @@ test("legacy driver-only databases migrate and Codex observations retain their i
     const at = (day: number) => new Date(Date.UTC(2026, 0, day)).toISOString();
     writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: at(2),
       message: { id: "a", model: "known", usage: { input_tokens: 10, output_tokens: 2 } } }) + "\n");
-    const old = openDb(path);
-    recordDriverSession(old, { repo, sessionId: "same", startedAt: at(1), transcriptPath: transcript });
-    old.exec("DROP TABLE codex_driver_sessions");
-    old.exec("DROP TABLE task_replacements");
-    old.exec("DROP TRIGGER hold_coverage_on_order; DROP TABLE hold_intervals; DROP TABLE hold_coverage");
-    old.exec("DROP TABLE isolated_run_lifecycle; DROP TABLE isolated_runs");
-    old.exec("ALTER TABLE operations DROP COLUMN follow_up");
     const codexMigration = migrations.findIndex((migration) => migration.includes("CREATE TABLE codex_driver_sessions"));
     assert.notEqual(codexMigration, -1);
-    old.prepare("UPDATE schema_version SET version = ?").run(codexMigration);
+    const old = openLegacyDb(path, codexMigration);
+    old.prepare("INSERT INTO driver_sessions (repo, session_id, started_at, transcript_path) VALUES (?, ?, ?, ?)")
+      .run(repo, "same", at(1), transcript);
     old.close();
     const card = { path: "test", models: { known: { input_cost_per_token: 1, output_cost_per_token: 2 } } };
     assert.throws(() => reportOf(repo, Date.parse(at(2)), Date.parse(at(4)), card), /schema version/);
