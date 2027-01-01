@@ -39,8 +39,6 @@ x-churn:
     - "**/*.pem"
   layeredChecks:
     enabled: true
-    # Owner decision 2027-01-01: periodic full runs stay postponed until the integration suite passes again; then restore fullEveryMerges: 10.
-    fullEveryMerges: 100000
   # Hand in reserves the numbers of an order's ADRs (ADR 0098).
   adrNumbering:
     directory: docs/adr
