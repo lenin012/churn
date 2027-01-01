@@ -163,9 +163,15 @@ function seed(slug: string, script: (prompt: string) => Call[], { oneOrder = fal
 test("review, cold implementer and tester-fixer briefs of a standalone order hold each report once", options, async () => {
   const verdicts = ["stub reviewer/1:", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested",
     "stub reviewer/2:", "say OUTCOME: approve"].join("\n");
+  const steps = [
+    "## Step 1: Add it", "**Failure paths:**",
+    "- A missing file is refused: `test/fixed.test.ts`, \"refuses a missing file\"",
+    "## Step 2: Check it", "No refusal, error or failure path.",
+  ];
+  const wholePlan = `${["Report.", "PLAN-BODY: add two files.", ...steps].join("\n")}\n`;
   seed("alone", foreman((prompt) => {
     if (prompt.includes("Event: the merge failed")) return ["tester-fixer", `write repaired yes\n${report("REPAIRED", "COMMIT: fix: repair the check")}`];
-    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add two files.")];
+    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add two files.", ...steps)];
     if (prompt.includes("(planner) ended.")) {
       return ["implementer", `write fixed yes\nwrite need-repair yes\nusage 160000\n${report("WORK-ONE", "COMMIT: feat: add initial files")}`];
     }
@@ -195,6 +201,10 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   onlyLinked(repeat, "PLAN-BODY");
   onlyLinked(repeat, "FINDINGS");
   onlyLinked(repeat, "WORK-TWO");
+  for (const brief of [first, repeat]) {
+    const [plan] = referencesOf(sectionOf(brief, "Plan"));
+    assert.equal(plan!.content.toString(), wholePlan);
+  }
 
   const fixer = briefOf("alone/tester-fixer/1");
   onlyLinked(fixer, "PLAN-BODY");
@@ -288,11 +298,16 @@ test("a repeat review at another stage of the reviewer holds the previous review
 });
 
 test("the reviewer and the tester-fixer of a one-order feature get the plan and the review once", options, async () => {
+  const steps = [
+    "## Step 1: Add it", "**Goal:** Add the file.", "**Files to change:** `src/fixed.ts`", "**Failure paths:**",
+    "- A missing file is refused: `test/fixed.test.ts`, \"refuses a missing file\"",
+    "- A write error ends the run: `test/fixed.test.ts`, \"ends at a write error\"",
+    "## Step 2: Read it", "**Files to change:** `src/read.ts`", "**Failure paths:**",
+    "- An empty file is an error: `test/read.test.ts`, \"reports an empty file\"",
+    "## Step 3: Check it", "**Files only to read:** none", "No refusal, error or failure path.",
+  ];
   seed("whole", foreman((prompt) => {
-    if (prompt.includes("a new work order")) {
-      return ["planner", report("PLAN-BODY: add a file.", "## Step 1: Add it", "**Goal:** Add the file.",
-        "**Files to change:** `src/fixed.ts`", "## Step 2: Check it", "**Files only to read:** none")];
-    }
+    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.", ...steps)];
     if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE", "COMMIT: feat: add fixed file")}`];
     if (prompt.includes("(implementer) ended.")) return ["reviewer", "say FINDINGS: a is wrong.\\nOUTCOME: approve"];
     return prompt.includes("(reviewer) ended.") ? ["tester-fixer", report("FIXED")] : undefined;
@@ -303,12 +318,12 @@ test("the reviewer and the tester-fixer of a one-order feature get the plan and 
   onlyLinked(review, "PLAN-BODY");
   const unread = "could not be read from the plan, so open the step";
   assert.ok(sectionOf(review, "Plan").includes([
-    "- Step 1, lines 3-5 of that file: Add the file.", "  - Files to change: `src/fixed.ts`", `  - Files only to read: ${unread}`,
-    "- Step 2, lines 6-7 of that file: Check it", `  - Files to change: ${unread}`, "  - Files only to read: none",
+    "- Step 1, lines 3-8 of that file: Add the file.", "  - Files to change: `src/fixed.ts`", `  - Files only to read: ${unread}`,
+    "- Step 2, lines 9-12 of that file: Read it", "  - Files to change: `src/read.ts`", `  - Files only to read: ${unread}`,
+    "- Step 3, lines 13-15 of that file: Check it", `  - Files to change: ${unread}`, "  - Files only to read: none",
   ].join("\n")), review);
   const [plan] = referencesOf(sectionOf(review, "Plan"));
-  assert.deepEqual(plan!.content.toString().split("\n").slice(2, 5),
-    ["## Step 1: Add it", "**Goal:** Add the file.", "**Files to change:** `src/fixed.ts`"]);
+  assert.equal(plan!.content.toString(), `${["Report.", "PLAN-BODY: add a file.", ...steps].join("\n")}\n`);
   inSection(review, "plan", "Plan");
   onlyLinked(review, "WORK-ONE");
 
