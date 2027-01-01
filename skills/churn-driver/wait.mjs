@@ -32,13 +32,8 @@ function read(...args) {
   }
 }
 
-async function wait(handled, after) {
-  const poll = seconds("CHURN_DRIVER_POLL_SECONDS", 15);
-  const longAttempt = seconds("CHURN_DRIVER_LONG_ATTEMPT_SECONDS", 1800);
-  const grace = seconds("CHURN_DRIVER_IDLE_GRACE_SECONDS", 60);
-  const heartbeat = seconds("CHURN_DRIVER_HEARTBEAT_SECONDS", 1800);
-  const repo = mainCheckout();
-  const started = Date.now();
+export async function wait(handled, after, { repo, read, now, delay, poll, longAttempt, grace, heartbeat }) {
+  const started = now();
   let cursor = after ?? 0;
   // With no cursor to start from, what the first poll holds is history, not news.
   let baseline = after === undefined;
@@ -48,20 +43,20 @@ async function wait(handled, after) {
 
   for (;;) {
     const outbox = read("outbox", "--json", "--after", String(cursor), "--repo", repo);
-    const roster = read("roster", "--json");
-    const { requests } = read("curate", "list", "--json");
+    const roster = read("roster", "--json", "--short");
+    const { requests } = read("curate", "list", "--json", "--short");
     cursor = outbox.cursor;
     // An event says only that the order changed since the last poll, so its grace starts again.
     for (const { data } of outbox.events) idle.delete(data.orderId ?? data.id);
 
-    const now = Date.now();
+    const at = now();
     const nextIdle = new Map();
     const nextDrafts = new Map();
     /** Whether the condition has held in every poll for the whole grace. */
     const lasted = (before, after, id) => {
-      const since = before.get(id) ?? now;
+      const since = before.get(id) ?? at;
       after.set(id, since);
-      return now - since >= grace;
+      return at - since >= grace;
     };
     const found = [];
     const add = (reason, key, fields) => {
@@ -85,7 +80,7 @@ async function wait(handled, after) {
       // The task's state, not the attempt's end: an attempt has ended while its checks still run.
       const long = running
         .map((task) => task.attempts.at(-1))
-        .find((attempt) => attempt && now - Date.parse(attempt.startedAt) >= longAttempt);
+        .find((attempt) => attempt && at - Date.parse(attempt.startedAt) >= longAttempt);
       if (order.merge) {
         const { askedAt, doing, by } = order.merge;
         add("merging", `merging:${id}:${askedAt}`, { order: id, doing, by });
@@ -126,16 +121,24 @@ async function wait(handled, after) {
     drafts = nextDrafts;
 
     if (found.length) return found.map((line) => ({ ...line, cursor }));
-    const left = heartbeat - (Date.now() - started);
+    const left = heartbeat - (now() - started);
     if (left <= 0) return [{ reason: "heartbeat", cursor }];
     // A longer delay than a timer takes would fire at once.
-    await new Promise((resolve) => setTimeout(resolve, Math.min(poll, left, 2 ** 31 - 1)));
+    await delay(Math.min(poll, left, 2 ** 31 - 1));
   }
 }
 
-try {
+if (import.meta.main) try {
   const { values, positionals } = parseArgs({ options: { after: { type: "string" } }, allowPositionals: true });
-  for (const line of await wait(new Set(positionals), values.after)) console.log(JSON.stringify(line));
+  const options = {
+    poll: seconds("CHURN_DRIVER_POLL_SECONDS", 15),
+    longAttempt: seconds("CHURN_DRIVER_LONG_ATTEMPT_SECONDS", 1800),
+    grace: seconds("CHURN_DRIVER_IDLE_GRACE_SECONDS", 60),
+    heartbeat: seconds("CHURN_DRIVER_HEARTBEAT_SECONDS", 1800),
+    repo: mainCheckout(), read, now: Date.now,
+    delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  };
+  for (const line of await wait(new Set(positionals), values.after, options)) console.log(JSON.stringify(line));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
