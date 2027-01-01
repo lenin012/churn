@@ -157,7 +157,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0023](0023-an-approval-covers-one-change.md) | An approval covers one change, and only the default branch is a merge target | accepted |
 | [0024](0024-terminals-are-found-by-labels.md) | Desired state is in the repository; terminals are found by labels that name their ledger | accepted |
 | [0025](0025-no-daemon-tables-events-herdr-app.md) | No daemon: plain tables, a dispatcher run by events, and herdr-app as the interface | accepted |
-| [0026](0026-the-foreman-is-pi-run-per-event.md) | The foreman is pi, run once per event, acting only through our tools | accepted |
+| [0026](0026-the-foreman-is-pi-run-per-event.md) | The foreman is pi, run once per event, acting only through our tools | accepted; Memory superseded in part by [0135](0135-start-each-foreman-wake-with-a-fresh-session.md) (proposed) |
 | [0027](0027-intake-wakes-and-the-foremans-three-tools.md) | The owner hands in work with one command, and the foreman has three tools | accepted |
 | [0028](0028-a-merge-lands-the-proved-commit.md) | A merge lands the proved commit by fast-forward, and the factory declares who gives the command | accepted |
 | [0029](0029-workers-get-project-memory-through-hooks.md) | Workers get project memory from ai-memory, wired through the spec's hooks, and it only advises | accepted |
@@ -265,3 +265,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0128](0128-store-agent-feedback-with-attempts.md) | Store optional agent feedback separately and show it in the production report | proposed |
 | [0134](0134-codex-check-progress.md) | Codex check calls return bounded progress and collect one verdict | proposed |
 | [0133](0133-version-runtime-releases.md) | Version runtime releases and carry their notes in tags | proposed |
+| [0135](0135-start-each-foreman-wake-with-a-fresh-session.md) | Start each foreman wake with a fresh session | proposed |

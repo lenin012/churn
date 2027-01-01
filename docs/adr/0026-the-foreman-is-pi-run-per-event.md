@@ -4,6 +4,7 @@
 - Date: 2026-12-25
 - Supersedes: nothing. It fills in [0025](0025-no-daemon-tables-events-herdr-app.md) and replaces the ids and labels of [0024](0024-terminals-are-found-by-labels.md).
 - Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
+- **Memory** superseded in part by [0135](0135-start-each-foreman-wake-with-a-fresh-session.md) (proposed).
 
 ## Context
 
