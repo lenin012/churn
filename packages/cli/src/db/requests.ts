@@ -229,13 +229,14 @@ export function requestRevision({ repo, requestId, state, reason, updatedAt, ent
 export function requestRows(db: Db, { orderIds = false } = {}): RequestRow[] {
   const requests = db.prepare(
     `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults, reason, lane,
-     runner_pid AS runnerPid, created_at AS createdAt, updated_at AS updatedAt
+     runner_pid AS runnerPid, created_at AS createdAt, updated_at AS updatedAt, backlog_source AS backlogSource
      FROM requests ORDER BY created_at DESC, rowid DESC`,
   );
   // One transaction, so that a state and its entries agree.
   return transaction(db, () =>
-    requests.all().map((request) => ({
+    requests.all().map(({ backlogSource, ...request }) => ({
       ...(request as unknown as Omit<RequestRow, "entries">),
+      ...(backlogSource !== null && { backlogSource: JSON.parse(backlogSource as string) }),
       assumeDefaults: Boolean(request.assumeDefaults),
       entries: requestEntries(db, request.requestId as string),
       ...(orderIds && (request.state === "handed_in" || request.state === "discarded") &&

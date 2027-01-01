@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { findBacklogEntry, parseBacklog, readBacklogSnapshot, validateBacklogPath, type BacklogSnapshot } from "../../src/backlog.ts";
-import { persistBacklogRequest, requestList } from "../../src/curate.ts";
+import { curateList, persistBacklogRequest, requestList } from "../../src/curate.ts";
 import { createRequest, openDb, requestById, requestRows } from "../../src/db.ts";
 
 const commit = "a".repeat(40);
@@ -15,7 +15,7 @@ const root = mkdtempSync(join(tmpdir(), "churn-backlog-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 test("import persists exact external text and source without changing listings", () => {
-  const path = join(root, "import.sqlite");
+  const path = join(root, "churn.sqlite");
   const first = openDb(path);
   const id = persistBacklogRequest(first, "/repo", snapshot, "product:first-item");
   const plain = createRequest(first, { repo: "/repo", text: "ordinary" });
@@ -27,9 +27,32 @@ test("import persists exact external text and source without changing listings",
     backlogSource: { path: "docs/backlog.md", ref: "product:first-item", commit },
   });
   assert.equal("backlogSource" in requestById(db, plain), false);
-  assert.ok(requestRows(db).every((row) => !("backlogSource" in row)));
+  const rows = requestRows(db);
+  assert.deepEqual(rows.find((row) => row.requestId === id)?.backlogSource, { path: snapshot.path, ref: "product:first-item", commit });
+  assert.equal("backlogSource" in rows.find((row) => row.requestId === plain)!, false);
   assert.ok(requestList(requestRows(db)).every((row) => !("backlogSource" in row)));
   db.close();
+  const keys = ["CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "HC_SESSION"] as const;
+  const previous = keys.map((key) => process.env[key]);
+  const log = console.log;
+  try {
+    process.env.CHURN_STATE_DIR = root;
+    process.env.CHURN_CONFIG_DIR = join(root, "config");
+    process.env.HC_SESSION = "backlog-test";
+    let output = "";
+    console.log = (message) => { output = String(message); };
+    curateList({ request: id });
+    assert.deepEqual(JSON.parse(output).backlogSource, { path: snapshot.path, ref: "product:first-item", commit });
+    curateList({ request: plain });
+    assert.equal("backlogSource" in JSON.parse(output), false);
+  } finally {
+    console.log = log;
+    keys.forEach((key, index) => {
+      const value = previous[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+  }
 });
 
 test("invalid imports do not create requests", () => {

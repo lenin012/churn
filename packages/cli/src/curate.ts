@@ -704,6 +704,10 @@ export function fullRequest(
   };
 }
 
+export function detailRequest(row: RequestRow) {
+  return { ...fullRequest(row), ...(row.backlogSource && { backlogSource: row.backlogSource }) };
+}
+
 /** A finished request says little more, so that a long history stays a short answer. */
 function shortRequest(row: RequestRow) {
   const { requestId, repo, state, origin, createdAt, orderIds } = row;
@@ -737,7 +741,7 @@ function readCurateRequests(short?: boolean): RequestRow[] {
 /** With `request`, prints only that request's record. */
 export function curateList({ short, request }: { short?: boolean; request?: string } = {}): void {
   if (request !== undefined) {
-    console.log(JSON.stringify(fullRequest(curateRequest(request))));
+    console.log(JSON.stringify(detailRequest(curateRequest(request))));
     return;
   }
   const found = readCurateRequests(short);

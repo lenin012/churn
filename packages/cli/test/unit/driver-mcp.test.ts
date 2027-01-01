@@ -153,10 +153,12 @@ test("request lookup reads snapshots in store order without changing requests", 
   try {
     const path = join(root, "shared.sqlite");
     const db = openDb(path);
-    const id = createRequest(db, { repo: "/repo", text: "original" });
+    const source = { path: "docs/backlog.md", ref: "product:item", commit: "a".repeat(40) };
+    const id = createRequest(db, { repo: "/repo", text: "original", backlogSource: source });
     db.close();
     const dirs = [{ db: path }] as Parameters<typeof readDriverRequest>[1];
     assert.equal(readDriverRequest(id, dirs).text, "original");
+    assert.deepEqual(readDriverRequest(id, dirs).backlogSource, source);
     assert.throws(() => readDriverRequest("missing", dirs), /no request/);
     const again = openDb(path);
     assert.equal(again.prepare("SELECT text FROM requests WHERE request_id = ?").get(id)?.text, "original");
@@ -302,6 +304,7 @@ test("floor handler returns a digest unless full records are requested", async (
 test("request handler returns the resolved record only for the bound project", async () => {
   const repo = process.cwd();
   const foreign = tmpdir();
+  const source = { path: "docs/backlog.md", ref: "product:item", commit: "a".repeat(40) };
   const row: RequestRow = {
     requestId: "r", repo, text: "owner text", state: "asked", origin: "external", assumeDefaults: false,
     reason: null, lane: null, runnerPid: 0, createdAt: "now", updatedAt: "now",
@@ -326,6 +329,17 @@ test("request handler returns the resolved record only for the bound project", a
   assert.equal(full.revision, digest.request.revision);
   assert.deepEqual(full.entries, row.entries);
   assert.equal(full.request, row.requestId);
+  resolved = { ...row, backlogSource: source };
+  for (const projection of [false, true]) {
+    const imported = JSON.parse((await call(projection)).content[0].text).request;
+    assert.deepEqual(imported.backlogSource, source);
+    assert.equal(imported.revision, digest.request.revision);
+    resolved = row;
+    const ordinary = JSON.parse((await call(projection)).content[0].text).request;
+    assert.equal("backlogSource" in ordinary, false);
+    assert.equal(ordinary.revision, digest.request.revision);
+    resolved = { ...row, backlogSource: source };
+  }
   resolved = { ...row, repo: foreign };
   for (const full of [false, true]) {
     const result = await call(full);
