@@ -18,7 +18,7 @@ The historical baseline is commit `7932b5c70e394736ccee20d25c5f0f07dfa984a5`, re
 | merge-candidate-checks | 15 | 15 | 15 | 0 | 205.543 | 0 |
 | layered-merge | 13 | 13 | 9 | 1 | 216.884 | 66.634 |
 | conflict | 11 | 11 | 11 | 0 | 92.278 | 0 |
-| Total | 83 | 83 | 75 | 1 | 1,060.375 | 102.425 |
+| Total | 83 | 83 | 75 | 1 | 1,060.375 | 102.424 |
 
 The planner's displayed suite figures sum to 1,060.375, not its reported 1,060.374: rounding each suite before adding loses precision. The unrounded historical total is reported as 1,060.374. The baseline and parent registrations match; retained cases exceed the planner's proposed counts because their audits found missing assertions or real boundaries. No suite was deleted. Only fully removed registrations earn savings; the untimed nested `foreman` variant earns zero because its registration survives. Separately registered variants have their own times. These are estimated savings in summed case-seconds, not measured wall time. Sum milliseconds before rounding:
 

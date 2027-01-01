@@ -646,7 +646,7 @@ What lands is exactly the commit that was rebased and proved, by a fast-forward,
 When the target moves during a merge, the merge rebases and proves again.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`
 - Code: `packages/cli/src/merge.ts:458-473`, `packages/cli/src/merge.ts:541`, `packages/cli/src/merge.ts:571`
-- Tests: `packages/cli/test/rules/landing-01-15.test.ts` (landing-05), `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
+- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
 
 ### landing-06
 A merge gives up after the target moved during four tries.
