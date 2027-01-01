@@ -16,6 +16,8 @@ After this step, intake has 12 cases and approximately 75.9 logged case seconds;
 
 The execution step removes no whole case; the two narrowed cases have no per-variant timings. The changed execution integration file's check is pending at landing because this role cannot run it.
 
+The routing step removes one case, approximately 1.7 prior-run case seconds: routing now has 5 cases and approximately 59.6 case seconds, and the four suites have 29 cases and approximately 377.0 case seconds. Both changed integration files await their landing checks. The independent home-approval setup has an unknown cost.
+
 Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823–833. All 38 titles match the original source. Case durations in milliseconds were summed before rounding to seconds; their sum is about 410.6 seconds. This is one run under parallel load on another commit, not a wall-time measurement. The proposed removal of 17 cases and 90.3 case seconds is conditional on proving equivalent coverage; it is not a result. Variant cuts have no separate timings, and the cost of making home approval independent is unknown.
 
 ## Ranked findings
@@ -74,7 +76,7 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 | a change of .factory/ stops after its review for the owner, whose merge proves the definition | Kept, whole flow: review to owner merge and proof on the landed definition; none. |
 | a change of the product is refused, also at the owner's merge | Gap: product-change refusal at both merge entry points, none. |
 | a feature, a spike, product scope and direct work make no order | Gap: intake and real CLI direct-work refusals, none. |
-| a structured lane definition is still handed in without a lane | Gap: lane-definition branch and null-lane order, lanes-01 and lanes-24; verify surviving assertions and blocked wait. |
+| a structured lane definition is still handed in without a lane | Covered: `handInDraft` returns from the lane-definition branch before lane resolution and line-assembly routing; lanes-01 and lanes-24 assert successful Hand in and a null-lane order with declared lanes. The blocked wait only synchronized the fixture's wake before teardown. |
 | with a home, Hand in makes a reviewed patch, which is offered after its review | Kept, whole flow: Hand in through reviewed home-patch offer; none. |
 | a lane that only has the name takes work as any other | Gap: ordinary routing and work for a name-only lane, none; a predicate alone does not prove the flow. |
 
@@ -86,4 +88,4 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 | a copy that changed before the review stops it, and nothing is offered | Kept, needs a process or a tool: real Git tree comparison at review start; none. |
 | a copy that changed during the review stops it, and nothing is offered | Kept, needs a process or a tool: real Git tree comparison at review completion; none. |
 | a change outside .factory/ fails the implementer and names the path | Kept, needs a process or a tool: actual patch and out-of-scope implementer diagnostic; none. |
-| home approve applies exactly the reviewed tree, and no other or stale patch | Kept, needs a process or a tool: real Git reviewed-tree approval, tampering refusal and stale patch, landing-31. Currently depends on the first case's reviewed patch; independent setup is pending. |
+| home approve applies exactly the reviewed tree, and no other or stale patch | Kept, needs a process or a tool: real Git reviewed-tree approval, tampering refusal and stale patch, landing-31. Two orders create distinct patches on the same approved base independently of the first case. |

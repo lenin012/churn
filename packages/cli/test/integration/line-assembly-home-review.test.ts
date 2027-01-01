@@ -165,12 +165,18 @@ test("only the approval of the newest patch offers it, and findings lead to a fi
   assert.equal(roster().homePatch.patch, patch);
   assert.deepEqual(state(), before);
   assert.equal(git(repo, "branch", "--list", "churn/reviewed"), "");
+  const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+  try {
+    db.prepare("UPDATE home_patches SET patch_path = NULL, ready_at = NULL WHERE order_id = ?").run("t/reviewed");
+  } finally {
+    db.close();
+  }
 });
 
 /** An order whose one implementer proposes a patch, and whose review then does `review`. */
-const oneReview = (review: string, before = () => {}) => ({
+const oneReview = (review: string, before = () => {}, word = "proposed") => ({
   // A lane's first task is at its entry stage.
-  new: [task("planner", done), task("implementer", change("proposed")), start(1)],
+  new: [task("planner", done), task("implementer", change(word)), start(1)],
   "planner/1": [start(2)],
   "implementer/1": () => {
     before();
@@ -214,33 +220,45 @@ test("a change outside .factory/ fails the implementer and names the path", opti
 
 // Last, because it moves the approved commit of the home.
 test("home approve applies exactly the reviewed tree, and no other or stale patch", options, async () => {
+  order("approval", oneReview("say OUTCOME: approve", () => {}, "second"));
+  await ended("approval");
+  assert.equal(orderRow("approval").state, "merged", orderRow("approval").reason);
   order("second", oneReview("say OUTCOME: approve"));
   await ended("second");
   assert.equal(orderRow("second").state, "merged", orderRow("second").reason);
   const approve = () =>
     spawnSync(process.execPath, [cli, "home", "approve"], { cwd: repo, input: "y\n", encoding: "utf8" });
-  const { patch_path: patch, tree } = patchRow("reviewed");
+  const { patch_path: patch, tree } = patchRow("approval");
   const reviewed = readFileSync(patch, "utf8");
   const before = state();
 
   // The other patch is put aside, so that only the changed one could be taken.
   const other = patchRow("second").patch_path;
-  renameSync(other, `${other}.aside`);
-  writeFileSync(patch, reviewed.replace("\n+second\n", "\n+tampered\n"));
-  const refused = approve();
-  assert.notEqual(refused.status, 0, refused.stdout);
-  assert.match(refused.stdout, /the patch of t\/reviewed is not taken: it is not the reviewed patch of the order\. Hand in a new order/);
-  assert.deepEqual(state(), before);
+  const config = join(CHURN_CONFIG_DIR!, "config.yaml");
+  const registration = readFileSync(config, "utf8");
+  try {
+    renameSync(other, `${other}.aside`);
+    writeFileSync(patch, reviewed.replace("\n+second\n", "\n+tampered\n"));
+    const refused = approve();
+    assert.notEqual(refused.status, 0, refused.stdout);
+    assert.match(refused.stdout, /the patch of t\/approval is not taken: it is not the reviewed patch of the order\. Hand in a new order/);
+    assert.deepEqual(state(), before);
 
-  writeFileSync(patch, reviewed);
-  renameSync(`${other}.aside`, other);
-  const applied = approve();
-  assert.equal(applied.status, 0, applied.stderr);
-  assert.equal(git(home, "rev-parse", "HEAD^{tree}"), tree);
+    writeFileSync(patch, reviewed);
+    renameSync(`${other}.aside`, other);
+    const applied = approve();
+    assert.equal(applied.status, 0, applied.stderr);
+    assert.equal(git(home, "rev-parse", "HEAD^{tree}"), tree);
 
-  const after = state();
-  const stale = approve();
-  assert.equal(stale.status, 0, stale.stderr);
-  assert.match(stale.stdout, /the patch of t\/second is not taken: it is stale/);
-  assert.deepEqual(state(), after);
+    const after = state();
+    const stale = approve();
+    assert.equal(stale.status, 0, stale.stderr);
+    assert.match(stale.stdout, /the patch of t\/second is not taken: it is stale/);
+    assert.deepEqual(state(), after);
+  } finally {
+    writeFileSync(patch, reviewed);
+    if (existsSync(`${other}.aside`)) renameSync(`${other}.aside`, other);
+    git(home, "reset", "--hard", approved);
+    writeFileSync(config, registration);
+  }
 });
