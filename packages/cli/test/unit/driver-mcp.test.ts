@@ -5,7 +5,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FactoryDefinition } from "@churn/contracts";
-import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverOrder, driverOrderOwnership, driverOrderPath, driverOrderRelay, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverCancelTargets, driverComparison, driverDiff, driverFloorDigest, driverGitEnv, driverOrder, driverOrderOwnership, driverOrderPath, driverOrderRelay, driverRequest, patchStatus, readDriverFloor, readDriverOrder, readDriverRequest } from "../../src/driver-mcp.ts";
 import { createOrder, createRequest, openDb, type RequestRow } from "../../src/db.ts";
 import { driverArguments } from "../../src/driver.ts";
 
@@ -195,6 +195,7 @@ test("driver registers its project MCP server and preserves launch settings and 
 });
 
 test("diff handler returns a stat and changed files or one literal file's patch", async () => {
+  assert.equal(driverGitEnv().GIT_NO_LAZY_FETCH, "1");
   const calls: string[][] = [];
   const git = (args: string[]) => {
     calls.push(args);

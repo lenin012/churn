@@ -28,6 +28,8 @@ A key already used by another project in a shared store is passed on and follows
 
 Duplicate order IDs across stores can make a project's order inaccessible when an earlier store holds the same ID for another project.
 
+SQLite reads can create WAL sidecar files in a writable state directory.
+
 ## Alternatives considered
 
 - **Accept arbitrary commands or projects:** this would give tool arguments authority beyond the bound project and existing operations.

@@ -177,7 +177,7 @@ export function driverFloorDigest(floor: Floor, full: boolean) {
 
 export function patchStatus(home: NonNullable<Project["home"]>, orderId: string, base: string,
   log = () => execFileSync("git", ["-C", home.path, "log", "-z", "--no-show-signature", "--format=%H%n%(trailers:key=Churn-Order,valueonly)", "HEAD", home.commit, `^${base}`, "--"],
-    { maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] }).toString()): "applied" | "pending" | "unverified" {
+    { maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"], env: driverGitEnv() }).toString()): "applied" | "pending" | "unverified" {
   try {
     const commits = log().split("\0").filter(Boolean).map((entry) => entry.split("\n"));
     if (commits.some(([, ...orders]) => orders.includes(orderId))) return "applied";
@@ -323,9 +323,13 @@ export async function driverComparison(orderId: string, repo: string, deps = {
   return { repo: order.repo, branch: order.branch, target: feature?.target ?? definition.merge.target };
 }
 
+export function driverGitEnv() {
+  return { ...process.env, GIT_NO_LAZY_FETCH: "1" };
+}
+
 export function driverDiff(
   comparison: { repo: string; branch: string; target: string }, file?: string,
-  git: (args: string[]) => string = (args) => orderGit(args, { encoding: "utf8", maxBuffer: Infinity }),
+  git: (args: string[]) => string = (args) => orderGit(args, { encoding: "utf8", maxBuffer: Infinity, env: driverGitEnv() }),
 ) {
   const { repo, branch, target } = comparison;
   const run = (...args: string[]) => git(["-C", repo, ...args]);
