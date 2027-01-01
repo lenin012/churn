@@ -384,7 +384,7 @@ test("an unreviewed order whose lane was removed does not stand still", options,
     if (!prompt.includes("a new work order")) return [];
     register(newer);
     return [
-      ["add_task", { role: "writer", brief: "# Write\n\nstub:\nwrite stalls yes\nsay Did it.\\nOUTCOME: done\n" }],
+      ["add_task", { role: "writer", brief: "# Write\n\nstub:\nwrite stalls yes\nsay Did it.\\nCOMMIT: docs: add stalls marker\\nOUTCOME: done\n" }],
       ["start_attempt", { task: 1 }],
     ];
   };

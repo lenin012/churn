@@ -130,7 +130,7 @@ const draftOf = ({ lane, title, file }: (typeof changes)[number]): OrderDraft =>
 function foreman({ file, roles }: (typeof changes)[number]) {
   const work: Record<string, string> = {
     planner: "say Planned.\\nOUTCOME: done",
-    implementer: `write ${file} yes\nsay Did it.\\nCOMMIT: add ${file}\\nOUTCOME: done`,
+    implementer: `write ${file} yes\nsay Did it.\\nCOMMIT: feat: add ${file}\\nOUTCOME: done`,
     reviewer: "say OUTCOME: approve",
     editor: "say OUTCOME: approve",
   };

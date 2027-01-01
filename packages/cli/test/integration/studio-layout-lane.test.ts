@@ -178,7 +178,7 @@ const approve = (slug: string) => {
 
 /** Runs one worker of the order to its end, and returns its run directory. */
 async function work(slug: string, role: string) {
-  const { terminal, runDir } = started(role, slug, `write ${slug}-${role} yes\nsay Did it.\\nOUTCOME: done`);
+  const { terminal, runDir } = started(role, slug, `write ${slug}-${role} yes\nsay Did it.\\nCOMMIT: feat: add ${slug} ${role} marker\\nOUTCOME: done`);
   await finished(terminal);
   await hc.rm(terminal);
   await until(() => !pending(`t/${slug}`) && !waking(`t/${slug}`), `${slug} to pass`);
@@ -359,7 +359,7 @@ function script(slug: string, verdicts: string[], { rework = false } = {}) {
     ["start_attempt", { task: ++tasks }],
   ];
   const implement = () =>
-    start("implementer", `write herdr-app/mods/${slug}-${tasks}.js const screen = ${tasks};\nsay Built.\\nOUTCOME: done`);
+    start("implementer", `write herdr-app/mods/${slug}-${tasks}.js const screen = ${tasks};\nsay Built.\\nCOMMIT: feat: add ${slug} screen\\nOUTCOME: done`);
   const review = () => start("reviewer", `say Seen.\\nOUTCOME: ${verdicts.shift()}`);
   model.scripts[slug] = (prompt) => {
     if (prompt.includes("a new work order")) {

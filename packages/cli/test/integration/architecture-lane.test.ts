@@ -50,7 +50,7 @@ async function handedIn(title: string) {
   const tasks = [
     done(findings),
     done("1. Write the report."),
-    `# Work\n\nstub:\nwrite ${path} ${findings.replace("\\n", " ")} ${report}\nsay Wrote the report.\\nOUTCOME: done\n`,
+    `# Work\n\nstub:\nwrite ${path} ${findings.replace("\\n", " ")} ${report}\nsay Wrote the report.\\nCOMMIT: docs: write architecture report\\nOUTCOME: done\n`,
     "# Work\n\nstub:\nsay Fine.\\nOUTCOME: approve\n",
   ];
   const next = (n: number): Call[] => [["add_task", { role: roles[n], brief: tasks[n] }], ["start_attempt", { task: n + 1 }]];

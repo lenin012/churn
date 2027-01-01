@@ -95,7 +95,7 @@ function start(role: string, order: string, script: string, inLane: string | nul
 
 async function run(role: string, order: string, script: string, inLane?: string | null) {
   clearLedger();
-  const attempt = start(role, order, `${script}\nsay Done.\\nOUTCOME: done`, inLane);
+  const attempt = start(role, order, `${script}\nsay Done.\\nCOMMIT: test: add integration fixture\\nOUTCOME: done`, inLane);
   return { ...attempt, done: await finished(attempt.terminal) };
 }
 
@@ -136,7 +136,7 @@ async function waitsForTheLine(order: string) {
       "write test/integration/changed.t after",
       "churn check",
       "churn check integration test/integration/old.t",
-      "say Done.\\nOUTCOME: done",
+      "say Done.\\nCOMMIT: test: update integration fixtures\\nOUTCOME: done",
     ].join("\n"));
     runDir = attempt.runDir;
     await until(() => inLine() === 2, "the integration check to join the test line");
@@ -155,7 +155,7 @@ async function waitsForTheLine(order: string) {
 test("the foreman of a handed in order gives the lane's build tasks to the integration worker", options, async () => {
   const slug = "repair-the-tests";
   const work = (content: string) =>
-    `# Work\n\nstub:\nwrite test/integration/${content}.t ${content}\nchurn check\nsay Done.\\nOUTCOME: done\n`;
+    `# Work\n\nstub:\nwrite test/integration/${content}.t ${content}\nchurn check\nsay Done.\\nCOMMIT: test: add ${content} integration fixture\\nOUTCOME: done\n`;
   const next = (role: string, brief: string, task: number): Call[] =>
     [["add_task", { role, brief }], ["start_attempt", { task }]];
   model.scripts[slug] = (seen) => {

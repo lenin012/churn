@@ -123,7 +123,7 @@ function script(slug: string, atApproval: "merge" | "nothing" = "nothing") {
     const brief = `# ${role}\n\nstub:\n${lines}\n`;
     return [["add_task", { role, brief }], ["start_attempt", { task: ++tasks }]] as [string, object][];
   };
-  const build = () => run("implementer", `write screen-${slug}-${tasks} yes\nsay Built.\\nCOMMIT: add screen\\nOUTCOME: done`);
+  const build = () => run("implementer", `write screen-${slug}-${tasks} yes\nsay Built.\\nCOMMIT: feat: add screen\\nOUTCOME: done`);
   model.scripts[slug] = (prompt) => {
     if (prompt.includes("a new work order") || prompt.includes('the owner answered "redo"')) return build();
     if (prompt.includes("(implementer) ended.")) return run("reviewer", "say Fine.\\nOUTCOME: approve");

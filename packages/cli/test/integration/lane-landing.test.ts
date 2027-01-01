@@ -122,7 +122,7 @@ function order(slug: string, lane: string, homeCommit: string | null = approved)
     createOrder(db, { factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", homeCommit, lane }));
 }
 
-const script = (file: string) => `write ${file} yes\nsay Did it.\\nCOMMIT: add ${file}\\nOUTCOME: done`;
+const script = (file: string) => `write ${file} yes\nsay Did it.\\nCOMMIT: feat: add ${file}\\nOUTCOME: done`;
 
 /** An order whose one worker has passed, and which its foreman has left unmerged. */
 async function passed(slug: string, lane: string, { file = slug, homeCommit = approved as string | null } = {}) {
@@ -179,6 +179,7 @@ test("a failing factory-wide check or addition blocks, and the other lane's addi
   }
   commitOnMain("main-last");
   assert.equal(await merge("blocks"), "merged");
+  assert.equal(git(repo, "log", "-1", "--format=%s", "main").trim(), "feat: add blocks");
   assert.deepEqual(names(), ["fixed", "links", "extra"]);
 });
 

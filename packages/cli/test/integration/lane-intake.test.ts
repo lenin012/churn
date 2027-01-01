@@ -293,7 +293,7 @@ async function writeLane(title: string, tree: string, edit: (file: string) => vo
   const go = join(root, `${slug}.go`);
   // A patch order may change nothing of the code, and runs no check.
   const fix = tree ? "" : "write fixed yes\n";
-  const stub = `write ${marker} yes\n${fix}wait ${go}\nsay Done.\\nOUTCOME: done`;
+  const stub = `write ${marker} yes\n${fix}wait ${go}\nsay Done.\\n${tree ? "" : "COMMIT: fix: add intake marker\\n"}OUTCOME: done`;
   model.scripts[slug] = (prompt) => {
     if (prompt.includes("a new work order")) {
       return [["add_task", { role: "implementer", brief: `Do it.\n\nstub:\n${stub}` }], ["start_attempt", { task: 1 }]];

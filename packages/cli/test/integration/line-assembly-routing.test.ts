@@ -89,7 +89,8 @@ const start = (n: number): Call => ["start_attempt", { task: n }];
 async function run(title: string, script: string, state: "blocked" | "merged") {
   const slug = title.toLowerCase().replaceAll(" ", "-");
   const steps: Record<string, Call[]> = {
-    new: [task("planner", done), task("implementer", `${script}\n${done}`), start(1)],
+    new: [task("planner", done), task("implementer", script.includes(".churn-home/")
+      ? `${script}\n${done}` : `${script}\nsay Done.\\nCOMMIT: feat: ${title.toLowerCase()}\\nOUTCOME: done`), start(1)],
     "planner/1": [start(2)],
     "implementer/1": [task("reviewer", "say Right.\\nOUTCOME: approve"), start(3)],
     "reviewer/1": [["merge", {}]],
