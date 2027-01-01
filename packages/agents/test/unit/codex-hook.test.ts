@@ -42,8 +42,6 @@ const allowed = [
   "rg -n pattern src",
   "npm ci",
   "npm run test",
-  "git log --oneline",
-  "git diff main..HEAD -- src",
   "cd src",
   "ls && cd src",
   "sh -c 'cd src' && ls",
@@ -161,6 +159,8 @@ const refused: [string, string][] = [
   ["rm a.txt", "not listed"],
   ["npm publish", "not listed"],
   ["git status", "not listed"],
+  ["git log --oneline", "not listed"],
+  ["git diff main..HEAD -- src", "not listed"],
   ["< a.txt", "not listed"],
   // the login file, wildcards and recursive reads
   ["cat ~/.codex/auth.json", "protected"],
@@ -185,6 +185,45 @@ const refused: [string, string][] = [
   ["git diff ~/.codex src", "holds a protected path"],
   ["git --no-pager diff src ~/.codex", "holds a protected path"],
 ];
+
+test("Git grammar cannot be granted by a role allow before its boundary is verified", () => {
+  const id = "a".repeat(40);
+  const recognized = [
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv HEAD -- src",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --cached --stat",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --name-only",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short",
+    "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline",
+    "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
+    "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
+    "git --no-pager -c core.fsmonitor=false merge-base HEAD HEAD^",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -- src",
+    "git --no-pager -c core.fsmonitor=false branch --list",
+    "git --no-pager -c core.fsmonitor=false branch --show-current",
+    "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD",
+    "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD..main",
+    "git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src",
+    "git --no-pager show --no-textconv main:docs/rules-catalogue.md",
+    `git --no-pager --literal-pathspecs -c core.fsmonitor=false diff --no-ext-diff --no-textconv --no-color --find-renames ${id} ${id} -- src/a.ts`,
+  ];
+  const invalid = [
+    "git status --short", "git add file", "git checkout HEAD", "git dif", "GIT status",
+    "/usr/bin/git status", "git --git-dir=other status", "git -C other status",
+    "git -c core.pager=evil status", "git --no-pager -c core.fsmonitor=false branch --delete main",
+    "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --output=file",
+    "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --textconv HEAD",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --no-index a b",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ext-diff",
+    "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD other",
+  ];
+  for (const allow of [[], ["Bash(git *)", "Bash(/usr/bin/git *)", "Bash(GIT *)"]]) {
+    for (const command of [...recognized, ...invalid]) {
+      const reason = judge({ ...rules, allow }, { tool_name: "Bash", tool_input: { command }, cwd: "/work/tree" });
+      assert.ok(reason, command);
+      if (recognized.includes(command)) assert.ok(reason.includes("not verified"), `${command}: ${reason}`);
+    }
+  }
+});
 
 test("allows the commands that the rules allow", () => {
   for (const command of allowed) assert.equal(bash(command), undefined, command);
