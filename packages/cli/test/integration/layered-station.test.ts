@@ -85,7 +85,7 @@ function start(role: string, order: string, script: string, lane?: string) {
   } finally {
     db.close();
   }
-  return started(role, order, `${script}\nsay Done.\\nOUTCOME: done`);
+  return started(role, order, `${script}\nsay Done.\\nCOMMIT: test: update ${order} fixtures\\nOUTCOME: done`);
 }
 
 async function run(role: string, order: string, script: string, lane?: string) {

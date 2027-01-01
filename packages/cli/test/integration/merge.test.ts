@@ -20,7 +20,7 @@ test("a passed order lands as the branch's own commits, and the worktree and bra
 
   assert.deepEqual(order("clean"), { state: "merged", reason: null, merged_commit: tip }, mergeLog("clean"));
   assert.equal(head("main"), tip);
-  assert.equal(git(repo, "log", "-2", "--format=%s", "main"), "add clean-b\nadd clean-a");
+  assert.equal(git(repo, "log", "-2", "--format=%s", "main"), "test: add clean-b\ntest: add clean-a");
   assert.ok(!existsSync(worktree("clean")) && !hasBranch("clean"));
   // The proof of the second task's attempt stands, so nothing ran again.
   assert.doesNotMatch(mergeLog("clean"), /running fixed/);
@@ -37,7 +37,7 @@ test("a moved target is rebased onto, and the new head is proved and lands", opt
   const landed = head("main");
   assert.notEqual(landed, before);
   assert.deepEqual(order("moved"), { state: "merged", reason: null, merged_commit: landed }, mergeLog("moved"));
-  assert.equal(git(repo, "log", "-2", "--format=%s", "main"), "add moved-a\nmain: elsewhere");
+  assert.equal(git(repo, "log", "-2", "--format=%s", "main"), "test: add moved-a\nmain: elsewhere");
   assert.deepEqual(proofs("moved", landed), [{ name: "fixed", passed: 1 }]);
 });
 
@@ -49,7 +49,7 @@ test("a target that moves while the checks run is rebased onto again", options, 
 
   assert.equal(order("again").state, "merged", mergeLog("again"));
   assert.equal(order("again").merged_commit, head("main"));
-  assert.equal(git(repo, "log", "-3", "--format=%s", "main"), "add again-a\nmoved\nmain: sooner");
+  assert.equal(git(repo, "log", "-3", "--format=%s", "main"), "test: add again-a\nmoved\nmain: sooner");
   assert.equal(mergeLog("again").match(/running fixed/g)!.length, 2);
 });
 

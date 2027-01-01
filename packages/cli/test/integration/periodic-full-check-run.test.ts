@@ -90,7 +90,7 @@ async function ready(slug: string, { lane, script = `write ${slug}-file yes\n` }
     });
     db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
   });
-  await attempt(lane ? "integration" : "implementer", slug, `${script}say Did it.\\nOUTCOME: done`);
+  await attempt(lane ? "integration" : "implementer", slug, `${script}say Did it.\\nCOMMIT: test: add ${slug}-file\\nOUTCOME: done`);
 }
 
 async function merge(slug: string) {
@@ -171,7 +171,7 @@ test("a no-op, a failed merge and a landing on a feature branch do not count", l
     db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, 's1')").run(orderId, requestId);
   });
   const main = mainHead();
-  await attempt("integration", "slice", "write slice-file yes\nsay Did it.\\nOUTCOME: done");
+  await attempt("integration", "slice", "write slice-file yes\nsay Did it.\\nCOMMIT: test: add slice-file\\nOUTCOME: done");
   await attempt("reviewer", "slice", "stub reviewer:\nsay OUTCOME: approve");
   await merge("slice");
 

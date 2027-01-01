@@ -58,9 +58,9 @@ export function commitOnMain(file: string, text: string) {
   git(repo, "commit", "-q", "-m", `main: ${file}`);
 }
 
-/** Runs one stub worker to its end. It writes a file and commits it under the subject `add <file>`. */
+/** Runs one stub worker to its end. It writes a file and commits it under the subject `test: add <file>`. */
 export async function task(slug: string, file: string, text = "yes", role = "implementer", then = "") {
-  const { terminal } = started(role, slug, `write ${file} ${text}\n${then}say Did it.\\nCOMMIT: add ${file}\\nOUTCOME: done`);
+  const { terminal } = started(role, slug, `write ${file} ${text}\n${then}say Did it.\\nCOMMIT: test: add ${file}\\nOUTCOME: done`);
   await finished(terminal);
   await hc.rm(terminal);
 }
@@ -88,7 +88,7 @@ export function refused(slug: string, reason: RegExp) {
 export const rosterOrder = (slug: string) =>
   JSON.parse(churn(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug);
 
-export const brief = (file: string) => `Do it.\n\nstub:\nwrite ${file} yes\nsay Did it.\\nOUTCOME: done`;
+export const brief = (file: string) => `Do it.\n\nstub:\nwrite ${file} yes\nsay Did it.\\nCOMMIT: test: add ${file}\\nOUTCOME: done`;
 export const toolNames = (body: string): string[] => JSON.parse(body).tools.map((t: { function: { name: string } }) => t.function.name);
 
 export const firstTask = (file: string): Call[] => [["add_task", { role: "implementer", brief: brief(file) }], ["start_attempt", { task: 1 }]];

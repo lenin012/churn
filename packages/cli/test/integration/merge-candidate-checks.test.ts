@@ -117,7 +117,7 @@ async function attempt(role: string, slug: string, script: string) {
 /** A reviewed work order whose branch declares `checks`, has `files`, and declares `lanes`. */
 async function standalone(slug: string, checks?: Checks, files: string[] = [], lanes?: string) {
   commitChecks(repo, placeholders);
-  await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
+  await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nCOMMIT: test: add ${slug}-file\\nOUTCOME: done`);
   for (const file of files) {
     mkdirSync(join(worktree(slug), file, ".."), { recursive: true });
     writeFileSync(join(worktree(slug), file), "yes\n");
@@ -290,7 +290,7 @@ test("a removed check still runs as the target declares it", limit, async () => 
   // No stage runs it, so it cannot be required.
   const lint: Checks = { ...placeholders, lint: { run: placeholder("lint"), required: false } };
   commitChecks(repo, placeholders);
-  await attempt("implementer", "removed", "write removed-file yes\nsay Did it.\\nOUTCOME: done");
+  await attempt("implementer", "removed", "write removed-file yes\nsay Did it.\\nCOMMIT: test: add removed-file\\nOUTCOME: done");
   // The target gains the check after the branch began, and the branch then declares the others only.
   commitChecks(repo, lint);
   git(worktree("removed"), "rebase", "-q", "main");

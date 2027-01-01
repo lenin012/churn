@@ -106,7 +106,7 @@ const sha256 = (path: string) => createHash("sha256").update(readFileSync(path))
 
 /** Runs an attempt of a stub worker that reports done, and waits for its wrapper to end. */
 async function run(role: string, order: string, script: string) {
-  const attempt = started(role, order, `${script}\nsay Done.\\nOUTCOME: done`);
+  const attempt = started(role, order, `${script}\nsay Done.\\nCOMMIT: test: update ${order} fixtures\\nOUTCOME: done`);
   return { ...attempt, done: await finished(attempt.terminal) };
 }
 
@@ -691,7 +691,7 @@ test("a verifier's tests wait in the test line, and only its typecheck is a proo
     db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(orderId);
     const ahead = joinLine(db, { orderId, repo, pid: process.pid });
     const release = join(root, "line-worker-release");
-    const { terminal, runDir } = started("verifier", "verified", `status working\nwait ${release}\nwrite a.txt a\nchurn check\nsay Done.\\nOUTCOME: done`);
+    const { terminal, runDir } = started("verifier", "verified", `status working\nwait ${release}\nwrite a.txt a\nchurn check\nsay Done.\\nCOMMIT: test: add a.txt\\nOUTCOME: done`);
     const record = json(runDir, "attempt.json");
     writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, harness: "claude-code", commandCheckInMinutes: 0.005 }));
     writeFileSync(release, "");

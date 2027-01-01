@@ -125,7 +125,7 @@ async function reviewed(
     // Without its input the order is worked by hand: no attempt's end wakes the foreman, and a failed merge blocks it.
     db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
   });
-  await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
+  await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nCOMMIT: test: add ${slug}-file\\nOUTCOME: done`);
   branch?.();
   await attempt("reviewer", slug, "stub reviewer:\nsay OUTCOME: approve");
   clearLedger();

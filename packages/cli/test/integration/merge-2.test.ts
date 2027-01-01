@@ -167,7 +167,7 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
   let fixed: any;
   try {
     model.scripts.knot = (prompt): Call[] => {
-      if (prompt.includes("a new work order")) return work(1, "branch", "change shared");
+      if (prompt.includes("a new work order")) return work(1, "branch", "test: change shared");
       if (prompt.includes("Event: the merge failed")) return work(2, "both", "keep both changes");
       // The first worker has ended: the target changes the same line before the merge.
       if (!moved) {
@@ -194,7 +194,7 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
   assert.match(readFileSync(join(run_dir, "brief.md"), "utf8"), /## Resolve the conflict first[\s\S]*\n- shared\n/);
   assert.equal(order("knot").merged_commit, head("main"));
   assert.equal(head("main^"), moved);
-  assert.match(git(repo, "log", "-1", "--format=%b", "main"), /^- change shared$/m);
+  assert.match(git(repo, "log", "-1", "--format=%b", "main"), /^- test: change shared$/m);
   assert.equal(git(repo, "show", "main:shared"), "both");
 });
 

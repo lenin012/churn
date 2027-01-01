@@ -60,7 +60,7 @@ function merging() {
 
 /** A work order with one passed task, merged by the owner. Returns what the merge ran and logged. */
 async function landed(slug: string, file: string, edit?: (worktree: string) => void) {
-  const { terminal } = started("implementer", slug, `write ${file} x\nsay Did it.\\nOUTCOME: done`);
+  const { terminal } = started("implementer", slug, `write ${file} x\nsay Did it.\\nCOMMIT: test: add ${file}\\nOUTCOME: done`);
   await finished(terminal);
   const worktree = `${repo}.churn-${slug}`;
   edit?.(worktree);
