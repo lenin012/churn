@@ -1,0 +1,3 @@
+Plan only the `fix now` findings, in numbered, self-contained steps. For each step name the files to change and, separately, the files only to read, each with the functions, types or named sections that matter in it. A line range may be added to such a name, but never replaces it. If you looked somewhere and ruled it out, say where and why in one or two lines. Say how to check each step. Keep each step within the adopter's declared lane and implementer limits.
+
+The first step writes the findings report at the adopter's report location, or names a suitable location if there is no convention. It holds all the findings, says which are fixed now, and gives ready-to-submit request text for each larger one, marked as not submitted.
