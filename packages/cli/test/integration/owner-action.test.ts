@@ -51,7 +51,7 @@ async function attempt(role: string, slug: string, script: string) {
 }
 /** An implementer that writes each file. */
 const implement = (slug: string, ...names: string[]) =>
-  attempt("implementer", slug, `${names.map((name) => `write ${name} ${slug}\n`).join("")}say Did it.\\nOUTCOME: done`);
+  attempt("implementer", slug, `${names.map((name) => `write ${name} ${slug}\n`).join("")}say Did it.\\nCOMMIT: feat: add ${names.join(" and ")}\\nOUTCOME: done`);
 
 async function ownerMerge(slug: string) {
   const result = churn(["merge", `t/${slug}`]);
@@ -238,13 +238,13 @@ test("a reviewed change is sent back, revised, reviewed again and stops again", 
 
     model.scripts.sent = (prompt) => {
       if (prompt.includes("Event: the owner sent the change back")) {
-        return delegate(5, "implementer", "Revise.\n\nstub:\nwrite revised yes\nsay OUTCOME: done");
+        return delegate(5, "implementer", "Revise.\n\nstub:\nwrite revised yes\nsay COMMIT: fix: revise the change\\nOUTCOME: done");
       }
       if (prompt.includes("sent/implementer/3 of task")) {
         return delegate(6, "reviewer", "Review.\n\nstub reviewer:\nsay OUTCOME: changes_requested");
       }
       if (prompt.includes("sent/reviewer/3 of task")) {
-        return delegate(7, "implementer", "Fix.\n\nstub:\nwrite revised-again yes\nsay OUTCOME: done");
+        return delegate(7, "implementer", "Fix.\n\nstub:\nwrite revised-again yes\nsay COMMIT: fix: address the revision review\\nOUTCOME: done");
       }
       return prompt.includes("sent/implementer/4 of task")
         ? delegate(8, "reviewer", "Review.\n\nstub reviewer:\nsay OUTCOME: approve")
@@ -271,6 +271,7 @@ test("a reviewed change is sent back, revised, reviewed again and stops again", 
     assert.equal(git(repo, "rev-parse", "main"), main);
 
     await worked("sent", 8);
+    assert.equal(git(worktree("sent"), "log", "-1", "--format=%s"), "fix: address the revision review");
     const briefOf = (attemptId: string) =>
       readFileSync(join(rows("SELECT run_dir FROM attempts WHERE attempt_id = ?", attemptId)[0]!.run_dir as string, "brief.md"), "utf8");
     const revision = briefOf("sent/implementer/3");
@@ -316,7 +317,7 @@ test("a block for want of any check is the owner's merge, with no path, and can 
     settle("unproved");
     model.scripts.unproved = (prompt) =>
       prompt.includes("Event: the owner sent the change back")
-        ? delegate(2, "implementer", "Revise.\n\nstub:\nwrite revised-unproved yes\nsay OUTCOME: done")
+        ? delegate(2, "implementer", "Revise.\n\nstub:\nwrite revised-unproved yes\nsay COMMIT: fix: revise the unproved change\\nOUTCOME: done")
         : [];
     const main = git(repo, "rev-parse", "main");
     const sent = say("unproved", "Add one more file.");

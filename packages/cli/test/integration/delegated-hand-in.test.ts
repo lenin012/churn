@@ -290,7 +290,7 @@ function landing(script: string, approved: () => void) {
     ["start_attempt", { task: ++tasks }],
   ];
   return (prompt: string): Call[] => {
-    if (prompt.includes("a new work order")) return run("implementer", `${script}\nchurn check\nsay Did it.\\nOUTCOME: done`);
+    if (prompt.includes("a new work order")) return run("implementer", `${script}\nchurn check\nsay Did it.\\nCOMMIT: feat: deliver the requested change\\nOUTCOME: done`);
     if (prompt.includes("(implementer) ended.")) return run("reviewer", "say OUTCOME: approve");
     if (!prompt.includes("The review approved the change.")) return [];
     approved();

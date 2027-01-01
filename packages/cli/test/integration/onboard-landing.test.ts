@@ -87,7 +87,7 @@ test("an ordinary order lands through the new home", { timeout: TEST_LIMIT_MS },
   model.scripts.scratch = (prompt) =>
     prompt.includes("a new work order")
       ? [
-          ["add_task", { role: "implementer", brief: "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done" }],
+          ["add_task", { role: "implementer", brief: "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nCOMMIT: fix: add the fixed marker\\nOUTCOME: done" }],
           ["start_attempt", { task: 1 }],
         ]
       : [];

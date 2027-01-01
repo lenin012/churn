@@ -528,7 +528,7 @@ async function run(args: string[], env: Record<string, string> = {}) {
 /** A work order on the source whose branch adds the key, after `change` to its worktree. Returns its head. */
 async function candidate(slug: string, change: (tree: string) => void = () => {}, records?: string): Promise<string> {
   const brief = join(root, `${slug}.md`);
-  writeFileSync(brief, `# Work on ${slug}\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done\n`);
+  writeFileSync(brief, `# Work on ${slug}\n\nstub:\nwrite fixed yes\nsay Did it.\\nCOMMIT: fix: add the fixed marker\\nOUTCOME: done\n`);
   const started = await run(["start", "implementer", "--brief", brief, "--order", slug]);
   assert.equal(started.status, 0, started.stderr);
   await finished(JSON.parse(started.stdout).terminal);

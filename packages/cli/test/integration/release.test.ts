@@ -75,7 +75,7 @@ test("a queued start of a released order happens", { timeout: 120_000 }, async (
   const { orderId: first } = make("rel-queue-first");
   const { orderId, eventId } = make("rel-queued");
   leadWait(orderId, first);
-  const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
+  const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nCOMMIT: fix: add the fixed marker\\nOUTCOME: done";
   withDb((db) => addTask(db, orderId, { role: "implementer", brief, checks: [] }));
   const claimed = withDb((db) =>
     claimTask(db, {
@@ -549,7 +549,7 @@ test("the lead sees the order that a hold lasts until, once, and cannot clear th
 const options = { timeout: TEST_LIMIT_MS };
 
 /** A brief whose stub worker does this and reports done. */
-const work = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;
+const work = (subject: string, ...lines: string[]) => `Do it.\n\nstub:\n${[...lines, `say Did it.\\nCOMMIT: ${subject}\\nOUTCOME: done`].join("\n")}`;
 const startOne = (brief: string): Call[] => [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]];
 const rows = (sql: string, orderId: string) =>
   withDb((db) => db.prepare(sql).all(orderId).map((row) => ({ ...row }))) as any[];
@@ -591,7 +591,7 @@ async function reconcileProject() {
 
 test("an unstarted held order is started by nothing, and once by its release", options, async () => {
   model.scripts["hold-unstarted"] = (prompt) =>
-    prompt.includes("a new work order") ? startOne(work("write fixed yes")) : [];
+    prompt.includes("a new work order") ? startOne(work("fix: add the fixed marker", "write fixed yes")) : [];
   const { orderId } = make("hold-unstarted");
   hold(orderId, "hold-unstarted");
 
@@ -613,7 +613,7 @@ test("an unstarted held order is started by nothing, and once by its release", o
 test("a running attempt is stopped uncounted, keeps its files, and resumes once", options, async () => {
   const gate = join(root, "hold-running.gate");
   model.scripts["hold-running"] = (prompt) =>
-    prompt.includes("a new work order") ? startOne(work("write kept yes", `wait ${gate}`, "write fixed yes")) : [];
+    prompt.includes("a new work order") ? startOne(work("fix: add the fixed marker", "write kept yes", `wait ${gate}`, "write fixed yes")) : [];
   const { orderId } = make("hold-running");
   assert.equal(churn(["wake", orderId]).status, 0);
   const kept = join(`${repo}.churn-hold-running`, "kept");
@@ -637,7 +637,7 @@ test("a running attempt is stopped uncounted, keeps its files, and resumes once"
 
 test("a manual order resumes without its old events reaching the foreman", options, async () => {
   const gate = join(root, "hold-manual.gate");
-  const brief = textFile("hold-manual.brief", `# Work\n\n${work("write kept yes", `wait ${gate}`)}\n`);
+  const brief = textFile("hold-manual.brief", `# Work\n\n${work("feat: retain the marker", "write kept yes", `wait ${gate}`)}\n`);
   const run = () => churn(["start", "implementer", "--brief", brief, "--order", "hold-manual"]);
   const orderId = "t/hold-manual";
   assert.equal(run().status, 0);
@@ -703,7 +703,7 @@ test("a hold that wins while the foreman starts a task queues it, and it starts 
   model.scripts["hold-deciding"] = (prompt) => {
     if (!prompt.includes("a new work order")) return [];
     withDb((db) => holdOrder(db, orderId, "ann"));
-    return startOne(work("write fixed yes"));
+    return startOne(work("fix: add the fixed marker", "write fixed yes"));
   };
   assert.equal(churn(["wake", orderId]).status, 0);
   await until(() => queuedOf(orderId) === 1 && !waking(orderId), "the start to be queued");
@@ -717,7 +717,7 @@ test("a hold that wins while the foreman starts a task queues it, and it starts 
 
 test("a hold between the claim and the launch leaves no terminal, and release starts the task", options, async () => {
   model.scripts["hold-claimed"] = (prompt) =>
-    prompt.includes("a new work order") ? startOne(work("write fixed yes")) : [];
+    prompt.includes("a new work order") ? startOne(work("fix: add the fixed marker", "write fixed yes")) : [];
   const { orderId } = make("hold-claimed");
   // A terminal that holds the name of the worker's, so that the wake waits before it launches.
   const blocker = await hc.run({ name: "hold-claimed-implementer", cwd: root, labels: {}, command: { argv: ["sleep", "600"] }, env: {} });
@@ -741,7 +741,7 @@ test("a hold that wins over a merge decision defers the merge until the release"
   const { orderId } = make("hold-merging");
   let held = false;
   model.scripts["hold-merging"] = (prompt) => {
-    if (prompt.includes("a new work order")) return startOne(work("write fixed yes", "write hold-merged yes"));
+    if (prompt.includes("a new work order")) return startOne(work("fix: add the merge markers", "write fixed yes", "write hold-merged yes"));
     if (!held) {
       held = true;
       withDb((db) => holdOrder(db, orderId, "ann"));

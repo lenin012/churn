@@ -325,7 +325,7 @@ async function ready(slug: string) {
     });
     db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
   });
-  const { terminal } = startAttempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
+  const { terminal } = startAttempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nCOMMIT: feat: add ${slug}-file\\nOUTCOME: done`);
   await finished(terminal);
 }
 
