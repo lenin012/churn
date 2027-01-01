@@ -14,8 +14,10 @@ test("migration preserves old merge rows and their line places", () => {
   const old = new DatabaseSync(path);
   try {
     old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL)");
-    for (const migration of migrations.slice(0, -1)) old.exec(migration);
-    old.prepare("INSERT INTO schema_version VALUES (?)").run(migrations.length - 1);
+    const mergeMigration = migrations.findIndex((migration) => migration.includes("CREATE TABLE merges_new"));
+    assert.notEqual(mergeMigration, -1);
+    for (const migration of migrations.slice(0, mergeMigration)) old.exec(migration);
+    old.prepare("INSERT INTO schema_version VALUES (?)").run(mergeMigration);
     const id = createOrder(old, { factory: "test", repo: root, slug: "old", title: "old", goal: "goal", direct: true, definitionHash: "hash" }).orderId;
     const foreman = createOrder(old, { factory: "test", repo: root, slug: "foreman", title: "foreman", goal: "goal", direct: true, definitionHash: "hash" }).orderId;
     old.prepare("INSERT INTO merges VALUES (?, ?, ?, ?, ?, ?, ?)").run(id, 123, "then", "checking", "owner", "started", 1);
