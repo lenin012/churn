@@ -11,6 +11,7 @@ import { featureOf, isStopped, lock, openDb, orderOfAttempt, unfinishedAttempts 
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
 import { takeTurn } from "./test-line.ts";
+import { TAIL_BYTES } from "./codex-check-progress.ts";
 
 const TAIL_LINES = 20;
 
@@ -72,6 +73,26 @@ export async function forwardCheckOutput<T>(run: () => Promise<T>, send: (chunk:
   try { return await run(); } finally {
     for (const [i, stream] of streams.entries()) stream.write = writes[i]!;
   }
+}
+
+export function boundedCheckOutput(send: (chunk: Buffer, done: () => void) => void) {
+  let busy = false;
+  let pending = Buffer.alloc(0);
+  const flush = () => {
+    if (busy || !pending.length) return;
+    const chunk = pending;
+    pending = Buffer.alloc(0);
+    busy = true;
+    try { send(chunk, () => { busy = false; flush(); }); } catch { busy = false; }
+  };
+  return (chunk: Buffer) => {
+    pending = Buffer.from(chunk.length >= TAIL_BYTES ? chunk.subarray(-TAIL_BYTES) : Buffer.concat([pending, chunk]).subarray(-TAIL_BYTES));
+    flush();
+  };
+}
+
+export function reportMutation(result: { mutationReason?: string }) {
+  if (result.mutationReason) console.log(result.mutationReason);
 }
 
 export async function check(name?: string, files: string[] = []): Promise<void> {
@@ -176,9 +197,9 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
         } : turn?.onStart, checkIn,
       });
       const results = record.harness === "codex" && process.connected && process.send
-        ? await forwardCheckOutput(run, (chunk) => {
-          try { process.send!({ type: "check-output", data: chunk.toString("base64") }, () => {}); } catch { /* Progress is advisory. */ }
-        })
+        ? await forwardCheckOutput(run, boundedCheckOutput((chunk, done) => {
+          process.send!({ type: "check-output", data: chunk.toString("base64") }, done);
+        }))
         : await run();
       return { picked, results };
       });
@@ -195,6 +216,9 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       }
       const failed = results.find((result) => !result.passed);
       if (!failed) continue;
+      if (record.harness === "codex" && process.connected && "mutationReason" in failed && typeof failed.mutationReason === "string") {
+        reportMutation({ mutationReason: failed.mutationReason });
+      }
       // The whole output would fill the worker's context; the log has it all.
       const output = excerpt(failed.logPath, TAIL_LINES);
       if (output) console.log(output);

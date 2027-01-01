@@ -4,7 +4,7 @@ import type { ChildProcess } from "node:child_process";
 import { test } from "node:test";
 import { serve } from "../../src/codex-worker-actions.ts";
 import { RESPONSE_MS, TAIL_BYTES } from "../../src/codex-check-progress.ts";
-import { forwardCheckOutput } from "../../src/check.ts";
+import { boundedCheckOutput, forwardCheckOutput, reportMutation } from "../../src/check.ts";
 
 function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => void) {
   let time = 0;
@@ -46,25 +46,28 @@ test("the response deadline is independent of the configured interval", () => {
 test("bounded progress, arbitration, output tail and eventual verdict share one run", () => {
   const s = setup();
   s.call(1);
+  const child = s.children[0]!;
+  child.emit("message", { type: "check-current", name: "typecheck" });
   s.call(2, { check: "unit" });
-  assert.match(s.text(2)!, /neither queued nor started/);
+  assert.match(s.text(2)!, /typecheck is active.*neither queued nor started/);
   s.advance(RESPONSE_MS);
   assert.match(s.text(1)!, /preparing or waiting.*neither a verdict nor a proof/s);
-  const child = s.children[0]!;
   child.emit("message", { type: "check-current", name: "unit" });
   child.emit("message", { type: "check-executing" });
-  child.emit("message", { type: "check-output", data: Buffer.from("x".repeat(TAIL_BYTES + 100)).toString("base64") });
+  child.emit("message", { type: "check-output", data: Buffer.from("x".repeat(TAIL_BYTES + 100) + "old-end").toString("base64") });
   s.call(3);
   s.advance(RESPONSE_MS);
   assert.match(s.text(3)!, /unit: executing/);
   assert.equal(s.text(3)!.includes("x".repeat(TAIL_BYTES + 1)), false);
+  assert.match(s.text(3)!, /old-end/);
   assert.doesNotMatch(s.text(3)!, /files completed/);
   child.emit("message", { type: "check-current", name: "rules" });
   child.emit("message", { type: "check-files-completed", count: 2 });
-  child.emit("message", { type: "check-output", data: Buffer.from("...").toString("base64") });
+  child.emit("message", { type: "check-output", data: Buffer.from("...new-end").toString("base64") });
   s.call(4);
   s.advance(RESPONSE_MS);
   assert.match(s.text(4)!, /rules: preparing or waiting.*2 files completed/s);
+  assert.match(s.text(4)!, /\.\.\.new-end/);
   assert.doesNotMatch(s.text(4)!, /xxxx/);
   child.stdout.emit("data", Buffer.from("passed"));
   s.finish();
@@ -106,11 +109,43 @@ test("cancellation holds the active slot until the child closes", () => {
   s.call(1);
   s.server.receive(JSON.stringify({ method: "notifications/cancelled", params: { requestId: 1 } }));
   s.call(2);
-  assert.match(s.text(2)!, /neither queued nor started/);
+  assert.match(s.text(2)!, /neither queued nor started.*cancelled child exits/);
   assert.equal(s.children.length, 1);
   s.finish();
   s.call(3);
   assert.equal(s.children.length, 2);
+});
+
+test("cancelling a completed progress request does not cancel its shared check", () => {
+  const s = setup();
+  s.call(1); s.advance(RESPONSE_MS); s.call(2);
+  let killed = false;
+  s.children[0]!.kill = () => { killed = true; };
+  s.server.receive(JSON.stringify({ method: "notifications/cancelled", params: { requestId: 1 } }));
+  assert.equal(killed, false);
+  s.finish();
+  assert.match(s.text(2)!, /Verdict is current/);
+});
+
+test("producer keeps only a bounded pending output tail under backpressure", () => {
+  const sent: string[] = [];
+  const callbacks: (() => void)[] = [];
+  const output = boundedCheckOutput((chunk, done) => { sent.push(chunk.toString()); callbacks.push(done); });
+  output(Buffer.from("first"));
+  output(Buffer.from("old".repeat(TAIL_BYTES)));
+  output(Buffer.from("newest"));
+  assert.deepEqual(sent, ["first"]);
+  callbacks.shift()!();
+  assert.equal(sent[1]!.length, TAIL_BYTES);
+  assert.match(sent[1]!, /newest$/);
+});
+
+test("a tracked-file mutation is included in verdict diagnostics", () => {
+  const original = console.log;
+  const messages: string[] = [];
+  console.log = (message) => { messages.push(message); };
+  try { reportMutation({ mutationReason: "Check changed tracked files" }); } finally { console.log = original; }
+  assert.deepEqual(messages, ["Check changed tracked files"]);
 });
 
 test("fast verdict and freshness for attached and completed calls", () => {

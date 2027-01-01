@@ -171,6 +171,8 @@ function deadline(invocation: Invocation, id: unknown, args: unknown) {
   invocation.timers.set(id, setTimer(() => {
     invocation.timers.delete(id);
     if (!invocation.waiting.delete(id)) return;
+    running.delete(id);
+    invocation.ids.delete(id);
     invocation.owed = true;
     result(id, invocation.progress.render(now(), args), false);
   }, RESPONSE_MS));
@@ -186,7 +188,8 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
     const args = commandOf(params.name, params.arguments, worktree);
     const key = params.name === "churn_check" ? JSON.stringify(args) : undefined;
     if (key && active && (active.key !== key || active.invocation.cancelled)) {
-      result(id, `Check ${active.invocation.progress.name ?? active.invocation.description} is active. The requested check was neither queued nor started; retry after collecting the original verdict.`, true);
+      const retry = active.invocation.cancelled ? "the cancelled child exits" : "collecting the original verdict";
+      result(id, `Check ${active.invocation.progress.name ?? active.invocation.description} is active. The requested check was neither queued nor started; retry after ${retry}.`, true);
       return;
     }
     const start = () => {
@@ -206,6 +209,8 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
       initialTimer = setTimer(() => {
         if (!invocation || !invocation.waiting.delete(id)) return;
         invocation.timers.delete(id);
+        running.delete(id);
+        invocation.ids.delete(id);
         invocation.owed = true;
         result(id, progress.render(now(), params.arguments), false);
       }, RESPONSE_MS);
@@ -310,8 +315,10 @@ function receive(line: string) {
   }
 }
 function disconnect() {
-  for (const invocation of running.values()) invocation.child.kill("SIGTERM");
-  for (const invocation of running.values()) clearDeadlines(invocation);
+  const invocations = new Set(running.values());
+  if (active) invocations.add(active.invocation);
+  for (const invocation of invocations) invocation.child.kill("SIGTERM");
+  for (const invocation of invocations) clearDeadlines(invocation);
   running.clear();
 }
 if (!options) {
