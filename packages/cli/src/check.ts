@@ -14,6 +14,16 @@ import { takeTurn } from "./test-line.ts";
 
 const TAIL_LINES = 20;
 
+export class CheckedTree {
+  private tree: string | undefined;
+  private uncertain = false;
+  add(tree: string, before?: string, after?: string) {
+    if (before !== tree || after !== tree || (this.tree !== undefined && this.tree !== tree)) this.uncertain = true;
+    this.tree = tree;
+  }
+  value() { return this.uncertain ? undefined : this.tree; }
+}
+
 export async function check(name?: string, files: string[] = []): Promise<void> {
   const { CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: checkEnv } = process.env;
   if (!runDir || !checkEnv) throw new Error("`churn check` works only inside an attempt");
@@ -40,6 +50,11 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
   // Two calls at once would run the same check twice.
   const unlock = lock(join(runDir, "check.lock"));
   let turn: Awaited<ReturnType<typeof takeTurn>> | undefined;
+  const checkedTree = new CheckedTree();
+  let completed = false;
+  const observe = () => {
+    try { return filesTree(record.worktree, runDir); } catch { return undefined; }
+  };
   try {
     // Before anything runs, so that the attempt's end has the selection even when this call is cut off.
     if (name !== undefined && checks[0]!.runFiles && !changedOnly) {
@@ -113,10 +128,15 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
             }
           },
         } : undefined;
+      const before = record.harness === "codex" ? observe() : undefined;
       const results = await passOrRun(db, record.id, check, {
         worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: true,
         onStart: turn?.onStart, checkIn,
       });
+      if (record.harness === "codex") {
+        const after = observe();
+        checkedTree.add(tree, before, after);
+      }
       if (record.layered) {
         await turn?.release();
         turn = undefined;
@@ -138,7 +158,14 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       process.exitCode = 1;
       break;
     }
+    completed = true;
   } finally {
+    if (record.harness === "codex" && process.connected && process.send) {
+      await new Promise<void>((resolve) => {
+        try { process.send!({ type: "checked-tree", tree: completed ? checkedTree.value() : undefined }, () => resolve()); }
+        catch { resolve(); }
+      });
+    }
     await turn?.release();
     unlock();
     db.close();

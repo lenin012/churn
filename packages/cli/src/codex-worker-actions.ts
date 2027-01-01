@@ -4,7 +4,73 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import { actionTools, codexCheckEnvFile, type HookRules } from "@churn/agents";
+import { filesTree } from "./checks.ts";
+
+type Verdict = { output: string; isError: boolean; tree?: string };
+type Pending = { verdict?: Verdict; dropped: boolean; attachments: Map<unknown, string | undefined> };
+
+export function attachRunning<T extends { waiting: Set<unknown>; ids: Set<unknown> }>(
+  invocation: T, id: unknown, running: Map<unknown, T>,
+) {
+  invocation.waiting.add(id);
+  invocation.ids.add(id);
+  running.set(id, invocation);
+}
+
+/** Repeat calls share a running invocation, but completed results are retained only for the tree they checked. */
+export class CheckVerdicts {
+  private pending = new Map<string, Pending>();
+  private observe: () => string | undefined;
+  constructor(observe: () => string | undefined) { this.observe = observe; }
+  private tree() { try { return this.observe(); } catch { return undefined; } }
+  attach(key: string, id: unknown): { kind: "start" | "wait" | "result"; pending: Pending; verdict?: Verdict } {
+    let pending = this.pending.get(key);
+    let dropped = false;
+    if (pending?.verdict) {
+      const current = this.tree();
+      if (pending.verdict.tree && current && pending.verdict.tree !== current) {
+        this.pending.delete(key);
+        pending = undefined;
+        dropped = true;
+      } else {
+        this.pending.delete(key);
+        return { kind: "result", pending, verdict: this.describe(pending, pending.verdict, current) };
+      }
+    }
+    if (pending) {
+      pending.attachments.set(id, this.tree());
+      return { kind: "wait", pending };
+    }
+    pending = { dropped, attachments: new Map() };
+    this.pending.set(key, pending);
+    return { kind: "start", pending };
+  }
+  finish(key: string, pending: Pending, verdict: Verdict, ids: unknown[], owed: boolean): Map<unknown, Verdict> {
+    const answers = new Map<unknown, Verdict>();
+    for (const id of ids) answers.set(id, this.describe(pending, verdict, this.tree(), pending.attachments.get(id), pending.attachments.has(id)));
+    if (this.pending.get(key) === pending) {
+      if (owed && ids.length === 0) pending.verdict = verdict;
+      else this.pending.delete(key);
+    }
+    return answers;
+  }
+  remove(key: string, pending: Pending) { if (this.pending.get(key) === pending) this.pending.delete(key); }
+  private describe(pending: Pending, verdict: Verdict, current?: string, attached?: string, repeat = false): Verdict {
+    const { tree } = verdict;
+    let freshness = "Freshness unknown.";
+    if (tree && current && (!repeat || attached !== undefined)) {
+      if (current === tree && (!repeat || attached === tree)) freshness = "Verdict is current.";
+      else {
+        freshness = "This verdict is stale because the check ran on the files before the edit. Call `churn_check` again for a fresh run.";
+      }
+    }
+    return { ...verdict, output: `${pending.dropped ? "The earlier verdict was dropped because the files changed.\n" : ""}${verdict.output}\nChecked tree: ${tree ?? "unknown or mixed"}. ${freshness}` };
+  }
+}
+
+function serve() {
 
 const [churn, runDir] = process.argv.slice(2) as [string, string];
 const read = (name: string) => JSON.parse(readFileSync(join(runDir, name), "utf8"));
@@ -64,9 +130,12 @@ type Invocation = {
   chunks: Buffer[];
   owed: boolean;
   result?: { output: string; isError: boolean };
+  pending?: Pending;
+  tree?: string;
 };
 const running = new Map<unknown, Invocation>();
 const checks = new Map<string, Invocation>();
+const verdicts = new CheckVerdicts(() => filesTree(read("attempt.json").worktree, runDir));
 const result = (id: unknown, output: string, isError: boolean) =>
   answer({ id, result: { content: [{ type: "text", text: output }], isError } });
 
@@ -75,15 +144,16 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
     const { worktree } = read("attempt.json");
     const args = commandOf(params.name, params.arguments, worktree);
     const key = params.name === "churn_check" ? JSON.stringify(args) : undefined;
-    const existing = key === undefined ? undefined : checks.get(key);
-    if (existing) {
-      if (existing.result) {
-        result(id, existing.result.output, existing.result.isError);
-        checks.delete(key!);
-      } else {
-        existing.waiting.add(id);
-        existing.ids.add(id);
-        running.set(id, existing);
+    const selected = key === undefined ? undefined : verdicts.attach(key, id);
+    if (selected?.kind === "result") {
+      checks.delete(key!);
+      result(id, selected.verdict!.output, selected.verdict!.isError);
+      return;
+    }
+    if (selected?.kind === "wait") {
+      const existing = checks.get(key!);
+      if (existing) {
+        attachRunning(existing, id, running);
       }
       return;
     }
@@ -94,11 +164,16 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
       CHURN_CHECK_ENV: readFileSync(codexCheckEnvFile(runDir), "utf8"),
     };
     const child = spawn(churn, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe", ...(key ? ["ipc" as const] : [])] });
-    const invocation: Invocation = { child, waiting: new Set([id]), ids: new Set([id]), chunks: [], owed: false };
+    const invocation: Invocation = { child, waiting: new Set([id]), ids: new Set([id]), chunks: [], owed: false, pending: selected?.pending };
+    if (key) checks.set(key, invocation);
     running.set(id, invocation);
     for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk) => invocation.chunks.push(chunk));
     child.on("error", () => invocation.chunks.push(Buffer.from("churn could not be run")));
     child.on("message", (message: any) => {
+      if (message?.type === "checked-tree") {
+        invocation.tree = typeof message.tree === "string" ? message.tree : undefined;
+        return;
+      }
       if (message?.type !== "check-in" || typeof message.name !== "string" || typeof message.elapsedMs !== "number") return;
       const next = invocation.waiting.values().next();
       if (next.done) return;
@@ -109,7 +184,13 @@ function call(id: unknown, params: { name?: unknown; arguments?: unknown }) {
     });
     child.on("close", (code) => {
       const output = Buffer.concat(invocation.chunks).toString();
-      for (const waiting of invocation.waiting) result(waiting, output, code !== 0);
+      const answers = key && invocation.pending
+        ? verdicts.finish(key, invocation.pending, { output, isError: code !== 0, tree: invocation.tree }, [...invocation.waiting], invocation.owed)
+        : undefined;
+      for (const waiting of invocation.waiting) {
+        const verdict = answers?.get(waiting);
+        result(waiting, verdict?.output ?? output, verdict?.isError ?? code !== 0);
+      }
       for (const request of invocation.ids) running.delete(request);
       if (key && checks.get(key) === invocation) {
         if (invocation.owed && invocation.waiting.size === 0) invocation.result = { output, isError: code !== 0 };
@@ -133,7 +214,10 @@ lines.on("line", (line) => {
   if (method === "notifications/cancelled") {
     const invocation = running.get(params?.requestId);
     if (invocation) {
-      for (const [key, check] of checks) if (check === invocation) checks.delete(key);
+      for (const [key, check] of checks) if (check === invocation) {
+        checks.delete(key);
+        if (invocation.pending) verdicts.remove(key, invocation.pending);
+      }
       invocation.child.kill("SIGTERM");
       for (const request of invocation.waiting) {
         if (request !== params?.requestId) result(request, "Check cancelled.", true);
@@ -163,3 +247,6 @@ lines.on("close", () => {
   for (const invocation of running.values()) invocation.child.kill("SIGTERM");
   running.clear();
 });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) serve();
