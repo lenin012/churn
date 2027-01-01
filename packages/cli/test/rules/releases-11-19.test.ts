@@ -130,8 +130,13 @@ const { prepareRelease } = await import("../../src/release-prepare.ts");
 const { mainOf, readSelection, releasesDir, runtimeDir, schemaOf, selectionFile, writeSelection } =
   await import("../../src/release-state.ts");
 const { backupDir, opens, restoreDatabase, rollBack, take } = await import("../../src/release-switch.ts");
-const { update } = await import("../../src/release-update.ts");
+const { update: updateRuntime } = await import("../../src/release-update.ts");
 const { dbDirs } = await import("../../src/state.ts");
+
+const update = (options: Parameters<typeof updateRuntime>[0]) => updateRuntime(options, async (_source, rev) => {
+  assert.equal(rev, commit);
+  return { name: "unversioned", commit, annotation: null };
+});
 
 const release = (id: string, schema: string[]) => ({ id, commit: `commit-of-${id}`, schema });
 const taken = (id: string, schema: string[]) => ({ ...release(id, schema), takenAt: "2026-01-01T00:00:00.000Z" });

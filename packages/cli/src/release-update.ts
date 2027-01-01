@@ -38,13 +38,13 @@ async function back(top: string, restore: boolean) {
   console.log("Git history and work stay in place.");
 }
 
-export async function forward(top: string, rev?: string, preview = false, ops = { prepareRelease, take, assertQuiet }) {
+export async function forward(top: string, rev?: string, preview = false, ops = { prepareRelease, take, assertQuiet }, candidateOf = updateCandidate) {
   const selection = readSelection(top);
   if (selection?.restoring) {
     throw new Error("a rollback has not finished; run `churn update --rollback --restore-backup` first");
   }
   const source = sourceOf(selection);
-  const candidateInfo = await updateCandidate(source, rev);
+  const candidateInfo = await candidateOf(source, rev);
   const { commit, name, annotation } = candidateInfo;
   console.log(`candidate ${name} ${commit}`);
   if (annotation) console.log(annotation);
@@ -67,14 +67,14 @@ export async function forward(top: string, rev?: string, preview = false, ops = 
   console.log(`left ${selection?.current.commit ?? "the source checkout"}, took ${commit}`);
 }
 
-export async function update({ commit, rollback = false, restoreBackup = false, preview = false }: UpdateOptions) {
+export async function update({ commit, rollback = false, restoreBackup = false, preview = false }: UpdateOptions, candidateOf = updateCandidate) {
   const top = resolve(statePaths(process.env).top);
   const before = selectionText(top);
   try {
     const mark = MARKS.find((name) => process.env[name] !== undefined);
     if (mark) throw new Error(`\`churn update\` is the owner's: run it in a terminal of your own (${mark} is set)`);
     if (preview && (rollback || restoreBackup)) throw new Error("--preview cannot be used with --rollback or --restore-backup");
-    await (rollback ? back(top, restoreBackup) : forward(top, commit, preview));
+    await (rollback ? back(top, restoreBackup) : forward(top, commit, preview, undefined, candidateOf));
   } catch (error) {
     if (selectionText(top) !== before) throw error;
     throw new Error(`${(error as Error).message}\nThe runtime release is unchanged`);
