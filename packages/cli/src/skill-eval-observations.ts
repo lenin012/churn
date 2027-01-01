@@ -142,7 +142,9 @@ export async function observeSkillUse(
         sawRecord = true;
         for (const block of blocks) {
           if (entry.type === "assistant" && block?.type === "tool_use" && typeof block.id === "string") {
-            calls.set(block.id, block.name === "Skill" && block.input?.skill === candidate.name);
+            // The launcher delivers skills in a directory named "plugin", which Claude Code uses as their prefix.
+            calls.set(block.id, block.name === "Skill" &&
+              [candidate.name, `plugin:${candidate.name}`].includes(block.input?.skill));
           } else if (entry.type === "user" && block?.type === "tool_result" && calls.has(block.tool_use_id)) {
             if (calls.get(block.tool_use_id) && block.is_error !== true && !entry.toolDenialKind) used = true;
             calls.delete(block.tool_use_id);

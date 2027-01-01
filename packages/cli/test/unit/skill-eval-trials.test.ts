@@ -463,6 +463,12 @@ test("skill use requires structured successful activity for the candidate", asyn
     assert.equal(await observe("claude-code", [claudeCall("another"), claudeResult()]), "not_used");
     assert.equal(await observe("claude-code", [{ type: "assistant", message: { content: [{ type: "text", text: candidate.name }] } }]), "not_used");
     assert.equal(await observe("claude-code", [claudeCall(candidate.name)]), "unknown");
+    const qualified = `plugin:${candidate.name}`;
+    assert.equal(await observe("claude-code", [claudeCall(qualified), claudeResult()]), "used");
+    assert.equal(await observe("claude-code", [claudeCall(`other:${candidate.name}`), claudeResult()]), "not_used");
+    assert.equal(await observe("claude-code", [claudeCall(qualified), claudeResult(true)]), "not_used");
+    assert.equal(await observe("claude-code", [claudeCall(qualified), { ...claudeResult(), toolDenialKind: "permission-rule" }]), "not_used");
+    assert.equal(await observe("claude-code", [claudeCall(qualified)]), "unknown");
     assert.equal(await observe("codex", [codexCall(`cat ${candidate.deliveredPath}`), codexResult(0)]), "used");
     assert.equal(await observe("codex", [codexCall(`cat '${candidate.deliveredPath}'`), codexResult(1)]), "not_used");
     assert.equal(await observe("codex", [codexCall("cat /run/skills/another/SKILL.md"), codexResult(0)]), "not_used");
