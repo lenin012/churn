@@ -1,7 +1,11 @@
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { statePaths } from "@churn/journal";
-import { loadScenarios, previewSkillDelivery, resolveSkillEvalInput } from "./skill-eval-input.ts";
+import { declaredChecks } from "@churn/definition";
+import { loadScenarios, parseScenarios, previewSkillDelivery, resolveSkillEvalInput, saveScenarios } from "./skill-eval-input.ts";
+import { runIsolatedRole } from "./isolated-role-run.ts";
+import { resolveCommit } from "./release-prepare.ts";
+import { assertOwnerSwitches } from "./worker-harness.ts";
 
 export interface SkillEvalArgs {
   skill: string;
@@ -83,4 +87,58 @@ export function renderSkillEvalPreview(preview: Awaited<ReturnType<typeof previe
     lines.push(`Planned: ${preview.trials} trials; ${preview.reviews} review opportunities.`);
   }
   return lines.join("\n");
+}
+
+/** Generate one scenario set after the owner explicitly requests a single planner run. */
+export async function writeSkillEvalScenarios(args: SkillEvalArgs, boundaries: {
+  preview?: typeof previewSkillEval;
+  owner?: typeof assertOwnerSwitches;
+  commit?: typeof resolveCommit;
+  run?: typeof runIsolatedRole;
+  save?: typeof saveScenarios;
+  load?: typeof loadScenarios;
+  print?: (line: string) => void;
+  state?: string;
+} = {}): Promise<string> {
+  (boundaries.owner ?? assertOwnerSwitches)();
+  if (!args.writeScenarios || args.yes || args.scenarios < 2 || !Number.isSafeInteger(args.scenarios))
+    throw new Error("scenario generation requires --write-scenarios and at least two scenarios");
+  const preview = await (boundaries.preview ?? previewSkillEval)(args, { state: boundaries.state });
+  if (preview.scenarios !== undefined) throw new Error("a scenario set already exists");
+  const { input } = preview;
+  const planner = input.factory.definition.roles.planner;
+  if (!planner) throw new Error("no planner role is defined");
+  const role = structuredClone(planner);
+  role.permissions.access = "read";
+  const commit = await (boundaries.commit ?? resolveCommit)(input.repo);
+  const print = boundaries.print ?? console.log;
+  print(`${renderSkillEvalPreview(preview)}\nPlanned: one read-only planner run; no trials or reviews.`);
+  const brief = [
+    `Create ${args.scenarios} repository-specific evaluation scenarios for this skill.`,
+    "Use exactly one control and at least one fits scenario. Examine the repository to make fits tasks specific.",
+    "Return a JSON object in your report summary, keyed by slug IDs. Each value has title (one line), brief (string), kind (fits or control), and checks (array of declared check names, possibly empty). Optional commit must be a full commit ID. No other fields.",
+    `Declared checks: ${Object.keys(declaredChecks(input.factory.definition)).join(", ") || "none"}.`,
+    "Candidate SKILL.md:", input.candidate.files["SKILL.md"]!,
+    "Finish with OUTCOME: done.",
+  ].join("\n\n");
+  const data = await (boundaries.run ?? runIsolatedRole)({ factory: input.factory, repo: input.repo, commit, role, brief,
+    consume: async (result) => {
+      if (result.result !== "reported" || result.summary.outcome !== "done" || !result.summary.summary)
+        throw new Error("scenario planner did not report a completed set");
+      const value: unknown = JSON.parse(result.summary.summary);
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid generated scenario set");
+      return value as Record<string, unknown>;
+    },
+  });
+  const parsed = parseScenarios(data, declaredChecks(input.factory.definition), () => "", (id) => id);
+  if (parsed.length !== args.scenarios || parsed.filter((scenario) => scenario.kind === "control").length !== 1)
+    throw new Error("generated scenarios must have the requested count and exactly one control");
+  const state = boundaries.state ?? statePaths(process.env, input.factory.definition.id).root;
+  const path = await (boundaries.save ?? saveScenarios)(state, args.skill, input.repo, input.factory.definition, data);
+  const scenarios = await (boundaries.load ?? loadScenarios)(state, args.skill, input.repo, input.factory.definition);
+  if (!scenarios) throw new Error("saved scenario set is unavailable");
+  const trials = scenarios.length * 2 * args.repeats;
+  if (!Number.isSafeInteger(trials)) throw new Error("trial count exceeds the safe integer limit");
+  print(`${renderSkillEvalPreview({ ...preview, scenarios, trials, reviews: input.role.permissions.access === "write" ? trials : 0 })}\nEditable scenarios: ${path}`);
+  return path;
 }

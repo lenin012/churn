@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseSkillEvalArgs, previewSkillEval, renderSkillEvalPreview } from "../../src/skill-eval.ts";
+import { parseSkillEvalArgs, previewSkillEval, renderSkillEvalPreview, writeSkillEvalScenarios } from "../../src/skill-eval.ts";
 import type { Scenario, resolveSkillEvalInput } from "../../src/skill-eval-input.ts";
 
 test("skill-eval parses defaults and its exact options", () => {
@@ -14,6 +14,41 @@ test("skill-eval parses defaults and its exact options", () => {
   });
   assert.equal(parseSkillEvalArgs(["skill", "--repo", "repo", "--write-scenarios", "--scenarios", "2"]).writeScenarios, true);
   assert.equal(parseSkillEvalArgs(["skill", "--repo", "repo", "--yes", "--scenarios", "1"]).scenarios, 1);
+});
+
+test("generation runs one read-only planner and publishes only a valid requested set", async () => {
+  const args = parseSkillEvalArgs(["skill", "--repo", "/repo", "--write-scenarios", "--scenarios", "2"]);
+  const role = { name: "planner", permissions: { access: "write" } };
+  const input = { repo: "/repo", factory: { definition: { id: "test", roles: { planner: role }, checks: {} } },
+    candidate: { name: "sample", files: { "SKILL.md": "candidate text" } }, placement: "outside", recipients: [],
+    role: { permissions: { access: "write" } } } as unknown as Awaited<ReturnType<typeof resolveSkillEvalInput>>;
+  const preview = { input, delivery: [], scenarios: undefined, trials: 0, reviews: 0 };
+  const data = { fit: { title: "Fit", brief: "Task", kind: "fits", checks: [] },
+    control: { title: "Control", brief: "Other", kind: "control", checks: [] } };
+  const scenarios = Object.entries(data).map(([id, row]) => ({ ...row, id, commit: "a".repeat(40), checks: {} })) as Scenario[];
+  const output: string[] = [];
+  let launches = 0;
+  let saves = 0;
+  const boundaries = {
+    state: "/state", owner: () => {}, preview: async () => preview,
+    commit: async () => "a".repeat(40), print: (line: string) => output.push(line),
+    run: (async (options) => {
+      launches++;
+      assert.match(output[0]!, /one read-only planner run/);
+      assert.equal(options.role.permissions.access, "read");
+      assert.match(options.brief, /candidate text/);
+      return options.consume({ result: "reported", summary: { outcome: "done", summary: JSON.stringify(data) } } as never, {} as never);
+    }) as typeof import("../../src/isolated-role-run.ts").runIsolatedRole,
+    save: async () => { saves++; return "/state/scenarios.json"; }, load: async () => scenarios,
+  };
+  assert.equal(await writeSkillEvalScenarios(args, boundaries), "/state/scenarios.json");
+  assert.equal(launches, 1);
+  assert.equal(saves, 1);
+  assert.match(output[1]!, /fit: Fit/);
+  assert.match(output[1]!, /Editable scenarios: \/state\/scenarios.json/);
+  await assert.rejects(writeSkillEvalScenarios(args, { ...boundaries, preview: async () => ({ ...preview, scenarios }) }), /already exists/);
+  await assert.rejects(writeSkillEvalScenarios({ ...args, scenarios: 3 }, boundaries), /requested count/);
+  assert.equal(saves, 1);
 });
 
 test("skill-eval refuses malformed arguments and conflicting consent", () => {
