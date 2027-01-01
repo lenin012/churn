@@ -250,6 +250,17 @@ git -C "$REPO" tag before-factory
    ```
    Add `--external` for text that you did not write, such as text that a model wrote or changed. Every draft of it waits for your **Hand in**. `churn curate list --json` shows the curator's questions and drafts. Answer with `churn curate answer <request id> --text-file <file>`, and hand in a waiting draft with `churn curate hand-in <request id>`. A factory with lanes never hands in a draft by itself: Hand in takes the lane that the draft proposes, or the one that you give with `--lane <id>`. For the lanes of this repository's factory, see [Ask for a lane](#ask-for-a-lane).
 
+   You can also import an entry from a committed backlog. For example, in this repository:
+   ```sh
+   churn curate backlog list
+   churn curate backlog import product:other-sources-of-work
+   ```
+   Both commands default to `docs/plan/BACKLOG.md`; use `--file <path>` for another literal repository-relative path. Each invocation reads the main checkout's committed HEAD offline, ignoring uncommitted edits. Import resolves the reference again at its own invocation, so a change committed after `list` can change what it selects or make it unavailable.
+
+   The backlog uses `##` section headings, optional `###` grouping headings, and numbered entries such as `1. **Title.** Description`, with optional indented continuation lines. Introductions and sections without entries are allowed. References have the form `<section-slug>:<title-slug>`: lowercase the section heading and bold title, replace each run of characters outside ASCII `a`–`z` and `0`–`9` with a hyphen, then trim leading and trailing hyphens. Inline Markdown contributes its text and punctuation to that rule. Empty components and duplicate references are rejected.
+
+   Import stores the exact entry Markdown alongside its immutable source path, reference and full commit ID as an external request. It starts the usual curator, which may use its configured model and credentials. Every resulting draft waits for your explicit Hand in.
+
    Or run `churn driver "$REPO"`, a Claude Code session in the main checkout that does these steps with you: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
 
 ## 2. How work lands

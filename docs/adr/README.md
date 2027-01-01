@@ -177,7 +177,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0043](0043-the-outbox-holds-outward-events.md) | The outbox holds the factory's outward events | accepted |
 | [0044](0044-a-key-makes-a-command-run-once.md) | A key makes a command run once | accepted |
 | [0045](0045-a-worker-deletes-a-file-with-sf-rm.md) | A worker with write access deletes a file with `churn rm` | accepted |
-| [0046](0046-external-requests-wait-for-hand-in.md) | An external request waits for Hand in | accepted |
+| [0046](0046-external-requests-wait-for-hand-in.md) | An external request waits for Hand in | accepted; CLI entry point changed in part by [0131](0131-import-requests-from-committed-backlogs.md) (proposed) |
 | [0047](0047-the-project-driver-runs-in-hc.md) | The project driver runs in a kept hc terminal | accepted |
 | [0048](0048-named-tests-at-the-station-full-checks-at-merge.md) | A worker runs its own test files, and the merge runs every check | accepted |
 | [0049](0049-a-review-approves-each-change.md) | A change lands only after a review approves it | proposed |
@@ -261,6 +261,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0127](0127-role-subagent-model.md) | A role may declare a default model for Claude Code sub-agents | proposed |
 | [0129](0129-record-driver-session-usage.md) | Record Claude Code driver sessions and report their usage separately | proposed |
 | [0130](0130-driver-mcp.md) | Bind the driver MCP server to one project | proposed |
+| [0131](0131-import-requests-from-committed-backlogs.md) | Import requests from committed backlogs | proposed |
 | [0128](0128-store-agent-feedback-with-attempts.md) | Store optional agent feedback separately and show it in the production report | proposed |
 | [0134](0134-codex-check-progress.md) | Codex check calls return bounded progress and collect one verdict | proposed |
 | [0133](0133-version-runtime-releases.md) | Version runtime releases and carry their notes in tags | proposed |
