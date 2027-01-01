@@ -1,11 +1,10 @@
 // The rules landing-01 to landing-15 of docs/rules-catalogue.md: which order may land, and which checks prove it. The
 // real merge runs on a repository that is kept in memory, and its checks are stand-ins.
-import { live, newPid } from "./no-process.ts";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join, matchesGlob } from "node:path";
 import { PassThrough } from "node:stream";
@@ -17,6 +16,8 @@ type Files = Record<string, string>;
 type Changes = Record<string, string | null>;
 
 const sha = (text: string) => createHash("sha1").update(text).digest("hex");
+const realGit = childProcess.execFileSync.bind(childProcess);
+const { live, newPid } = await import("./no-process.ts");
 
 /** One repository, with a worktree of the order's branch at `worktree`, and what the merge did to it. */
 class Repository {
@@ -31,6 +32,16 @@ class Repository {
   ran: { check: string; commit: string }[] = [];
   /** The commands that fail. */
   failing = new Set<string>();
+  real = false;
+  temporary = new Map<string, Files>();
+  useRealGit() {
+    const git = (...args: string[]) => realGit("git", ["-C", this.worktree, ...args], { encoding: "utf8" });
+    git("init", "-q");
+    git("add", "-A");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+    this.real = true;
+    return git;
+  }
   /** What happens at a moment of the merge. */
   on: { rebased?: () => void; checking?: () => void; pushing?: () => void; pushed?: () => void } = {};
 
@@ -93,8 +104,12 @@ class Repository {
   }
 
   /** What Git prints for the calls that the merge makes itself. */
-  git(args: string[]): string {
+  git(args: string[], options?: { env?: NodeJS.ProcessEnv; input?: string }): string {
     const [dir, command, ...rest] = args.slice(args.indexOf("-C") + 1) as [string, string, ...string[]];
+    if (this.real && (["update-index", "add", "read-tree", "write-tree"].includes(command) ||
+      (command === "ls-files" && rest.includes("--stage")))) {
+      return realGit("git", args, { ...options, encoding: "utf8" });
+    }
     const text = (path: string, files: Files, mark: string) =>
       path in files ? files[path]!.split("\n").map((line) => `${mark}${line}\n`).join("") : "";
     if (command === "ls-tree") {
@@ -108,14 +123,39 @@ class Repository {
       return all.find((content) => sha(content) === rest[1])!;
     }
     if (command === "cat-file" && rest[0] === "-e") return this.at(rest[1]!.replace("^{commit}", ""));
-    if (command === "rev-parse") return rest.includes("--show-toplevel") ? dir : join(dir, ".git");
+    if (command === "rev-parse") {
+      if (rest.includes("--show-toplevel")) return dir;
+      if (rest.includes("--git-common-dir")) return join(dir, ".git");
+      if (rest.at(-1)!.endsWith("^{tree}")) return this.real
+        ? realGit("git", ["-C", dir, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }) : this.at("HEAD");
+      return this.at(rest.at(-1)!);
+    }
     if (command === "hash-object") return "empty";
     if (command === "ls-files") {
+      if (rest.includes("--stage")) {
+        const files = this.temporary.get(options?.env?.GIT_INDEX_FILE ?? "") ?? this.files("HEAD");
+        return Object.entries(files).map(([path, content]) => `100644 ${sha(content)} 0\t${path}\0`).join("");
+      }
       const target = rest.find((arg) => arg.startsWith("--with-tree="))!.slice("--with-tree=".length);
       const patterns = rest.filter((_, i) => rest[i - 1] === "-x");
       return Object.keys({ ...this.files("HEAD"), ...this.files(target) })
         .filter((path) => patterns.some((pattern) => matchesGlob(path, pattern))).join("\0");
     }
+    if (command === "update-index") {
+      this.temporary.set(options!.env!.GIT_INDEX_FILE!, { ...this.files("HEAD") });
+      return "";
+    }
+    if (command === "add") {
+      const files = this.temporary.get(options?.env?.GIT_INDEX_FILE ?? "");
+      if (files && rest.includes("-u")) for (const path of Object.keys(files)) {
+        const file = join(dir, path);
+        if (existsSync(file)) files[path] = readFileSync(file, "utf8");
+        else delete files[path];
+      }
+      return "";
+    }
+    if (command === "read-tree") return "";
+    if (command === "write-tree") return this.at("HEAD");
     if (command === "diff") {
       const target = rest.find((arg) => arg.endsWith("...HEAD"))!.slice(0, -"...HEAD".length);
       const [from, to] = [this.files(this.base(target, "HEAD")), this.files("HEAD")];
@@ -167,9 +207,9 @@ Object.assign(childProcess, {
     file === "sh" ? repository.shell(args, options.cwd) : refusing.spawn(file, args, options),
   execFile: (file: string, args: string[], ...rest: any[]) =>
     file === "git" ? rest.at(-1)(null, { stdout: repository.git(args) }) : refusing.execFile(file, args, ...rest),
-  execFileSync(file: string, args: string[], options?: { encoding?: string }) {
+  execFileSync(file: string, args: string[], options?: { encoding?: string; env?: NodeJS.ProcessEnv; input?: string }) {
     if (file !== "git" || args.includes("worktree")) return refusing.execFileSync(file, args, options);
-    const text = repository.git(args);
+    const text = repository.git(args, options);
     return options?.encoding ? text : Buffer.from(text);
   },
 });
@@ -487,7 +527,6 @@ test("landing-04: the commit that lands is the rebased one that the checks ran o
 });
 
 const disturbances: [what: string, disturb: (git: Repository) => void][] = [
-  ["gets a commit", (git) => git.commit("churn/a", { "late.txt": "l" })],
   ["gets uncommitted changes", (git) => (git.dirty = true)],
 ];
 for (const [what, disturb] of disturbances) {
@@ -503,6 +542,58 @@ for (const [what, disturb] of disturbances) {
     assert.deepEqual([git.rebases, git.ran.length, failures()], [1, 1, []]);
   });
 }
+
+test("landing-04: a commit made during a check cannot receive its proof", async (t) => {
+  const { git, all, work, merge, stopped } = landing(t, unit);
+  work(["unit"]);
+  const [tip, head] = [git.at("main"), git.at("HEAD")];
+  git.on.checking = () => git.commit("churn/a", {});
+  await merge();
+  stopped(/^merge: the check input could not be verified/, tip);
+  assert.deepEqual(all("SELECT name FROM proofs WHERE commit_sha = ?", head), []);
+  assert.deepEqual(all("SELECT name FROM gate_runs WHERE commit_sha = ?", head), []);
+});
+
+test("landing-04: a mutating check stops the gate before recording its result", async (t) => {
+  const { git, all, work, merge, stopped } = landing(t, { checks: { first: {}, rewrite: {}, last: {} } }, {
+    change: { "z.txt": "z", "b.txt": "b", "a.txt": "a", "f.txt": "f", "e.txt": "e", "d.txt": "d", "c.txt": "c" },
+  });
+  work(["first", "rewrite", "last"]);
+  git.useRealGit();
+  const [tip, head] = [git.at("main"), git.at("HEAD")];
+  git.failing.add("rewrite");
+  git.on.checking = () => {
+    if (git.ran.at(-1)!.check === "rewrite") for (const path of ["z.txt", "f.txt", "e.txt", "d.txt", "c.txt", "b.txt", "a.txt"]) {
+      write(join(git.worktree, path), "changed");
+    }
+  };
+  await merge();
+  stopped(/^merge: Check "rewrite" changed tracked files \("a.txt", "b.txt", "c.txt", "d.txt", "e.txt", and 2 more\)\./, tip);
+  assert.deepEqual(git.ran.map(({ check }) => check), ["first", "rewrite"]);
+  assert.deepEqual(all("SELECT name FROM proofs WHERE commit_sha = ?", head).map(({ name }) => name), ["first"]);
+  assert.deepEqual(all("SELECT name FROM gate_runs WHERE commit_sha = ?", head).map(({ name }) => name), ["first"]);
+});
+
+test("landing-10: the owner's changed-check gate refuses a mutating named-file invocation", async (t) => {
+  const before = { checks: { suite: {} } };
+  const after = { checks: { suite: someFiles("suite", "cases/*.txt"), last: {} } };
+  const { git, all, work, merge, stopped } = landing(t, before, {
+    change: { [factoryFile]: factoryYaml(after), "cases/a.txt": "a" },
+  });
+  work();
+  git.useRealGit();
+  const [tip, head] = [git.at("main"), git.at("HEAD")];
+  git.on.checking = () => {
+    if (git.ran.at(-1)!.check.startsWith("suite-files")) write(join(git.worktree, "cases/a.txt"), "changed");
+  };
+  await merge("owner");
+  stopped(/^merge: Check "suite" changed tracked files \("cases\/a.txt"\)/, tip);
+  const proofs = all("SELECT name FROM proofs WHERE commit_sha = ?", head).map(({ name }) => name);
+  assert.ok(proofs.includes("suite"));
+  assert.ok(!proofs.includes(fileProof("suite", "cases/a.txt")));
+  assert.ok(!all("SELECT name FROM gate_runs WHERE commit_sha = ?", head)
+    .some(({ name }) => name === fileProof("suite", "cases/a.txt")));
+});
 
 test("landing-04: a target that ends at another commit than the proved one is no landing", async (t) => {
   const { git, work, merge, stopped } = landing(t, unit);

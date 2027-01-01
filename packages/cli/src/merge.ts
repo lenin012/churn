@@ -1,4 +1,5 @@
 // `churn merge`: lands a work order whose tasks have all passed, as the very commit that its checks passed on.
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -9,7 +10,7 @@ import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
 import {
   changedChecks, changedDeclarations, type Check, definitionAt, DefinitionRejected, firstFile, landingFiles, logName,
-  ownChecks, runCheck, withEvidence,
+  filesTree, guardedRunCheck, ownChecks, withEvidence,
 } from "./checks.ts";
 import {
   addMerge, addPendingLanding, addRuntimeWait, approvedOwnerGate, blockOrder, type Db, defaultLanding,
@@ -335,11 +336,29 @@ async function runAndRecord(
 ) {
   const names = files?.map((file) => fileProof(check.name, file)) ?? [check.name];
   const logPath = join(mergeLogs(paths, order, head), logName(check.name, files));
+  const runDir = mergeLogs(paths, order, head);
+  mkdirSync(runDir, { recursive: true });
+  const verified = () => {
+    try {
+      const git = (ref: string) => orderGit(["-C", worktree, "rev-parse", "--verify", ref], { encoding: "utf8" }).trim();
+      const tree = git(`${head}^{tree}`);
+      const index = orderGit(["-C", worktree, "write-tree"], { encoding: "utf8" }).trim();
+      return git("HEAD") === head && index === tree && filesTree(worktree, runDir) === tree;
+    } catch {
+      return false;
+    }
+  };
+  const verify = () => {
+    if (!verified()) throw new Error(`the check input could not be verified at ${head}: ${worktree}`);
+  };
+  verify();
   const listed = files ? ` with ${files.map((file) => JSON.stringify(file)).join(", ")}` : "";
   log(`running ${check.name} on ${head.slice(0, 7)}${listed}`);
   const header = files && `files ${JSON.stringify(files)}\n`;
   const startedAt = new Date().toISOString();
-  const proof = await runCheck(check, worktree, logPath, process.env, { files, header, onStart });
+  const proof = await guardedRunCheck(check, worktree, runDir, logPath, process.env, { files, header, onStart });
+  if ("mutationReason" in proof) throw new Error(proof.mutationReason);
+  verify();
   for (const name of names) {
     recordGateRun(db, order.orderId, name, head, startedAt);
     recordProof(db, newestAttempt(db, order.orderId), { name, commit: head, logPath, homeCommit, ...proof });
