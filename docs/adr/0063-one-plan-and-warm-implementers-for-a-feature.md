@@ -9,6 +9,7 @@
   - Of [0025](0025-no-daemon-tables-events-herdr-app.md): an attempt is no longer always a new session.
   - Of [0019](0019-roles-render-to-isolated-launches.md): a resumed tester-fixer gets its own system prompt, not the recorded one.
 - Superseded in part by [0113](0113-start-the-tester-fixer-cold.md) (proposed): the tester-fixer's resumption, and its own system prompt in a resumed session.
+- Superseded in part by [0152](0152-cap-implementer-resume-context.md) (proposed): when an implementer step resumes the session of the step before it.
 - Affected by [0091](0091-send-back-an-order-waiting-for-the-owners-merge.md) (proposed).
 
 ## Context

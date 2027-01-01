@@ -560,10 +560,10 @@ After a failed merge, the foreman may not merge again until a later event.
 - Tests: `packages/cli/test/integration/tools.test.ts`
 
 ### retries-15
-An implementer step of a standalone order or a one-order feature resumes the session before it only if that step succeeded in the same worktree, account, harness and definition and its size and minutes allow; every other attempt starts cold.
-- ADR: `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`
-- Code: `packages/cli/src/session.ts:27-84`
-- Tests: `packages/cli/test/integration/implementer-session.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/feature-single-order.test.ts`
+An implementer step of a standalone order or a one-order feature resumes the session before it only if that step succeeded in the same worktree, account, harness and definition and its size and minutes allow, and the last request of that step held fewer than 120,000 tokens; every other attempt starts cold.
+- ADR: `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`, `docs/adr/0152-cap-implementer-resume-context.md`
+- Code: `packages/cli/src/session.ts` (`unfit`, `chooseSession`)
+- Tests: `packages/cli/test/rules/retries-13-23.test.ts`, `packages/cli/test/integration/implementer-session.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/feature-single-order.test.ts`
 
 ### retries-16
 A task that proves something starts on the current target, unless its worktree is dirty or already holds a conflict; a conflict stays in the worktree for the worker, and a file that still holds a marker is not committed.

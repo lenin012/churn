@@ -195,7 +195,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |
 | [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `churn onboard` bootstraps a factory in a project home from a static starter | proposed |
 | [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |
-| [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer (0113 supersedes in part that the tester-fixer resumes the implementer's session; 0137 qualifies the single tester-fixer task rule) | proposed; superseded in part by [0137](0137-resume-orders-after-an-owner-reply.md) (proposed) |
+| [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer (0113 supersedes in part that the tester-fixer resumes the implementer's session; 0137 qualifies the single tester-fixer task rule; 0152 supersedes in part when an implementer step resumes) | proposed; superseded in part by [0137](0137-resume-orders-after-an-owner-reply.md) (proposed) and [0152](0152-cap-implementer-resume-context.md) (proposed) |
 | [0064](0064-record-attempt-usage-for-timing.md) | An attempt's usage is recorded for timing | proposed |
 | [0065](0065-a-read-only-local-dashboard.md) | A read-only local dashboard shows the floor | proposed |
 | [0066](0066-run-workspace-tasks-with-turborepo.md) | Turborepo runs the root workspace tasks, uncached | proposed |
@@ -278,3 +278,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0147](0147-preserve-owner-hold-intervals.md) | Preserve owner-hold intervals and their coverage for reporting | proposed |
 | [0141](0141-skill-evaluation.md) | The owner compares a skill with paired isolated worker trials | proposed |
 | [0150](0150-install-before-measuring-skill-evaluation-checks.md) | A skill evaluation installs before it measures checks, and records why a check did not run | proposed |
+| [0152](0152-cap-implementer-resume-context.md) | A Claude Code implementer starts cold when the step before it ended at 120,000 context tokens | proposed |
