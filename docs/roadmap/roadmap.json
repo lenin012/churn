@@ -68,29 +68,13 @@
   ],
   "items": [
     {
-      "id": "cost-fresh-session-on-model-change",
-      "title": "A step whose role names another model starts a fresh session",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "1 to 2 h",
-      "summary": "Running as `churn/preserve-claude-code-worker-cache-across`. A tester-fixer on Opus launched into an implementer's Sonnet session writes the whole context again: US$3.28 a run against US$1.88 in a fresh session.",
-      "detail": "Why it is here: 17 of 20 such launches in 96 hours rewrote their context, and `AGENTS.md` says a tester-fixer starts cold. Why this estimate: one launch decision and a regression test.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "cost-leaner-review-briefs",
       "title": "A reviewer's and a tester-fixer's brief carries less",
       "stage": "running",
       "theme": "product",
       "kind": "feature",
       "estimate": "2 to 4 h",
-      "summary": "Handed in as `churn/make-reviewer-and-tester-fixer-briefs-sm`, held until the session fix merges. At most 32 KiB of diff in a brief; the rest and the earlier reports as files in the run folder.",
+      "summary": "Running as `churn/make-reviewer-and-tester-fixer-briefs-sm`. At most 32 KiB of diff in a brief; the rest and the earlier reports as files in the run folder.",
       "detail": "Why it is here: these briefs are the two costliest things a worker reads, US$58 in 96 hours; the reviewer's median is 61 KB. Why this estimate: four slices and an ADR.",
       "sources": [
         {
@@ -117,12 +101,12 @@
     },
     {
       "id": "cost-implementer-context-limit",
-      "title": "An implementer starts a fresh session when its context has grown",
-      "stage": "evaluate",
+      "title": "An implementer starts a fresh session at 120,000 context tokens",
+      "stage": "running",
       "theme": "product",
-      "kind": "idea",
-      "estimate": "2 to 3 h, after a measurement",
-      "summary": "Not sent. 46% of an implementer's cost is re-reading its own context: a step costs US$0.66 as the first of a session and US$1.18 as the fourth.",
+      "kind": "fix",
+      "estimate": "2 to 3 h",
+      "summary": "Running as `churn/start-claude-code-implementers-fresh-at`. A later step costs US$0.94 resumed against US$0.72 fresh; at today's 34 resumed steps in 70 hours the saving is a few dollars a week.",
       "detail": "Why it is here: the cost of implementing dominates large orders. Why this estimate: a limit in the launch decision; first measure what a fresh step re-reads.",
       "sources": [
         {
@@ -134,11 +118,11 @@
     {
       "id": "cost-plan-names-failure-tests",
       "title": "The plan names a test for each new refusal or failure path",
-      "stage": "later",
+      "stage": "running",
       "theme": "product",
       "kind": "fix",
       "estimate": "1 h, and the owner's merge",
-      "summary": "Waits for the owner's merge, because it changes the planner's role file. 8 of 21 required findings from Claude Code reviews were a new failure path with no test.",
+      "summary": "Handed in as `churn/name-tests-for-refusal-and-failure-paths`; it waits for the brief order and then for the owner's merge, because it changes the planner's role file. 8 of 21 required findings from Claude Code reviews were a new failure path with no test.",
       "detail": "Why it is here: rework is 22% of spend and starts at review. Why this estimate: a line in the plan's format and in the reviewer's brief.",
       "sources": [
         {
