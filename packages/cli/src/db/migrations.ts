@@ -738,4 +738,12 @@ export const migrations = [
    );`,
   // Codex reasoning output is an optional subset of output tokens (ADR 0124); no backfill.
   `ALTER TABLE attempts ADD COLUMN reasoning_output_tokens INTEGER;`,
+  // Claude Code driver sessions observed by the project's SessionStart hook (ADR 0129).
+  `CREATE TABLE driver_sessions (
+     repo TEXT NOT NULL,
+     session_id TEXT NOT NULL,
+     started_at TEXT NOT NULL,
+     transcript_path TEXT NOT NULL,
+     PRIMARY KEY (repo, session_id)
+   );`,
 ];

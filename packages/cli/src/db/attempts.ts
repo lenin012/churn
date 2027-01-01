@@ -176,6 +176,20 @@ function setUsage(db: Db, attemptId: string, usage?: Usage) {
 }
 
 /** A curator run of a request, or a foreman run of a work order, that ended. */
+export type DriverSession = { repo: string; sessionId: string; startedAt: string; transcriptPath: string };
+
+export function recordDriverSession(db: Db, session: DriverSession) {
+  db.prepare(`INSERT INTO driver_sessions (repo, session_id, started_at, transcript_path) VALUES (?, ?, ?, ?)
+    ON CONFLICT (repo, session_id) DO UPDATE SET transcript_path = excluded.transcript_path`)
+    .run(session.repo, session.sessionId, session.startedAt, session.transcriptPath);
+}
+
+export function driverSessionsOf(db: Db, repo: string): DriverSession[] {
+  const rows = db.prepare(`SELECT repo, session_id AS sessionId, started_at AS startedAt, transcript_path AS transcriptPath
+    FROM driver_sessions WHERE repo = ? ORDER BY started_at, session_id`).all(repo) as unknown as DriverSession[];
+  return rows.map((row) => ({ ...row }));
+}
+
 export type PiRun = Omit<Usage, "refusedCalls" | "modelParts" | "lowerBound"> & {
   runId: string;
   startedAt: string;
