@@ -10,7 +10,8 @@ import type { AttemptRecord } from "./start.ts";
 
 /** New Codex workers are held from this share used. The meter is shared, so the rest is pi's (ADR 0118). */
 const HOLD_PERCENT = 95;
-const FRESH_MS = 5 * 60_000;
+export const CODEX_FRESH_MINUTES = 60;
+const FRESH_MS = CODEX_FRESH_MINUTES * 60_000;
 
 export type CodexVerdict =
   | { level: "open" | "slow" }

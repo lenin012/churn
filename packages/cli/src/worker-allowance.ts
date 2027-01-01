@@ -6,7 +6,7 @@ import type { AccountAllowance, AllowanceVerdict, FactoryDefinition } from "@chu
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import { evaluateAllowance, readAllowance, refreshAllowance } from "./allowance.ts";
-import { codexMeter, type CodexVerdict, evaluateCodexMeter } from "./codex-meter.ts";
+import { CODEX_FRESH_MINUTES, codexMeter, type CodexVerdict, evaluateCodexMeter } from "./codex-meter.ts";
 import {
   type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, runtimeWait, type StartAllowance,
   workerHarness,
@@ -24,7 +24,7 @@ function reasonOf(provider: "Claude" | "Codex", verdict: AllowanceVerdict | Code
   if ("windowMinutes" in verdict) {
     return `${state}: the ${verdict.windowMinutes}-minute window, which resets at ${verdict.until}`;
   }
-  if (!("window" in verdict)) return `${state}: there is no fresh, complete reading of it${slow}`;
+  if (!("window" in verdict)) return `${state}: there is no fresh, complete reading of it${slow}${provider === "Codex" && verdict.level === "slow" ? ` (fresh for ${CODEX_FRESH_MINUTES} minutes)` : ""}`;
   const { window, model, until } = verdict;
   const reset = until === null ? "whose reset time is unknown" : `which resets at ${until}`;
   return `${state}: the ${window}${model === null ? "" : ` ${model}`} window, ${reset}${slow}`;
