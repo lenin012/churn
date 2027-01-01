@@ -5,10 +5,32 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import type { UserConfig } from "@churn/contracts";
-import { observeChecks, observeRun, observeSkillUse, prepareReviewInput } from "../../src/skill-eval-observations.ts";
+import { observeChecks, observeReviewFindings, observeRun, observeSkillUse, prepareReviewInput } from "../../src/skill-eval-observations.ts";
 import type { observeRoleSettlement } from "../../src/attempt.ts";
 import { parseScenarios } from "../../src/skill-eval-input.ts";
 import type { guardedRunCheck } from "../../src/checks.ts";
+
+test("cold review finding counts require an available diff and a valid settled report", () => {
+  const review: Awaited<ReturnType<typeof observeRoleSettlement>> = {
+    result: "reported", feedback: undefined, commit: undefined, notStarted: undefined, direction: undefined,
+    summary: { result: "reported", outcome: "approve", findings: [], denied: [], changedLines: 0,
+      exitCode: 0, signal: null, startedAt: "", endedAt: "" },
+  };
+  assert.deepEqual(observeReviewFindings(true, review), { total: 0, required: 0 });
+  assert.equal(observeReviewFindings(false, review), null);
+  assert.equal(observeReviewFindings(true, undefined), null);
+  assert.equal(observeReviewFindings(true, { ...review, result: "not_started" }), null);
+  const finding = { id: "F1", file: "src/a.ts", startLine: 1, endLine: 1, kind: "wrong-behavior" as const,
+    required: true, text: "Wrong result", state: "open" as const };
+  assert.deepEqual(observeReviewFindings(true, { ...review, summary: { ...review.summary,
+    outcome: "changes_requested", findings: [finding, { ...finding, id: "F2", required: false }] } }),
+  { total: 2, required: 1 });
+  assert.equal(observeReviewFindings(true, { ...review, summary: { ...review.summary, findings: [finding] } }), null);
+  assert.equal(observeReviewFindings(true, { ...review, summary: { ...review.summary, findings: undefined } }), null);
+  assert.equal(observeReviewFindings(true, { ...review, summary: { ...review.summary, outcome: "needs_input" } }), null);
+  assert.equal(observeReviewFindings(true, { ...review, summary: { ...review.summary,
+    outcome: "changes_requested", findings: [{ ...finding, endLine: 0 }] } }), null);
+});
 
 test("cold review input is arm-neutral and captures the complete working result", async () => {
   const dir = await mkdtemp(join(tmpdir(), "review-fixture-"));

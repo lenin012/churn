@@ -10,6 +10,19 @@ import { partRuns, priceOf, type PriceCard, type RunTokens } from "./list-price.
 import type { Scenario } from "./skill-eval-input.ts";
 import { orderGit } from "./order-git.ts";
 import { fenced } from "./review.ts";
+import { checkFindings } from "./review-findings.ts";
+
+/** Count findings only when a cold review of an available diff settled with a valid verdict. */
+export function observeReviewFindings(
+  available: boolean, settled: Awaited<ReturnType<typeof observeRoleSettlement>> | undefined,
+): { total: number; required: number } | null {
+  const outcome = settled?.summary.outcome;
+  if (!available || settled?.result !== "reported" ||
+      (outcome !== "approve" && outcome !== "changes_requested" && outcome !== "too_large")) return null;
+  const checked = checkFindings(settled.summary.findings, [], outcome);
+  if ("problems" in checked) return null;
+  return { total: checked.findings.length, required: checked.findings.filter((finding) => finding.required).length };
+}
 
 /** A self-contained, read-only view for a fresh reviewer at the scenario's base commit. */
 export function prepareReviewInput(goal: string, checkout: string, base: string) {
