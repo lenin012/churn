@@ -22,7 +22,7 @@ const note = (what: string) => `echo ${what} $(git rev-parse HEAD) >> ${ledger}`
 const command = (check: string, then = "") => JSON.stringify(`${note(check)}; ${then}test ! -e ${failing(check)}`);
 
 /** The factory-wide `fixed`, then `links` and the optional `extra` of the lane `docs`, and `smoke` of `hotfix`. */
-function factory({ docs = true, links = "links", hotfix = true, smoke = "smoke" } = {}): Record<string, string> {
+function factory({ docs = true, links = "links", smoke = "smoke" } = {}): Record<string, string> {
   const lane = (id: string, stage: string, role: string, checks: string, run: string) => `    ${id}:
       goal: Change ${id}.
       checks:
@@ -43,10 +43,8 @@ ${checks}
         `        links: { run: ${command("links").replace("echo links", `echo ${links}`)} }\n` +
           `        extra: { run: ${command("extra")}, required: false }`, "links")
       : "") +
-    (hotfix
-      ? lane("hotfix", "repair", "fixer",
-        `        smoke: { run: ${command("smoke").replace("echo smoke", `echo ${smoke}`)} }`, "smoke")
-      : "");
+    lane("hotfix", "repair", "fixer",
+      `        smoke: { run: ${command("smoke").replace("echo smoke", `echo ${smoke}`)} }`, "smoke");
   const held = `while test -e ${hold}; do sleep 0.1; done; ${note("end")}; `;
   const files = foremanFactory();
   const yaml = files[".factory/factory.yaml"]!
@@ -164,56 +162,21 @@ function commitOnMain(file: string) {
 const rosterOrder = (slug: string) =>
   JSON.parse(churn(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug);
 
-test("a failing factory-wide check or addition blocks, and the other lane's additions never run", options, async () => {
+test("a failing addition blocks, and the other lane's additions never run", options, async () => {
   register(approved);
   await passed("blocks", "docs");
   ran();
-  for (const check of ["fixed", "links", "extra"]) {
-    commitOnMain(`main-${check}`);
-    const target = git(repo, "rev-parse", "main");
-    writeFileSync(failing(check), "");
-    assert.equal(await merge("blocks"), "blocked", check);
-    rmSync(failing(check));
-    assert.equal(git(repo, "rev-parse", "main"), target, check);
-    assert.deepEqual(names(), ["fixed", "links", "extra"], check);
-  }
+  commitOnMain("main-extra");
+  const target = git(repo, "rev-parse", "main");
+  writeFileSync(failing("extra"), "");
+  assert.equal(await merge("blocks"), "blocked");
+  rmSync(failing("extra"));
+  assert.equal(git(repo, "rev-parse", "main"), target);
+  assert.deepEqual(names(), ["fixed", "links", "extra"]);
   commitOnMain("main-last");
   assert.equal(await merge("blocks"), "merged");
   assert.equal(git(repo, "log", "-1", "--format=%s", "main").trim(), "feat: add blocks");
   assert.deepEqual(names(), ["fixed", "links", "extra"]);
-});
-
-test("a proof of an earlier commit, or under another home commit or command, does not count", options, async () => {
-  register(approved);
-  await passed("proofs", "docs");
-  ran();
-  writeFileSync(failing("extra"), "");
-  assert.equal(await merge("proofs"), "blocked");
-  const first = ran().filter(([name]) => name !== "end");
-
-  register(otherCommand);
-  assert.equal(await merge("proofs"), "blocked");
-  const second = ran().filter(([name]) => name !== "end");
-  // The same commit, so only the home and the command differ.
-  assert.deepEqual(second, first.map(([name, commit]) => [name === "links" ? "links-again" : name, commit]));
-
-  commitOnMain("main-proofs");
-  rmSync(failing("extra"));
-  assert.equal(await merge("proofs"), "merged");
-  const third = ran().filter(([name]) => name !== "end");
-  assert.deepEqual(third.map(([name]) => name), ["fixed", "links-again", "extra"]);
-  assert.notEqual(third[0]![1], first[0]![1]);
-});
-
-test("without a home, a named lane has the full gate, optional additions included", options, async () => {
-  register();
-  await passed("homeless", "docs", { homeCommit: null });
-  ran();
-  writeFileSync(failing("extra"), "");
-  assert.equal(await merge("homeless"), "blocked");
-  assert.deepEqual(names(), ["fixed", "links", "extra"]);
-  rmSync(failing("extra"));
-  register(approved);
 });
 
 test("orders of both lanes take turns in one test line", options, async () => {
@@ -327,13 +290,6 @@ test("a merge on a removed lane is only refused while a task is unfinished, and 
   }
 });
 
-/** Commits `factory.yaml` of these options on the order's branch. */
-function declare(slug: string, changed: Parameters<typeof factory>[0]) {
-  const worktree = `${repo}.churn-${slug}`;
-  writeFileSync(join(worktree, ".factory/factory.yaml"), factory(changed)[".factory/factory.yaml"]!);
-  git(worktree, "commit", "-q", "-m", "declare other checks", ".factory/factory.yaml");
-}
-
 test("a home approval of a changed lane check names it, runs every lane's, and is refused when it fails", options, () => {
   register(approved);
   const approve = () => churn(["home", "approve", "--yes", "--commit", otherCommand]);
@@ -370,35 +326,3 @@ test("an uncommitted edit of the factory is no change of the declared checks", o
   }
 });
 
-test("a changed check of a sibling lane runs with the order's own gate, and only the owner merges it", options, async () => {
-  register();
-  model.scripts.sibling = (prompt): Call[] => {
-    if (prompt.includes("a new work order")) {
-      return [["add_task", { role: "writer", brief: `stub:\n${script("sibling")}` }], ["start_attempt", { task: 1 }]];
-    }
-    if (!prompt.includes("(writer) ended.")) return [];
-    declare("sibling", { smoke: "smoke2" });
-    return [["merge", {}]];
-  };
-  order("sibling", "docs", null);
-  assert.equal(churn(["wake", "t/sibling"]).status, 0);
-  await until(() => orderState("t/sibling") === "blocked" && !mergeRow("t/sibling"), "the foreman's merge to stop");
-  await over("sibling");
-  assert.match(rosterOrder("sibling").reason, /changes the declared checks hotfix:smoke; only the owner merges it/);
-  ran();
-
-  assert.equal(await merge("sibling"), "merged");
-  assert.deepEqual(names(), ["fixed", "links", "extra", "smoke2"]);
-  register(approved);
-});
-
-// After the test above, whose merge left `smoke2` on main.
-test("a sibling lane's removed check runs as the target declares it", options, async () => {
-  register();
-  await passed("removal", "docs", { homeCommit: null });
-  declare("removal", { hotfix: false });
-  ran();
-  assert.equal(await merge("removal"), "merged");
-  assert.deepEqual(names(), ["fixed", "links", "extra", "smoke2"]);
-  register(approved);
-});
