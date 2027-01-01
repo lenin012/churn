@@ -3,7 +3,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type HookRules, judge, sandboxSettings, unknownRules } from "../../src/codex-hook.ts";
+import { type HookRules, canGitMove, judge, sandboxSettings, unknownRules } from "../../src/codex-hook.ts";
 import { fileDiffCommand } from "../../src/claude-code.ts";
 
 const rules: HookRules = {
@@ -476,6 +476,38 @@ function linked() {
   const run = (command: string) => judge(mine, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
   return { root, worktree, codex, run, mine };
 }
+
+test("git move requires the exact write grant and safe paths", () => {
+  const { root, worktree, mine } = linked();
+  const grant = { ...mine, allow: ["Bash(git mv *)"] };
+  const call = (command: string, overrides: Partial<HookRules> = {}) =>
+    judge({ ...grant, ...overrides }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
+  assert.equal(canGitMove(grant), true);
+  for (const command of ["git mv src/a.ts renamed.ts", "git mv -- src/a.ts renamed.ts", "git mv src/a.ts app"]) {
+    assert.equal(call(command), undefined, command);
+  }
+  for (const overrides of [{ allow: [] }, { allow: ["Bash(git *)"] }, { access: "read" as const }, { deny: ["Bash(git mv *)"] }]) {
+    assert.ok(call("git mv src/a.ts renamed.ts", overrides));
+  }
+  for (const command of ["git mv", "git mv src/a.ts", "git mv src/a.ts x y", "git mv -f src/a.ts x", "git mv -- src/a.ts -x", "git -C . mv src/a.ts x", "/usr/bin/git mv src/a.ts x", "GIT mv src/a.ts x", "git mv src/*.ts x", "git mv src/a.ts ../outside/x", "git mv missing x", "git mv src/a.ts missing/x", "git mv .git x", "git mv src/a.ts .codex/x", "git mv src/a.ts .env"]) {
+    assert.ok(call(command), command);
+  }
+  symlinkSync(join(root, "outside"), join(worktree, "out"));
+  symlinkSync(join(worktree, "src/a.ts"), join(worktree, "alias"));
+  assert.ok(call("git mv out/secret.txt x"));
+  assert.ok(call("git mv alias x"));
+  assert.ok(call("git mv src/a.ts x", { protected: [join(worktree, "src/a.ts")] }));
+  assert.ok(call("git mv src/a.ts app", { protected: [join(worktree, "app/a.ts")] }));
+  assert.ok(call("git mv src new", { protected: [join(worktree, "src/deep/b.ts")] }));
+  assert.ok(call("git mv src new", { protected: [join(worktree, "new/deep/b.ts")] }));
+  writeFileSync(join(worktree, "src/.env"), "");
+  assert.ok(call("git mv src new"));
+  for (const allow of [["Bash(git *)"], ["Bash(git mv *)"]]) {
+    for (const command of ["git commit", "git push", "git merge x", "git -c alias.x=commit x", "git reset --hard"]) {
+      assert.ok(call(command, { allow }), command);
+    }
+  }
+});
 
 test("follows links to a protected file", () => {
   const { worktree, codex, run } = linked();

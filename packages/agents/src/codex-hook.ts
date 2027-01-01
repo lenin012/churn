@@ -27,6 +27,9 @@ const claudeReadTools = new Set(["Read", "Grep", "Glob"]);
 
 export const isShellRule = (rule: string) => /^Bash\(.*\)$/s.test(rule);
 
+export const canGitMove = (rules: Pick<HookRules, "access" | "allow">) =>
+  rules.access === "write" && rules.allow.includes("Bash(git mv *)");
+
 /** The rules that Codex cannot enforce. */
 export function unknownRules(allow: string[], deny: string[]): string[] {
   return [
@@ -386,6 +389,44 @@ function gitPaths(cwd: string, word: string): string[] {
   return [resolve(cwd, word), reached(cwd, word)];
 }
 
+function gitMove(rules: HookRules, cwd: string, words: Word[]): string | undefined {
+  const operands = words[1]?.value === "--" ? words.slice(2) : words.slice(1);
+  if (operands.length !== 2 || operands.some((word) => !word.value || word.value.startsWith("-") || word.value.startsWith("~") || word.value.split("/").includes("..") || word.glob || word.unclear || wildcard.test(word.value))) return "the git move paths are uncertain";
+  const folder = gitDirectory(rules, cwd);
+  if (!folder) return "the git folder is outside the worktree or is not a directory";
+  const safe = (path: string): boolean => {
+    const paths = gitPaths(folder, path);
+    return paths.every((p) => gitInside(rules.worktree, p) && !isProtected(rules, p) &&
+      !p.split(sep).some((part) => envName.test(part) || /^\.(git|codex)$/i.test(part)));
+  };
+  try {
+    const [source, destination] = operands.map((word) => word.value);
+    if (!safe(source) || !safe(destination)) return "the git move path is protected or outside the worktree";
+    const sourcePath = resolve(folder, source);
+    const destinationPath = resolve(folder, destination);
+    const sourceStat = lstatSync(sourcePath);
+    let destStat;
+    try { destStat = statSync(destinationPath); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      realpathSync(dirname(destinationPath));
+    }
+    const effective = destStat?.isDirectory() ? join(destinationPath, basename(sourcePath)) : destinationPath;
+    let count = 0;
+    const inspect = (from: string, to: string): boolean => {
+      if (++count > patternLimit || !safe(from) || !safe(to)) return false;
+      const stat = lstatSync(from);
+      if (stat.isSymbolicLink()) return false;
+      if (rules.protected.some((entry) => holds(from, entry) || holds(to, entry))) return false;
+      return !stat.isDirectory() || readdirSync(from).every((entry) => inspect(join(from, entry), join(to, entry)));
+    };
+    if (!sourceStat.isFile() && !sourceStat.isDirectory()) return "the git move source is uncertain";
+    if (!inspect(sourcePath, effective)) return "the git move path is protected or uncertain";
+    return undefined;
+  } catch {
+    return "the git move filesystem facts are unavailable";
+  }
+}
+
 type TreeMetadata = (folder: string, commit: string, path: string, expected: string) => "file" | "absent" | "unavailable";
 
 const treeMetadata: TreeMetadata = (folder, commit, path, expected) => {
@@ -511,6 +552,7 @@ function judgeSimple(
   if (patterns(rules.deny, "Bash").some((rule) => rule.test(typed) || rule.test(plain.join(" ")))) {
     return "a deny rule of the role matches";
   }
+  if (first === "git" && args[0] === "mv" && canGitMove(rules)) return gitMove(rules, cwd, words.slice(1));
   if (name === "git" && first === "git") {
     const c = args.indexOf("-C");
     if (c >= 0 && (args.indexOf("-C", c + 1) >= 0 || c >= args.indexOf(plain[1]))) return "the command is not listed";
@@ -563,7 +605,7 @@ function judgeSimple(
   }
   if (name === "git") {
     const suggestion = first === "git" && args[0] && gitSuggestions[args[0]];
-    return suggestion ? `the command is not listed; try ${suggestion}` : "the command is not listed";
+    return suggestion ? `the command is not listed; try ${suggestion}` : "the command is not listed; Codex workers take only the listed Git commands";
   }
   if (patterns(rules.allow, "Bash").some((rule) => rule.test(typed))) return undefined;
   return reads(first, args) ? undefined : "the command is not listed";
