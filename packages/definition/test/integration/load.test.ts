@@ -828,7 +828,7 @@ test("a lane's goal, stage and check are in the hash and the diff", async () => 
   }
 });
 
-test("a factory without lanes has no lanes key, and the starter declares two", async () => {
+test("a factory without lanes has no lanes key, and the starter declares three", async () => {
   const assets = directorySource(fileURLToPath(new URL("../../../cli/assets", import.meta.url)));
   const starter = Object.fromEntries(
     await Promise.all(
@@ -843,7 +843,7 @@ test("a factory without lanes has no lanes key, and the starter declares two", a
   assert.equal(Object.hasOwn(plain.definition, "lanes"), false);
   const shipped = await load(starter);
   assert.ok(shipped.ok, JSON.stringify(shipped.problems, null, 2));
-  assert.deepEqual(Object.keys(shipped.definition.lanes ?? {}), ["build", "line-assembly"]);
+  assert.deepEqual(Object.keys(shipped.definition.lanes ?? {}), ["build", "architecture", "line-assembly"]);
 });
 
 test("resolveLane names a declared lane, and lists them when it cannot", async () => {
