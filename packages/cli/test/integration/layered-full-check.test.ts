@@ -268,7 +268,7 @@ ${integrationLane()}`).replace("checks: [fixed]", "checks: [fixed, typecheck, in
   // For the source's own code, which makes the first update.
   symlinkSync(fileURLToPath(new URL("../../../../node_modules", import.meta.url)), join(source, "node_modules"));
   const top = join(root, "installation");
-  const update = (main: string, cwd: string) => spawnSync(process.execPath, [main, "update"], {
+  const update = (main: string, cwd: string) => spawnSync(process.execPath, [main, "update", "--commit", "refs/heads/main"], {
     cwd, env: { ...process.env, CHURN_STATE_DIR: top }, encoding: "utf8",
   });
   const first = update(mainOf(source), source);
