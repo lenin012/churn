@@ -11,7 +11,13 @@ test("short polls preserve the full responses and advance the outbox cursor", as
     order, state: "open", updatedAt, tasks: [], waitsFor: [], queued: true, foreman: null, linePlace: null,
     merge: null, hold: null, allowanceHold: null, ...extra,
   });
-  const finished = { order: "patch", state: "merged", homePatch: { patch: "/patch" }, tasks: [] };
+  const finishedShort = {
+    order: "patch", slug: "patch", title: "Patch", state: "merged", lane: null, mergedCommit: "abc123",
+    updatedAt, unreadReply: false, attemptCount: 1,
+    homePatch: { patch: "/patch", base: "base", command: "churn home approve" },
+  };
+  const { attemptCount, ...finishedFields } = finishedShort;
+  const finished = { ...finishedFields, tasks: [{ attempts: [{ attempt: "finished-attempt" }] }] };
   const orders = [finished, open("long", { tasks: [{ state: "running", attempts: [
     { attempt: "a1", startedAt: "1970-01-01T00:00:00.000Z" },
   ] }] }), open("held", { allowanceHold: { window: "session", model: null, until: null } })];
@@ -35,7 +41,7 @@ test("short polls preserve the full responses and advance the outbox cursor", as
         ] };
       }
       if (args[0] === "roster") return { repos: [{ repo, features: [{ slices: [{ order: "slice" }] }],
-        orders: poll === 1 ? [] : short ? [{ order: "patch", state: "merged", homePatch: finished.homePatch }, ...orders.slice(1)] : orders }] };
+        orders: poll === 1 ? [] : short ? [finishedShort, ...orders.slice(1)] : orders }] };
       return { requests: poll === 1 ? [] : short ? [...requests.slice(0, 3),
         { request: "done", repo, state: "handed_in", origin: "owner", createdAt: "t" }] : requests };
     };

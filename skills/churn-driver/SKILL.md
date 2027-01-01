@@ -55,19 +55,19 @@ churn driver-floor --repo <repo> --json
 | running[].tasks[].n | A running task's number |
 | running[].tasks[].role | Its role |
 | running[].tasks[].attempt | Its number of attempts |
-| running[].tasks[].startedAt | When its latest attempt started. May be absent |
+| running[].tasks[].startedAt | When its latest attempt started. May be absent when the task has no attempt |
 | running[].foreman | The running foreman, else `null` |
 | running[].merge | The running merge, else `null` |
 | requests[].request | An asked or drafted request |
 | requests[].state | `asked` or `drafted` |
 | requests[].origin | `owner` or `external` |
 | requests[].updatedAt | When it last changed |
-| requests[].questions[] | A question string. May be absent |
-| requests[].draft.kind | `order` or `feature`. May be absent |
+| requests[].questions[] | A question string. May be absent; emitted when the newest entry is `questions` |
+| requests[].draft.kind | `order` or `feature`. May be absent; draft fields are emitted when the newest entry carries an order or feature draft |
 | requests[].draft.title | The draft title. May be absent |
 | requests[].draft.assumptions | The number of assumptions. May be absent |
-| requests[].draft.lane | The draft lane. May be absent |
-| requests[].draft.lane_reason | The reason for the lane. May be absent |
+| requests[].draft.lane | The draft lane. May be absent when the draft has no lane |
+| requests[].draft.lane_reason | The reason for the lane. May be absent when the draft has no lane or lane reason |
 | homePatches[].order | The order with a pending home patch |
 | homePatches[].title | Its title |
 | homePatches[].updatedAt | When it last changed |
@@ -154,7 +154,7 @@ Act on the state:
 - If it is `asked`, show the owner each question, its options and its default if it has one, word for word. A request that takes defaults can still ask.
 - If it is `drafted`, show the owner the newest draft and its assumptions, word for word. The defaults that the curator took are among the assumptions. The owner corrects one with `churn curate answer` before Hand in.
 - If it is `failed`, show the owner the reason.
-- If it is `handed_in`, follow its orders in the roster.
+- If it is `handed_in`, find its orders in the short request list's `requests[].orderIds`, then follow them in the roster. The targeted request does not include `orderIds`.
 - If it is `discarded`, nothing is left to do.
 
 If the owner gives up a request that is not handed in, discard it, only on the owner's word. Its record is kept, and a running curator is stopped. After Hand in, cancel its orders instead.
@@ -203,6 +203,10 @@ churn roster --json --short
 | repos[].orders[].order | The order id |
 | repos[].orders[].title | The title |
 | repos[].orders[].state | `open`, `blocked`, `merged` or `cancelled` |
+| repos[].orders[].slug | The order's slug |
+| repos[].orders[].lane | Its lane, else `null` |
+| repos[].orders[].attemptCount | The number of attempts on a merged or cancelled order. May be absent on unfinished orders |
+| repos[].orders[].homePatch | A pending home patch, with `patch`, `base` and `command`. May be absent |
 | repos[].orders[].reason | Why it is blocked, with the next step, else `null` |
 | repos[].orders[].ownerAction | What the owner can do, else `null` |
 | repos[].orders[].ownerAction.kind | `reply`, `release`, `fix` or `merge`. May be absent |
@@ -234,7 +238,7 @@ churn roster --json --short
 | repos[].pendingRuntimeUpdate.reason | Why it cannot. May be absent |
 | repos[].pendingRuntimeUpdate.nextStep | The command that the owner runs. Do not run it yourself. May be absent |
 
-Unfinished orders retain detailed rows, including attempt summaries. Merged and cancelled rows contain `order`, `slug`, `title`, `state`, `lane`, `mergedCommit`, `updatedAt`, `unreadReply`, `attemptCount`, and optionally `homePatch`. Fetch a finished order by id for its attempt reports. Queued role and allowance enrichment require an open order with a non-retired waiting or failed task eligible to start. Harness fields depend on recorded project and task state.
+Unfinished orders retain detailed rows, including attempt summaries. The order fields in the table from `reason` through `mergeFailure`, as well as `harnessWait` and `tasks`, occur only on unfinished rows; their stated null and boolean values apply there. Merged and cancelled rows contain `order`, `slug`, `title`, `state`, `lane`, `mergedCommit`, `updatedAt`, `unreadReply`, `attemptCount`, and optionally `homePatch`. Fetch a finished order by id for its attempt reports. Queued role and allowance enrichment require an open order with a non-retired waiting or failed task eligible to start. Harness fields depend on recorded project and task state.
 
 For a known order, run this. It returns a bare detailed record and errors for an unknown id.
 
