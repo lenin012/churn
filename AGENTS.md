@@ -65,6 +65,8 @@ Picked files are the test files that the order's branch or worktree adds or chan
 
 A test file is in `packages/*/test/unit/`, `rules/` or `integration/`, and each folder has a check of that name. A test that starts a process is `integration`.
 
+Test Churn rules directly by default: call the rule with records in `unit/`, or with process-free stand-ins in `rules/`. Use whole-flow `integration` tests for a new or unproved seam, or behavior that needs a real process, such as signals, concurrency, terminals or tool behavior. Where repository behavior is needed, use real Git in a throwaway repository, never a Git fake. Before removing a case, identify the surviving direct assertion or document the duplicate external-tool coverage.
+
 An implementer's bare `churn check` is the typecheck plus the unit files that the branch or worktree adds or changes. It may also run `churn check unit <file>...`. In a lane whose task has `integration` with `runFiles`, it may also run `churn check integration <file>...` on integration files that its order adds or changes, to reproduce a failure ([ADR 0094](docs/adr/0094-run-changed-full-check-files-before-landing.md), proposed). That run takes a turn in the test line, proves nothing at the merge and is not needed to hand off. It runs no other form and no other test.
 
 A tester-fixer or a spiker names files with `churn check unit <file>...`, `churn check rules <file>...` or `churn check integration <file>...`, each in its own layer. Only `integration` takes a turn in the test line.
