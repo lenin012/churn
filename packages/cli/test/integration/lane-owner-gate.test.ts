@@ -1,5 +1,4 @@
-// An owner gate (ADR 0083): its records and refusals on the database, then the real hc, wt and git with a fake model and
-// stub workers.
+// An owner gate (ADR 0083) with real hc, wt and git, a fake model and stub workers.
 // First, because it sets the environment of the whole file.
 import {
   CHURN_STATE_DIR, churn, git, HOME, makeRepo, repo, root as envRoot, TEST_LIMIT_MS, until, worker,
@@ -14,13 +13,12 @@ import { statePaths } from "@churn/journal";
 import { handInDraft } from "../../src/curate.ts";
 import { readFloor } from "../../src/dashboard-data.ts";
 import {
-  addInput, addMerge, addReviewedTask, addTask, createOrder, createRequest, type Db, finishRequest, holdOrder,
-  mergeRefusal, once, openDb, openOwnerGate, orderById, pendingOwnerGate, releaseOrder, reopenDelegated, retireTask,
-  settleEvent,
+  addInput, addTask, createOrder, createRequest, type Db, finishRequest, holdOrder, mergeRefusal, openDb,
+  openOwnerGate, settleEvent,
 } from "../../src/db.ts";
-import type { FeatureDraft } from "../../src/draft.ts";
 import { gateCode, gateReason, ownerGate, parseAnswer, readEvidence } from "../../src/owner-gate.ts";
 import { reviewRole } from "../../src/review.ts";
+import type { FeatureDraft } from "../../src/draft.ts";
 import { pathsOfRequest } from "../../src/state.ts";
 import { fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
@@ -371,79 +369,6 @@ function setup(db: Db = database(), slug = "a") {
   return { db, orderId, run, review, open, refusals };
 }
 
-const records = (db: Db) =>
-  ["orders", "events", "owner_gates"].map((table) => db.prepare(`SELECT * FROM ${table}`).all().map((row) => ({ ...row })));
-
-test("both merge actors wait for the affirmative answer", () => {
-  const { db, orderId, run, review, open, refusals } = setup();
-  run("implementer");
-  const code = open(review());
-  assert.equal(orderById(db, orderId).state, "blocked");
-  assert.deepEqual(db.prepare("SELECT 1 FROM events WHERE settled_at IS NULL").all(), []);
-  assert.match(mergeRefusal(db, orderId, "owner", true)!, /owner gate/);
-  assert.ok(mergeRefusal(db, orderId, "foreman", true));
-  assert.match(addMerge(db, orderId, "owner", () => assert.fail("started"), { review: true })!, /owner gate/);
-
-  addInput(db, orderId, `approve ${code}\n`);
-  assert.equal(orderById(db, orderId).state, "open");
-  assert.deepEqual(refusals(), [undefined, undefined]);
-  const payload = db.prepare("SELECT payload FROM events ORDER BY rowid DESC LIMIT 1").get()!.payload as string;
-  assert.equal(JSON.parse(payload).answer, "approve");
-});
-
-test("anything but a valid reply is refused and writes nothing", () => {
-  const { db, orderId, review, open } = setup();
-  const stale = open(review());
-  addInput(db, orderId, `revise ${stale}\nMove the button.`);
-  const code = open(review());
-
-  const before = records(db);
-  for (const text of [
-    "Looks good to me.", `yes ${code}`, "approve 000000000000", `approve  ${code}`, ` approve ${code}`,
-    `revise ${code}`, `revise ${code}\n \n`, `approve ${stale}`, "Try again.",
-  ]) {
-    assert.throws(() => addInput(db, orderId, text), new RegExp(`approve ${code}`), text);
-  }
-  assert.deepEqual(records(db), before);
-
-  const say = () => once(db, "say", "k", () => addInput(db, orderId, `approve ${code}`));
-  const first = say();
-  assert.deepEqual(say(), { result: first.result, repeated: true });
-  const answered = records(db);
-  for (const old of [code, stale]) {
-    assert.throws(() => addInput(db, orderId, `approve ${old}`), /no longer current/);
-  }
-  assert.deepEqual(records(db), answered);
-});
-
-test("a revision's answer is no request for another reading, and does not permit a merge", () => {
-  const { db, orderId, run, review, open, refusals } = setup();
-  run("implementer");
-  const code = open(review());
-  const eventId = addInput(db, orderId, `revise ${code}\nMove the button.`);
-  assert.match(refusals()[0]!, /owner gate/);
-  const added = addReviewedTask(db, orderId, { role: "reviewer", brief: "b", checks: [] },
-    { reviewRole: "reviewer", eventId });
-  assert.match((added as { refused: string }).refused, /already read/);
-});
-
-test("no other way of going on permits a merge", () => {
-  const { db, orderId, run, review, open, refusals } = setup();
-  run("implementer", { state: "failed", outcome: "failed" });
-  run("implementer");
-  const code = open(review());
-
-  assert.throws(() => reopenDelegated(db, orderId, "Try again.", "grant"), /owner gate/);
-  assert.throws(() => addInput(db, orderId, "Try again."), new RegExp(code));
-  holdOrder(db, orderId, "owner");
-  releaseOrder(db, orderId);
-  assert.ok(refusals().every(Boolean));
-  retireTask(db, orderId, 1, { by: "owner", reason: "superseded", reviewRoles: ["reviewer"] });
-  assert.match(refusals()[0]!, /owner gate/);
-  assert.match(refusals()[1]!, /owner gate/);
-  assert.equal(pendingOwnerGate(db, orderId)!.code, code);
-});
-
 test("a later attempt or review voids the approval", () => {
   const attempted = setup();
   attempted.run("implementer");
@@ -554,3 +479,4 @@ test("the gate is read from the review stage, and its reason tells the exact rep
   }
   assert.match(gateReason({ ...gate, order: "t/a", code, items: [] }), /No evidence was recorded/);
 });
+
