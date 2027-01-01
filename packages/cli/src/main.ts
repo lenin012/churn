@@ -27,6 +27,7 @@ import { ownerConsole } from "./owner-console-launch.ts";
 import { fullCheckStatus } from "./periodic-full-checks.ts";
 import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
+import { assertCutOwner, cutRelease } from "./release-cut.ts";
 import { enter, leave } from "./release-guard.ts";
 import { definitionInfo } from "./release-prepare.ts";
 import { schemaOf } from "./release-state.ts";
@@ -52,6 +53,7 @@ const usage = `usage:
   churn say <order id> --text-file <file> [--key <key>]
   churn hold <order id> [--until <order id>]
   churn release <order id>
+  churn release cut <version>
   churn cancel <order id> [--yes]
   churn retire-task <order id> <task number> --reason <text>
   churn wake <order id>
@@ -296,6 +298,7 @@ async function main() {
   }
   // Also before the marks are deleted below. Reading the choice is no switch.
   if (command === "worker-harness" && first) assertOwnerSwitches();
+  if (command === "release" && first === "cut" && positionals.length === 3) assertCutOwner();
   // The dashboard serves until it is stopped, and a full check is long and takes the guard again only for each of its
   // writes: neither may keep a switch waiting. An update is the switch.
   if (command === "dashboard" || command === "update" || command === "full-check") leave();
@@ -315,7 +318,9 @@ async function main() {
     await say(first, values["text-file"], values.key);
   } else if (command === "hold" && first && !second && values.until !== "") {
     await hold(first, values.until);
-  } else if (command === "release" && first) {
+  } else if (command === "release" && first === "cut" && second && positionals.length === 3 && !Object.keys(values).length) {
+    await cutRelease(second);
+  } else if (command === "release" && first && positionals.length === 2) {
     await release(first);
   } else if (command === "cancel" && first && !second && Object.keys(values).every((name) => name === "yes")) {
     await cancel(first, { yes: values.yes });

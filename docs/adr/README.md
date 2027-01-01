@@ -213,7 +213,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0079](0079-supervise-delegated-work.md) | A one-shot run supervises delegated work | proposed |
 | [0080](0080-bound-delegated-spending.md) | A monetary ceiling reserves the worst case before each paid launch | proposed |
 | [0081](0081-one-factory-can-declare-lanes.md) | One factory can declare lanes | proposed |
-| [0082](0082-installations-run-owner-selected-releases.md) | An installation runs the Churn release that its owner selects | proposed |
+| [0082](0082-installations-run-owner-selected-releases.md) | An installation runs the Churn release that its owner selects (0133 supersedes the default update target) | proposed |
 | [0083](0083-owner-gates-for-reviewed-changes.md) | An owner gate guards a named lane's merge | proposed |
 | [0084](0084-layered-checks.md) | With layered checks, an ordinary merge leaves out the `full` checks | proposed |
 | [0085](0085-periodic-full-checks-and-integration-repairs.md) | Full checks run after every N landings, and a failure drafts one integration repair (0109 supersedes in part that `churn update` does not wait for a periodic run) | proposed |
@@ -262,3 +262,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0129](0129-record-driver-session-usage.md) | Record Claude Code driver sessions and report their usage separately | proposed |
 | [0128](0128-store-agent-feedback-with-attempts.md) | Store optional agent feedback separately and show it in the production report | proposed |
 | [0134](0134-codex-check-progress.md) | Codex check calls return bounded progress and collect one verdict | proposed |
+| [0133](0133-version-runtime-releases.md) | Version runtime releases and carry their notes in tags | proposed |
