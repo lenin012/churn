@@ -1,0 +1,128 @@
+import { strict as assert } from "node:assert";
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import { test } from "node:test";
+import { serve } from "../../src/codex-worker-actions.ts";
+import { RESPONSE_MS, TAIL_BYTES } from "../../src/codex-check-progress.ts";
+import { forwardCheckOutput } from "../../src/check.ts";
+
+function setup(commandCheckInMinutes?: number, onLaunch?: (timers: number) => void) {
+  let time = 0;
+  let tree = "old";
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  let next = 0;
+  const children: (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => void })[] = [];
+  const answers = new Map<number, any>();
+  const server = serve({
+    read: (name) => name === "codex-rules.json" ? { actions: { check: "any" } } : { worktree: "/tmp", commandCheckInMinutes },
+    launch: () => {
+      onLaunch?.(timers.size);
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => {} });
+      children.push(child);
+      return child as unknown as ChildProcess;
+    },
+    observe: () => tree,
+    answer: (message) => answers.set(message.id, message.result),
+    now: () => time,
+    setTimer: (fn, ms) => { const id = ++next; timers.set(id, { at: time + ms, fn }); return id as unknown as ReturnType<typeof setTimeout>; },
+    clearTimer: (timer) => { timers.delete(timer as unknown as number); },
+  });
+  const call = (id: number, args: object = {}) => server.receive(JSON.stringify({ id, method: "tools/call", params: { name: "churn_check", arguments: args } }));
+  const advance = (ms: number) => { time += ms; for (const [id, timer] of timers) if (timer.at <= time) { timers.delete(id); timer.fn(); } };
+  const text = (id: number) => answers.get(id)?.content[0].text as string | undefined;
+  const finish = (index = 0, checked = "old") => { children[index]!.emit("message", { type: "checked-tree", tree: checked }); children[index]!.emit("close", 0); };
+  return { call, advance, text, finish, children, answers, server, edit: (value: string) => { tree = value; } };
+}
+
+test("the response deadline is independent of the configured interval", () => {
+  for (const interval of [undefined, 0.1, 15]) {
+    const s = setup(interval);
+    s.call(1);
+    s.advance(60_000);
+    assert.match(s.text(1)!, /preparing or waiting/);
+  }
+});
+
+test("bounded progress, arbitration, output tail and eventual verdict share one run", () => {
+  const s = setup();
+  s.call(1);
+  s.call(2, { check: "unit" });
+  assert.match(s.text(2)!, /neither queued nor started/);
+  s.advance(RESPONSE_MS);
+  assert.match(s.text(1)!, /preparing or waiting.*neither a verdict nor a proof/s);
+  const child = s.children[0]!;
+  child.emit("message", { type: "check-current", name: "unit" });
+  child.emit("message", { type: "check-executing" });
+  child.emit("message", { type: "check-output", data: Buffer.from("x".repeat(TAIL_BYTES + 100)).toString("base64") });
+  s.call(3);
+  s.advance(RESPONSE_MS);
+  assert.match(s.text(3)!, /unit: executing/);
+  assert.equal(s.text(3)!.includes("x".repeat(TAIL_BYTES + 1)), false);
+  assert.doesNotMatch(s.text(3)!, /files completed/);
+  child.emit("message", { type: "check-current", name: "rules" });
+  child.emit("message", { type: "check-files-completed", count: 2 });
+  child.emit("message", { type: "check-output", data: Buffer.from("...").toString("base64") });
+  s.call(4);
+  s.advance(RESPONSE_MS);
+  assert.match(s.text(4)!, /rules: preparing or waiting.*2 files completed/s);
+  assert.doesNotMatch(s.text(4)!, /xxxx/);
+  child.stdout.emit("data", Buffer.from("passed"));
+  s.finish();
+  s.call(5);
+  assert.match(s.text(5)!, /passed[\s\S]*Verdict is current/);
+  assert.doesNotMatch(s.text(5)!, /xxxx|\.\.\./);
+  assert.equal(s.children.length, 1);
+});
+
+test("the deadline is armed before launch and cleared if launch fails", () => {
+  let armed = 0;
+  const s = setup(undefined, (timers) => { armed = timers; throw new Error("launch failed"); });
+  s.call(1);
+  assert.equal(armed, 1);
+  assert.match(s.text(1)!, /launch failed/);
+  s.advance(RESPONSE_MS);
+  assert.match(s.text(1)!, /launch failed/);
+});
+
+test("runner bytes are forwarded separately from verdict diagnostics", async () => {
+  const original = process.stdout.write;
+  const diagnostics: string[] = [];
+  const output: string[] = [];
+  process.stdout.write = ((chunk: string | Buffer) => { diagnostics.push(chunk.toString()); return true; }) as typeof process.stdout.write;
+  try {
+    await forwardCheckOutput(async () => {
+      process.stdout.write(Buffer.from("runner output"));
+      process.stdout.write("ordinary diagnostic");
+    }, (chunk) => output.push(chunk.toString()));
+    assert.deepEqual(output, ["runner output"]);
+    assert.deepEqual(diagnostics, ["ordinary diagnostic"]);
+  } finally {
+    process.stdout.write = original;
+  }
+});
+
+test("cancellation holds the active slot until the child closes", () => {
+  const s = setup();
+  s.call(1);
+  s.server.receive(JSON.stringify({ method: "notifications/cancelled", params: { requestId: 1 } }));
+  s.call(2);
+  assert.match(s.text(2)!, /neither queued nor started/);
+  assert.equal(s.children.length, 1);
+  s.finish();
+  s.call(3);
+  assert.equal(s.children.length, 2);
+});
+
+test("fast verdict and freshness for attached and completed calls", () => {
+  const fast = setup();
+  fast.call(1); fast.finish(); fast.advance(RESPONSE_MS);
+  assert.match(fast.text(1)!, /Verdict is current/);
+  const attached = setup();
+  attached.call(1); attached.advance(RESPONSE_MS); attached.edit("new"); attached.call(2); attached.finish();
+  assert.match(attached.text(2)!, /stale/);
+  const completed = setup();
+  completed.call(1); completed.advance(RESPONSE_MS); completed.finish(); completed.edit("new"); completed.call(2);
+  assert.equal(completed.children.length, 2);
+  completed.finish(1, "new");
+  assert.match(completed.text(2)!, /earlier verdict was dropped/);
+});

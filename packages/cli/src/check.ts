@@ -60,6 +60,20 @@ export async function withCheckedTree<T>(checked: CheckedTree, run: () => Promis
   }
 }
 
+export async function forwardCheckOutput<T>(run: () => Promise<T>, send: (chunk: Buffer) => void): Promise<T> {
+  const streams = [process.stdout, process.stderr];
+  const writes = streams.map((stream) => stream.write);
+  for (const [i, stream] of streams.entries()) {
+    stream.write = ((chunk: any, ...args: any[]) => {
+      if (Buffer.isBuffer(chunk)) { send(chunk); return true; }
+      return (writes[i] as any).call(stream, chunk, ...args);
+    }) as typeof stream.write;
+  }
+  try { return await run(); } finally {
+    for (const [i, stream] of streams.entries()) stream.write = writes[i]!;
+  }
+}
+
 export async function check(name?: string, files: string[] = []): Promise<void> {
   const { CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: checkEnv } = process.env;
   if (!runDir || !checkEnv) throw new Error("`churn check` works only inside an attempt");
@@ -99,6 +113,9 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
     }
     const selections = readSelections(runDir);
     for (const [i, check] of checks.entries()) {
+      if (record.harness === "codex" && process.connected && process.send) {
+        try { process.send({ type: "check-current", name: check.name }, () => {}); } catch { /* Progress is advisory. */ }
+      }
       const wait = async () => {
         turn ??= await takeTurn(db, paths, { orderId: orderOfAttempt(db, record.id).orderId, repo: record.repo });
       };
@@ -120,19 +137,7 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
         (picked) => !!record.layered && !!waits && (!picked || picked.length > 0), observe, async ({ tree, picked }) => {
       // By tree, so that a run on other files leaves the log of a recorded pass.
       const logDir = join(runDir, "checks", tree.slice(0, 7));
-      const checkIn = record.harness === "codex" && record.commandCheckInMinutes !== undefined
-        ? {
-          minutes: record.commandCheckInMinutes,
-          notify: async (elapsedMs: number) => {
-            if (process.connected && process.send) {
-              await new Promise<void>((resolve) => {
-                try { process.send!({ type: "check-in", name: check.name, elapsedMs }, () => resolve()); }
-                catch { resolve(); }
-              });
-            }
-          },
-        }
-        : record.harness === "claude-code" && record.commandCheckInMinutes !== undefined
+      const checkIn = record.harness === "claude-code" && record.commandCheckInMinutes !== undefined
         ? {
           minutes: record.commandCheckInMinutes,
           notify: async (elapsedMs: number, signal: AbortSignal) => {
@@ -162,10 +167,19 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
           },
         } : undefined;
       const run = () => passOrRun(db, record.id, check, {
-        worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: true,
-        onStart: turn?.onStart, checkIn,
+        worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: !(record.harness === "codex" && process.connected),
+        onStart: record.harness === "codex" && process.connected ? async (pid) => {
+          await turn?.onStart(pid);
+          if (process.connected && process.send) {
+            try { process.send({ type: "check-executing" }, () => {}); } catch { /* Progress is advisory. */ }
+          }
+        } : turn?.onStart, checkIn,
       });
-      const results = await run();
+      const results = record.harness === "codex" && process.connected && process.send
+        ? await forwardCheckOutput(run, (chunk) => {
+          try { process.send!({ type: "check-output", data: chunk.toString("base64") }, () => {}); } catch { /* Progress is advisory. */ }
+        })
+        : await run();
       return { picked, results };
       });
       if (record.layered) {
