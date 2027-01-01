@@ -67,9 +67,13 @@ function remaining(db: Db, input: OrderInput, followUp: FollowUp): FollowUp | un
     return attempts.length ? { kind: "stop", attempts } : undefined;
   }
   const { repo } = orderById(db, followUp.orders[0]!);
-  const dead = leadRuns(db).some((run) => run.repo === repo && !alive(run.pid));
-  return dead && followUp.orders.some((orderId) => heldForLead(db, orderId)) ? followUp : undefined;
+  const unled = unledHolders(db, repo, followUp.holder).length > 0;
+  return unled && followUp.orders.some((orderId) => heldForLead(db, orderId)) ? followUp : undefined;
 }
+
+/** The holders of the repository's orders that are no run of the lead: the process that handed them in, and dead ones. */
+const unledHolders = (db: Db, repo: string, holder: number): number[] =>
+  leadRuns(db).filter((run) => run.repo === repo && (run.pid === holder || !alive(run.pid))).map((run) => run.pid);
 
 const unfinished = (error: unknown) => new Error(
   `The action is recorded, but ${(error as Error).message}. The same call with the same key finishes it.`,
@@ -92,7 +96,11 @@ function startFollowUp(
       settleFollowUp(db, authority.repo, input.key);
     });
   } catch (error) {
-    failed?.();
+    try {
+      failed?.();
+    } catch {
+      // A replay does not need the cleanup, and its caller needs the error that asks for one.
+    }
     throw unfinished(error);
   }
 }
@@ -239,9 +247,7 @@ export async function handInDriver(
       for (const order of followUp.orders) wake(paths, order);
     } else if (followUp.kind === "lead") {
       const repo = repoOf(followUp.orders[0]!);
-      for (const run of leadRuns(db)) {
-        if (run.repo === repo && !alive(run.pid)) passLeadRun(db, repo, run.pid, process.pid);
-      }
+      for (const pid of unledHolders(db, repo, followUp.holder)) passLeadRun(db, repo, pid, process.pid);
       leadDetached(db, paths, repo);
     }
     // Orders that no run took must not look held by this process, which goes on.
@@ -251,7 +257,7 @@ export async function handInDriver(
 
 /** What the driver's hand-in still has to start: the lead, or the wake of each order that waits for none. */
 function handInFollowUp(db: Db, { orders }: HandedIn, lead: boolean): FollowUp | undefined {
-  if (lead) return { kind: "lead", orders: orders.map(({ order }) => order) };
+  if (lead) return { kind: "lead", orders: orders.map(({ order }) => order), holder: process.pid };
   const free = orders.filter(({ order }) => !waitsFor(db, order).length)
     .map(({ order, slug }) => ({ orderId: order, slug, event: nextEvent(db, order)!.eventId }));
   return free.length ? { kind: "wake", orders: free } : undefined;

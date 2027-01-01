@@ -4,15 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { StatePaths } from "@churn/journal";
-import { addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision, storeTakenDefaults, discardRequest, migrations, pendingFollowUp, settleEvent, alive, claimAttempt, type Db, holdOrder, leadRuns, settleStopped } from "../../src/db.ts";
+import { addAnswer, claimLeadRun, endLeadRun, addInput, addTask, blockOrder, createOrder, createRequest, finishRequest, grantOperations, insertInput, isQualifyingReply, isRevision, latestQualifyingReply, openDb, orderById, orderHistory, orderRevision, ownerHold, requestRows, requestRevision, storeTakenDefaults, discardRequest, migrations, pendingFollowUp, settleEvent, alive, claimAttempt, type Db, holdOrder, leadRuns, settleStopped } from "../../src/db.ts";
 import { driverAuthority, issueDriverGrant, revokeDriverGrant } from "../../src/driver-grant.ts";
 import { answerDriver, handInDriver, holdDriver, releaseDriver, replyDriver, retireTaskDriver } from "../../src/driver-relay.ts";
 import { eventPrompt } from "../../src/prompt.ts";
 import { fitting, fittingFeature, granted } from "./orders-31-45-fixtures.ts";
-import { commands } from "./no-process.ts";
+import { commands, newPid } from "./no-process.ts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { isKilled, startRun } from "../../src/curate.ts";
+import { failKilled, isKilled, startRun } from "../../src/curate.ts";
 
 /** An attempt that runs for the order of `slug`, which a hold then stops. */
 const startAttempt = (db: Db, repo: string, slug: string) => claimAttempt(db, {
@@ -566,30 +566,100 @@ test("a replay of a Hand in wakes only the orders that wait for none and are not
   }
 });
 
-test("a Hand in whose lead cannot start leaves its orders held by none, and a replay starts the lead once", async (t) => {
+/** The Hand in of `twoSlices` in a factory with a lead, which could not start. `before` runs ahead of the Hand in. */
+async function leadNotStarted(t: TestContext, before: (db: Db) => void = () => {}) {
   const l = await twoSlices(t);
   mkdirSync(join(l.repo, ".factory/workers/lead"), { recursive: true });
   writeFileSync(join(l.repo, ".factory/workers/lead/worker.md"),
     "---\ndescription: The lead.\nharness:\n  type: pi\n  model: fake/fake\n---\nYou are the lead.\n");
+  before(l.db);
   const { spawn } = childProcess;
   Object.assign(childProcess, { spawn: () => ({ pid: undefined, unref() {}, on() {} }) });
   syncBuiltinESMExports();
   try {
-    await assert.rejects(handInDriver(l.paths, l.db, l.driver, l.input), /could not start churn lead-run/);
+    await assert.rejects(handInDriver(l.paths, l.db, l.driver, l.input), /recorded, but could not start churn lead-run/);
   } finally {
     Object.assign(childProcess, { spawn });
     syncBuiltinESMExports();
   }
+  commands.length = 0;
+  return { ...l, leadStarts: () => commands.filter((command) => command.startsWith("lead-run ")).length };
+}
+
+test("a Hand in whose lead cannot start leaves its orders held by none, and a replay starts the lead once", async (t) => {
+  const l = await leadNotStarted(t);
   const made = l.made();
   assert.deepEqual(leadRuns(l.db).map((run) => run.pid), [0]);
-  commands.length = 0;
   await handInDriver(l.paths, l.db, l.driver, l.input);
   await handInDriver(l.paths, l.db, l.driver, l.input);
-  assert.equal(commands.filter((command) => command.startsWith("lead-run ")).length, 1);
+  assert.equal(l.leadStarts(), 1);
   const [run, ...others] = leadRuns(l.db);
   assert.deepEqual(others, []);
   assert.equal(alive(run!.pid), true);
   assert.deepEqual(l.made(), made);
+});
+
+test("a replay starts the lead while the live process that handed the orders in still holds them", async (t) => {
+  for (const otherProcess of [false, true]) {
+    // The cleanup fails too, so the orders stay with this process.
+    const l = await leadNotStarted(t, (db) => db.exec(
+      "CREATE TRIGGER no_cleanup BEFORE UPDATE OF lead_pid ON orders WHEN NEW.lead_pid = 0 BEGIN SELECT RAISE(ABORT, 'busy'); END"));
+    assert.deepEqual(leadRuns(l.db).map((run) => run.pid), [process.pid]);
+    if (otherProcess) {
+      // As if another live process had handed them in and not reached its start yet.
+      const holder = newPid();
+      l.db.prepare("UPDATE orders SET lead_pid = ? WHERE lead_pid = ?").run(holder, process.pid);
+      l.db.prepare("UPDATE operations SET follow_up = json_set(follow_up, '$.holder', ?) WHERE operation_id = ?")
+        .run(holder, l.input.key);
+    }
+    const handedInBy = leadRuns(l.db)[0]!.pid;
+    const second = openDb(l.paths.db);
+    try {
+      await handInDriver(l.paths, second, l.driver, l.input);
+    } finally { second.close(); }
+    await handInDriver(l.paths, l.db, l.driver, l.input);
+    assert.equal(l.leadStarts(), 1);
+    const [run, ...others] = leadRuns(l.db);
+    assert.deepEqual(others, []);
+    assert.equal(alive(run!.pid), true);
+    assert.ok(run!.pid !== handedInBy && run!.pid !== process.pid);
+  }
+});
+
+test("a replay starts no lead for orders that were released or that a live run of the lead took", async (t) => {
+  for (const taken of [false, true]) {
+    const l = await leadNotStarted(t);
+    const { repo } = leadRuns(l.db)[0]!;
+    assert.equal(pendingFollowUp(l.db, l.driver.repo, l.input.key)?.kind, "lead");
+    if (taken) claimLeadRun(l.db, repo, newPid());
+    else endLeadRun(l.db, repo, 0, { failed: true });
+    const before = leadRuns(l.db);
+    assert.equal(before.length, taken ? 1 : 0);
+    await handInDriver(l.paths, l.db, l.driver, l.input);
+    assert.equal(l.leadStarts(), 0);
+    assert.deepEqual(leadRuns(l.db), before);
+    assert.equal(pendingFollowUp(l.db, l.driver.repo, l.input.key), undefined);
+  }
+});
+
+test("a replay starts no curator for an answer whose request has failed or has a newer answer", () => {
+  const f = followUps();
+  try {
+    for (const newer of [false, true]) {
+      const input = f.asked();
+      assert.throws(() => answerDriver(f.db, f.authority, input, failing), /recorded/);
+      failKilled(f.db, f.root);
+      const row = () => requestRows(f.db).find((request) => request.requestId === input.id)!;
+      assert.equal(row().state, "failed");
+      if (newer) addAnswer(f.db, input.id, "the owner's answer");
+      const before = row();
+      assert.equal(before.state, newer ? "running" : "failed");
+      assert.equal(pendingFollowUp(f.db, f.root, input.key)?.kind, "curate");
+      answerDriver(f.db, f.authority, input, unexpected);
+      assert.deepEqual(row(), before);
+      assert.equal(pendingFollowUp(f.db, f.root, input.key), undefined);
+    }
+  } finally { f.close(); }
 });
 
 test("an answer whose curator cannot start names no runner, and a replay starts one", async (t) => {

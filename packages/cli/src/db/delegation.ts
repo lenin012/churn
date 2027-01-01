@@ -141,7 +141,8 @@ export function operationById(db: Db, repo: string, id: string): StoredOperation
 export type FollowUp =
   | { kind: "curate" }
   | { kind: "wake"; orders: { orderId: string; slug: string; event: string }[] }
-  | { kind: "lead"; orders: string[] }
+  /** `holder` is the process that handed the orders in, which holds them until a run of the lead does. */
+  | { kind: "lead"; orders: string[]; holder: number }
   | { kind: "release"; slug: string }
   | { kind: "stop"; attempts: string[] };
 
