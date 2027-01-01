@@ -488,29 +488,50 @@ function fails(l: Working, role: string) {
 const taskOf = (l: Working, n: number) =>
   l.all("SELECT state, retired_by FROM tasks WHERE order_id = ? AND n = CAST(? AS INTEGER)", l.orderId, String(n))[0];
 
-test("orders-23 a failed task that the owner retires stays failed, counts as settled and never runs again", async (t) => {
+for (const state of ["waiting", "failed"] as const) test(`orders-23 the owner retires a ${state} task without a later pass`, async (t) => {
   const l = working(t);
-  fails(l, "implementer");
-  l.work();
-  assert.equal(mergeRefusal(l.db, l.orderId, "owner"), "task 1 is failed");
-  await retire(l.orderId, 1, "Superseded.");
-  assert.deepEqual(taskOf(l, 1), { state: "failed", retired_by: "owner" });
+  if (state === "failed") fails(l, "implementer");
+  else addTask(l.db, l.orderId, { role: "implementer", brief: "b", checks: [] });
+  const event = addInput(l.db, l.orderId, "Go on.");
+  l.db.prepare("INSERT INTO queued_starts (order_id, n, event_id, queued_at) VALUES (?, 1, ?, 'then')").run(l.orderId, event);
+  l.db.prepare("INSERT INTO holds (order_id, held_by, at, released_at, resume) VALUES (?, 'owner', 'then', 'then', ?)")
+    .run(l.orderId, JSON.stringify([{ attemptId: "a", n: 1, note: null, eventId: event }]));
+  assert.equal(mergeRefusal(l.db, l.orderId, "owner"), `task 1 is ${state}`);
+  await retire(l.orderId, 1, "No longer needed.");
+  assert.deepEqual(taskOf(l, 1), { state, retired_by: "owner" });
   assert.equal(mergeRefusal(l.db, l.orderId, "owner"), undefined);
-  assert.deepEqual(l.start(l.orderId, addInput(l.db, l.orderId, "Go on.")), { refused: "task 1 is retired" });
+  assert.deepEqual(l.all("SELECT * FROM queued_starts"), []);
+  assert.deepEqual(l.all("SELECT resume FROM holds"), [{ resume: "[]" }]);
+  const inputs = l.all("SELECT payload FROM events WHERE kind = 'input' ORDER BY rowid");
+  assert.match(inputs.at(-1)!.payload as string, new RegExp(`Task 1 is retired: No longer needed.*remains ${state}, counts as settled`));
+  assert.deepEqual(l.start(l.orderId, addInput(l.db, l.orderId, "Again.")), { refused: "task 1 is retired" });
   await assert.rejects(retire(l.orderId, 1, "Again."), /task 1 is already retired/);
+  if (state === "waiting") {
+    const id = l.direct("a", "implementer");
+    assert.deepEqual(taskOf(l, 1), { state: "waiting", retired_by: "owner" });
+    assert.deepEqual(l.all("SELECT n FROM attempts JOIN tasks USING (task_id, order_id) WHERE attempt_id = ?", id), [{ n: 2 }]);
+  }
 });
 
-test("orders-23 only a failed task with a later pass is retired, and never a review", async (t) => {
+test("orders-23 running and passed tasks and reviews cannot be retired", async (t) => {
   const l = working(t);
-  fails(l, "implementer");
-  await assert.rejects(retire(l.orderId, 1, "Why."), /task 1 has no later task that passed/);
   fails(l, "reviewer");
   l.work();
-  addTask(l.db, l.orderId, { role: "implementer", brief: "b", checks: [] });
-  await assert.rejects(retire(l.orderId, 2, "Why."), /task 2 is a review/);
-  await assert.rejects(retire(l.orderId, 3, "Why."), /task 3 is passed/);
-  await assert.rejects(retire(l.orderId, 4, "Why."), /task 4 is waiting/);
+  l.direct("a", "implementer");
+  await assert.rejects(retire(l.orderId, 1, "Why."), /task 1 is a review/);
+  await assert.rejects(retire(l.orderId, 2, "Why."), /task 2 is passed/);
+  await assert.rejects(retire(l.orderId, 3, "Why."), /task 3 is running/);
   assert.equal(l.all("SELECT 1 FROM tasks WHERE retired_at IS NOT NULL").length, 0);
+});
+
+test("orders-23 the tester-fixer of a feature landing order cannot be retired", async (t) => {
+  const l = working(t);
+  addTask(l.db, l.orderId, { role: "tester-fixer", brief: "b", checks: [] });
+  const request = createRequest(l.db, { repo: l.repo, text: "a feature" });
+  l.db.prepare(`INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
+    VALUES (?, ?, 'feature', 'feature', '{}', 'then', ?)`).run(request, l.repo, l.orderId);
+  await assert.rejects(retire(l.orderId, 1, "Why."), /lands a feature/);
+  assert.deepEqual(taskOf(l, 1), { state: "waiting", retired_by: null });
 });
 
 test("orders-23 neither a worker nor the foreman can retire a task", async (t) => {

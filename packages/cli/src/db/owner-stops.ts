@@ -20,8 +20,8 @@ export const heldRefusal = (orderId: string) => `${HELD}: run \`churn release ${
 export const isSettled = `(state = 'passed' OR retired_at IS NOT NULL)`;
 
 /**
- * Retires a failed task that a later task of its order superseded: it stays failed, counts as settled, and never runs
- * again. An order that was handed to the foreman gets an input that says so. A refusal changes nothing.
+ * Retires a waiting or failed task: it keeps its state, counts as settled, and never runs again. An order that was
+ * handed to the foreman gets an input that says so. A refusal changes nothing.
  */
 export function retireTask(
   db: Db,
@@ -43,19 +43,17 @@ export function retireTask(
       .get(orderId, n);
     if (!task) throw new Error(`work order ${orderId} has no task ${n}`);
     if (task.retired_at !== null) throw new Error(`task ${n} is already retired`);
-    if (task.state !== "failed") throw new Error(`task ${n} is ${task.state}, and only a failed task is retired`);
+    if (task.state !== "failed" && task.state !== "waiting") {
+      throw new Error(`task ${n} is ${task.state}, and only a waiting or failed task is retired`);
+    }
     if (reviewRoles.includes(task.role as string)) throw new Error(`task ${n} is a review, which is not retired`);
     // The first task of a landing order is its tester-fixer's.
     const first = db.prepare("SELECT role FROM tasks WHERE order_id = ? ORDER BY n LIMIT 1").get(orderId)!;
     if (isLanding(db, orderId) && task.role === first.role) {
       throw new Error(`task ${n} is a ${task.role} task of an order that lands a feature, which is not retired`);
     }
-    if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ? AND n > ? AND state = 'passed'").get(orderId, n)) {
-      throw new Error(`task ${n} has no later task that passed`);
-    }
-
     const at = now();
-    // updated_at of the task stays the time of its failure.
+    // updated_at of the task stays the time of its last state change.
     db.prepare("UPDATE tasks SET retired_by = ?, retired_at = ?, retired_reason = ? WHERE task_id = ?")
       .run(by, at, why, task.task_id!);
     db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, orderId);
@@ -65,7 +63,7 @@ export function retireTask(
     const foreman = db.prepare("SELECT 1 FROM events WHERE order_id = ? AND kind = 'input'").get(orderId);
     const event = foreman
       ? reopenWithInput(db, orderId,
-          `Task ${n} is retired: ${why}\nIt remains failed, counts as settled, and must not run again.`)
+          `Task ${n} is retired: ${why}\nIt remains ${task.state}, counts as settled, and must not run again.`)
       : null;
     // The place of the dropped start may go to a task that a hold stopped.
     if (changes) queueResume(db, orderId);

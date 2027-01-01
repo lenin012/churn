@@ -101,7 +101,7 @@ export function claimAttempt(
     if (refusal) throw new Error(refusal);
 
     let task = db
-      .prepare("SELECT task_id, checks FROM tasks WHERE order_id = ? AND role = ? AND state IN ('waiting', 'running')")
+      .prepare("SELECT task_id, checks FROM tasks WHERE order_id = ? AND role = ? AND state IN ('waiting', 'running') AND retired_at IS NULL")
       .get(orderId, claim.role) as { task_id: string; checks: string } | undefined;
     if (!task) {
       const n = Number(db.prepare("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM tasks WHERE order_id = ?").get(orderId)!.n);
