@@ -14,9 +14,9 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
 
 ### Under one hour each
 
-1. **A roster for one project and its open orders.** Estimate: about 0.5 h. `churn roster --json` prints every project and every order, 13 MB on this machine, and the caller must filter it.
-   - Why: The driver reads the roster after every event of the factory. A driver that does not filter it pays for all 13 MB on each read, and the driver's cost is the one cost that no report shows. Uber measured 55 % to 100 % fewer tokens when a tool returns a summary in place of its raw output.
-   - Why this estimate: One option of one command and its test. The repair order of 2027-01-01 changed one test file and landed in 10 minutes; the stand-ins order changed 17 files and landed in 26.
+1. **The driver's skill reads the short floor, not the whole roster.** Estimate: about 0.5 h. The skill tells the driver to read `churn roster --json`, which is 14 MB on this machine. `churn roster --json --short` is 198 KB, and `churn driver-floor --repo <repo> --json` is under 1 KB for one project. The skill names neither.
+   - Why: The driver reads the roster after every event of the factory. A driver that does not filter it pays for all 14 MB on each read, and the driver's cost is the one cost that no report shows. Uber measured 55 % to 100 % fewer tokens when a tool returns a summary in place of its raw output. The MCP server for the driver replaces this entry when it lands.
+   - Why this estimate: A change to `skills/churn-driver/SKILL.md` and its wait helper, with no new command. The repair order of 2027-01-01 changed one test file and landed in 10 minutes.
 2. **The hc driver reports a failed start of `hc`.** Estimate: about 0.5 h. `connect()` in `packages/hc/src/index.ts` ignores the child's `error` and waits for its stdout to end. With no `hc` program, `hc.events().next()` never settles.
    - Why: A machine without `hc` hangs with no message. It is the first fault that a new installation can meet, and onboarding is where the owner found Churn opaque.
    - Why this estimate: One function in `packages/hc` and one unit test on the hc stand-in, which landed on 2027-01-01.
@@ -71,43 +71,49 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
 17. **The curator drafts a wide mechanical change.** Estimate: 2 to 3 h. It names every file, at most ten for a slice. A change that one command makes and the checks prove needs a route that names a pattern and a proof.
    - Why: The rename to Churn on 2026-12-27 touched 98 files and could not be drafted, so the owner made it outside the factory. Work repositories have renames and migrations of this kind.
    - Why this estimate: A new route in the curator and an ADR.
-18. **A delegation toggle that the floor respects.** Estimate: 3 to 4 h. Decision: which stops it covers. The owner hands the driver delegation in words, and the floor does not know it. To find out: where the toggle is set and how it ends; which stops it covers and which stay the owner's alone (`churn home approve`, `churn update`, a push, spending API credit); and how the record shows that the driver acted.
+18. **The driver acts under a recorded delegation.** Estimate: 2 to 4 h. Decision: which stops it covers. The owner console already has grants with a scope and a bound on spending (ADRs 0078 to 0080), and `churn driver-floor` shows them as `delegation.grants`. The driver session uses none of it: the owner hands it delegation in words, and the floor does not know. To find out: whether the driver takes the same grants; which stops a grant covers and which stay the owner's alone (`churn home approve`, `churn update`, a push, spending API credit); and how the record shows that the driver acted.
    - Why: The owner asked for it on 2026-12-31 and delegated in words three times since. The record cannot tell the driver's Hand in, reply or merge from the owner's.
-   - Why this estimate: It touches Hand in, replies, the merge stops and the records, and needs an ADR.
+   - Why this estimate: The grants, their records and their checks exist for the console. The work is to let the driver's commands run under one, which is less than the 3 to 4 h first guessed.
 19. **Work leaves as a push or a pull request.** Estimate: 3 to 5 h. Decision: the remote, and a review of the history first. One command pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. A work repository needs the pull request route. Before the first push of this repository, the owner reviews its history for text that must not be published.
    - Why: A work repository lands changes through pull requests, so without this route Churn cannot be used there. This repository is 92 commits ahead of its remote.
    - Why this estimate: About 2 h for the push command and the roster's field, and 2 to 3 h for the pull request route.
-20. **A benchmark for each role, from a repository's own landed orders.** Estimate: 4 to 6 h, after a spike. A landed order holds its request, plan, diff and review findings. A replay gives the cost, the quality and the reliability of a model on a harness for that role, and the role moves to the best of them.
+20. **An MCP server for the driver.** Estimate: 3 to 5 h. Decision: which actions the driver may take through it. The driver talks to Churn through a server with a few typed tools, in place of shell commands and a skill that explains their JSON. One call answers a whole question, such as why an order is blocked and what the owner can do about it, so the driver does not take several turns of roster, request list and logs to get there. A tool returns a digest, and the full record only when asked.
+   - Why: The owner asked for it on 2027-01-01, in place of the owner's client for now. On that day each event of the factory cost the driver two to four commands and a filter written by hand. Uber found that a tool which runs the whole loop and returns a summary saves 55 % to 100 % of the tokens, and that tool schemas are paid for on every turn, so the tools must be few. Any later client can use the same server.
+   - Why this estimate: Churn already serves two MCP tools to Codex workers, and `churn driver-floor` is the digest of one project. A server with about six tools over commands that exist. The owner decides what it may do: never `churn home approve`, `churn update` or a push.
+21. **A benchmark for each role, from a repository's own landed orders.** Estimate: 4 to 6 h, after a spike. A landed order holds its request, plan, diff and review findings. A replay gives the cost, the quality and the reliability of a model on a harness for that role, and the role moves to the best of them.
    - Why: Each role's model is chosen by judgement. The lean reviewer spike changed the model and the harness together, so its saving belonged to neither. On 2027-01-01 the implementer stopped nine times and nothing says whether the model or the brief was the cause. Uber builds such a benchmark for every agent and checks it again when models change.
    - Why this estimate: A spike first, on the replay script of `spikes/lean-reviewer`, then a command. Each run spends model tokens.
-21. **Onboarding that the driver leads.** Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.
+22. **Onboarding that the driver leads.** Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.
    - Why: The owner found onboarding slow and opaque on two repositories (2026-12-31). `churn onboard` prints a summary and one order ID, and nothing more while the factory is adapted. It is the first thing that the owner of a work repository sees.
    - Why this estimate: Changes to the driver's skill and to what `churn onboard` prints, after the questions are designed.
-22. **A release cycle.** Estimate: 4 to 8 h. Decision: what a release is. `churn update` selects a runtime release built from a commit of the source checkout (ADR 0082). There are no versions, no notes of what changed and no published artifact. To find out: what a release is, what must pass before one is cut, how an installation learns of one and rolls back, and how a second product name shares the code.
+23. **A release cycle.** Estimate: 4 to 8 h. Decision: what a release is. `churn update` selects a runtime release built from a commit of the source checkout (ADR 0082). There are no versions, no notes of what changed and no published artifact. To find out: what a release is, what must pass before one is cut, how an installation learns of one and rolls back, and how a second product name shares the code.
    - Why: The owner wants it before any work repository is onboarded (2026-12-31). No `churn update` runs until the backlog clears, so the first release is cut then, and it is the first one that an installation takes with nothing to say what it changes.
    - Why this estimate: Versions, notes and a way back. The range is wide because the owner's answers set the size.
-23. **Other sources of work.** Estimate: 3 to 5 h for each source. A backlog file in the repository, then GitHub issues and Jira.
+24. **Other sources of work.** Estimate: 3 to 5 h for each source. A backlog file in the repository, then GitHub issues and Jira.
    - Why: The owner's goal is to automate day-job work, and that work arrives as issues and tickets. A request is typed by hand today.
    - Why this estimate: One reader for each source, which enters as external text and waits for Hand in.
-24. **One `.churn` folder for an installation.** Estimate: 4 to 8 h. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; and how order ids stay apart across projects.
+25. **One `.churn` folder for an installation.** Estimate: 4 to 8 h. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; and how order ids stay apart across projects.
    - Why: The owner asked for it on 2026-12-31. These are in three places now: the config folder, the state directory, and `.factory/` in each repository.
    - Why this estimate: Every floor starts fresh at the first update, so no existing state or config has to move. That removes the migration, which was most of the earlier estimate of 1 to 2 days.
 
 ### More than a day
 
-25. **An owner's client outside the terminal.** Estimate: weeks, and a design first. The client is Churn's own and is not tied to herdr-app: a core API with thin adapters, and MCP for the driver. The local dashboard and the driver session do this work until then.
-   - Why: The owner's goal is to run day-job and freelance work from an app, not from terminals (2026-12-30). Every other entry is judged against it.
-   - Why this estimate: No API exists yet, so nothing can be estimated before a design.
+26. **One typed schema for the database, with generated migrations.** Estimate: a spike of 2 to 3 h, then 1 to 2 days. The schema is declared once. A migration is generated from a change to it, in the way of Prisma, and the code reads and writes through a typed interface in place of SQL strings and casts. To find out: which tool fits a repository with no build step on `node:sqlite`, since Prisma generates its client in a build step; or whether a schema file with a small generator of our own is enough.
+   - Why: The owner asked for it on 2027-01-01. `packages/cli/src/db/migrations.ts` is 69 statements appended by hand, and the 26 modules of `packages/cli/src/db/` are 6,200 lines that cast each row field by field. Every floor starts fresh at the first update, so no old database has to be carried and the schema can be restated once.
+   - Why this estimate: The spike picks the tool on two or three modules. The move then touches all 26 modules and every caller's types, in several orders.
+27. **An owner's client outside the terminal.** Estimate: weeks, and a design first. A client of Churn's own, not tied to herdr-app, on a core API with thin adapters. The owner moved it to evaluation on 2027-01-01: the MCP server for the driver comes first, and the local dashboard, `churn console` and the driver session do this work until then.
+   - Why: The owner's goal is to run day-job and freelance work from an app, not from terminals (2026-12-30). What the client needs from Churn is clearer once the driver's MCP server exists, because both use the same calls.
+   - Why this estimate: Nothing can be estimated before a design.
 
 ### No estimate
 
-26. **A worker is held to the files its order names.** Estimate: none. The review is what catches a stray edit.
+28. **A worker is held to the files its order names.** Estimate: none. The review is what catches a stray edit.
    - Why: On the fastify trial a worker changed a file outside its order's scope and the change merged. `docs/ONBOARDING.md` names this limit.
    - Why this estimate: No design is chosen.
-27. **The factory says which declared settings it does not act on.** Estimate: none. A `.factory/` may declare settings that this runtime does not act on, and the loader's warnings are shown only by `churn onboard`.
+29. **The factory says which declared settings it does not act on.** Estimate: none. A `.factory/` may declare settings that this runtime does not act on, and the loader's warnings are shown only by `churn onboard`.
    - Why: From the Open Factory Spec spike of 2026-12-26. `docs/ONBOARDING.md` names this limit.
    - Why this estimate: What is still true of it has not been checked since lanes got owner gates.
-28. **Whether the ai-memory tool stays.** Estimate: none. Decision: whether it stays. No worker has asked the memory anything (ADR 0029), and Churn's own factory uses none.
+30. **Whether the ai-memory tool stays.** Estimate: none. Decision: whether it stays. No worker has asked the memory anything (ADR 0029), and Churn's own factory uses none.
    - Why: A part that no worker uses is one more thing to install, secure and explain on a work machine.
    - Why this estimate: It is a decision, not work.
 
