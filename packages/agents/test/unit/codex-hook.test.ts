@@ -286,6 +286,23 @@ test("Git checks its effective directory and path operands", () => {
   }
 });
 
+test("Git uses the parsed separator and refuses nested repository discovery", () => {
+  const { worktree, mine } = linked();
+  mkdirSync(join(worktree, "--"));
+  mkdirSync(join(worktree, "src/.git"));
+  const diff = "--no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --";
+  const branch = "--no-pager -c core.fsmonitor=false branch --list";
+  for (const allow of [[], ["Bash(git *)"]]) {
+    const call = (command: string, cwd = worktree, protectedPaths = mine.protected) =>
+      judge({ ...mine, allow, protected: protectedPaths }, { tool_name: "Bash", tool_input: { command }, cwd });
+    assert.ok(call(`git -C -- ${diff}`, worktree, [join(worktree, "other/private.ts")]));
+    assert.equal(call(`git -C -- ${diff}`), undefined);
+    assert.ok(call(`git ${branch}`, join(worktree, "src/deep")));
+    assert.ok(call(`git -C src/deep ${branch}`));
+    assert.equal(call(`git ${branch}`), undefined);
+  }
+});
+
 test("allows the commands that the rules allow", () => {
   for (const command of allowed) assert.equal(bash(command), undefined, command);
 });

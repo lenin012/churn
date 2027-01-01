@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { text } from "node:stream/consumers";
@@ -386,12 +386,23 @@ function gitDirectory(rules: HookRules, cwd: string, word?: Word): string | unde
   try {
     const base = realpathSync(cwd);
     if (!statSync(base).isDirectory() || !gitInside(rules.worktree, base)) return undefined;
-    if (!word) return base;
-    if (word.glob || word.unclear || word.value.startsWith("~")) return undefined;
-    const paths = gitPaths(base, word.value);
-    if (paths.some((path) => !gitInside(rules.worktree, path) || isProtected(rules, path))) return undefined;
-    const folder = realpathSync(paths[1]);
-    return statSync(folder).isDirectory() && gitInside(rules.worktree, folder) ? folder : undefined;
+    let folder = base;
+    if (word) {
+      if (word.glob || word.unclear || word.value.startsWith("~")) return undefined;
+      const paths = gitPaths(base, word.value);
+      if (paths.some((path) => !gitInside(rules.worktree, path) || isProtected(rules, path))) return undefined;
+      folder = realpathSync(paths[1]);
+      if (!statSync(folder).isDirectory() || !gitInside(rules.worktree, folder)) return undefined;
+    }
+    for (let path = folder; path !== rules.worktree; path = dirname(path)) {
+      try {
+        lstatSync(join(path, ".git"));
+        return undefined;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+      }
+    }
+    return folder;
   } catch {
     return undefined;
   }
@@ -479,12 +490,13 @@ function judgeSimple(
   if (name === "git" && first === "git") {
     const c = args.indexOf("-C");
     if (c >= 0 && (args.indexOf("-C", c + 1) >= 0 || c >= args.indexOf(plain[1]))) return "the command is not listed";
-    const gitArgs = c < 0 ? args : [...args.slice(0, c), ...args.slice(c + 2)];
+    const gitWords = c < 0 ? words.slice(1) : [...words.slice(1, c + 1), ...words.slice(c + 3)];
+    const gitArgs = gitWords.map((word) => word.value);
     if (gitRead(gitArgs, patterns(rules.allow, "Bash").some((rule) => rule.test(typed)))) {
       const folder = gitDirectory(rules, cwd, c < 0 ? undefined : words[c + 2]);
       if (!folder) return "the git folder is outside the worktree or is not a directory";
-      const separator = args.indexOf("--");
-      const operands = separator < 0 ? [] : words.slice(separator + 2);
+      const separator = gitArgs.indexOf("--");
+      const operands = separator < 0 ? [] : gitWords.slice(separator + 1);
       if (gitArgs.includes("main:docs/rules-catalogue.md")) {
         operands.push({ value: join(rules.worktree, "docs/rules-catalogue.md"), at: 0, glob: false, unclear: false });
       }
