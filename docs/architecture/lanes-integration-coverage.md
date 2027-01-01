@@ -1,24 +1,20 @@
 # Lane integration coverage ledger
 
-This ledger inventories the original registrations in `packages/cli/test/integration/`. Each row is one expanded title. `Gap` retains a case until equivalent process-free assertions are verified; a catalogue ID names the nearest rule, not necessarily complete coverage. `none` means the missing behavior has no exact catalogue ID. Eight intake cases have been removed in this step.
+This ledger inventories the original registrations in `packages/cli/test/integration/`. Each row is one expanded title. `Gap` retains a case until equivalent process-free assertions are verified; a catalogue ID names the nearest rule, not necessarily complete coverage. `none` means the missing behavior has no exact catalogue ID.
 
 ## Baseline and projection
 
-| File | Historical cases / seconds | Original source cases / logged seconds | Conditional projected cases / logged seconds |
+| File | Historical cases / seconds | Original source cases / logged seconds | Final cases / prior-run seconds |
 |---|---:|---:|---:|
-| lane-intake | 18 / 103 | 20 / 107.8 | 5 / 40.9 |
-| lane-execution | 7 / 117 | 7 / 117.1 | 6 / 95.4 |
+| lane-intake | 18 / 103 | 20 / 107.8 | 12 / 75.9 |
+| lane-execution | 7 / 117 | 7 / 117.1 | 7 / 117.1 |
 | line-assembly-routing | 6 / 61 | 6 / 61.4 | 5 / 59.6 |
 | line-assembly-home-review | 3 / 85 | 5 / 124.3 | 5 / 124.3 |
-| Total | 34 / 366 | 38 / 410.6 | 21 / 320.3 |
+| Total | 34 / 366 | 38 / 410.6 | 29 / 377.0 |
 
-After this step, intake has 12 cases and approximately 75.9 logged case seconds; the four suites together have 30 cases and approximately 378.7 logged case seconds. The eight removed cases total 31,881.019664 ms in the original log. The changed intake file's integration check is pending at landing.
+Nine whole cases were removed: eight intake cases totaling 31,881.019664 ms in the original log, and one routing case of approximately 1.7 seconds. Together they account for approximately 33.6 prior-run case seconds. The final count exceeds the original 21-case projection by eight because the corresponding cases lacked equivalent evidence. The changed integration files await their landing checks. The independent home-approval setup has an unknown cost.
 
-The execution step removes no whole case; the two narrowed cases have no per-variant timings. The changed execution integration file's check is pending at landing because this role cannot run it.
-
-The routing step removes one case, approximately 1.7 prior-run case seconds: routing now has 5 cases and approximately 59.6 case seconds, and the four suites have 29 cases and approximately 377.0 case seconds. Both changed integration files await their landing checks. The independent home-approval setup has an unknown cost.
-
-Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823–833. All 38 titles match the original source. Case durations in milliseconds were summed before rounding to seconds; their sum is about 410.6 seconds. This is one run under parallel load on another commit, not a wall-time measurement. The proposed removal of 17 cases and 90.3 case seconds is conditional on proving equivalent coverage; it is not a result. Variant cuts have no separate timings, and the cost of making home approval independent is unknown.
+Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823–833. All 38 titles match the original source. Case durations in milliseconds were summed before rounding to seconds; their sum is about 410.6 seconds. This is one run under parallel load on another commit, not a wall-time measurement. The proposed removal of 17 cases and 90.3 case seconds was conditional on proving equivalent coverage; it is not the result. Variant cuts have no separate timings, and the cost of making home approval independent is unknown. The historical 34-case count predates the 38 source registrations; the reason for the difference was not established.
 
 ## Ranked findings
 
