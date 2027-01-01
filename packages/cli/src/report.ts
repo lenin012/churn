@@ -17,6 +17,7 @@ import {
 
 type Records = ReturnType<typeof reportRecords>;
 type Group = ReturnType<typeof recordsIn>["groups"][number];
+const gapNotices = Symbol("gap notices");
 
 const DAY = 86_400_000;
 const ms = (at: string) => Date.parse(at);
@@ -313,6 +314,19 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
   const commitFlags = wasteFlagsOf(orders, attempts, from, to, card);
   const evidence = firstOfEach(found.flatMap((records) => records.attemptArtifacts ?? []), (row) => row.attemptId);
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
+  const notices: { orderId: string; reason: string }[] = [];
+  const unknown: { orderId: string; interval: Interval; reason: string }[] = [];
+  const coverage = firstOfEach(found.flatMap((records) => records.holdCoverage ?? []), (row) => row.orderId);
+  for (const order of orders) {
+    const since = coverage.find((row) => row.orderId === order.orderId)?.since;
+    const boundary = since ? Date.parse(since) : NaN;
+    unknown.push({ orderId: order.orderId, interval: [-Infinity, Number.isFinite(boundary) ? boundary : Infinity],
+      reason: "historical hold coverage is incomplete" });
+  }
+  for (const group of histories) for (const attempt of group.attempts) {
+    if (!group.started.has(attempt.attemptId)) unknown.push({ orderId: attempt.orderId,
+      interval: [-Infinity, Infinity], reason: "historical owner blocks may be missing" });
+  }
   const wasteFlags = [...commitFlags,
     ...gapFlagsOf(orders, attempts.filter((attempt) => {
       const order = orders.find((item) => item.orderId === attempt.orderId);
@@ -331,7 +345,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
       changes: histories.flatMap((group) => group.changes),
       events: histories.flatMap((group) => group.events),
       holdIntervals: found.flatMap((records) => records.holdIntervals ?? []),
-    }, to))];
+    }, to, unknown), unknown, notices)];
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.harness ?? "claude-code", session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
@@ -369,7 +383,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
   const usage = usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups,
     landingGroups(from, to));
   const prior = previous ? before() : undefined;
-  return {
+  const report = {
     repo,
     from: new Date(from).toISOString(),
     to: new Date(to).toISOString(),
@@ -384,6 +398,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
       { from: from - (to - from), to: from, ...prior.usage.window },
       { from, to, ...usage.window }) }),
   };
+  return Object.defineProperty(report, gapNotices, { value: notices }) as typeof report & { [gapNotices]: typeof notices };
 }
 
 const shown = (key: string, value: unknown) =>
@@ -400,14 +415,15 @@ function textOf(key: string, value: unknown, indent: string): string[] {
 }
 
 export function reportText(
-  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback, wasteFlags }: ReturnType<typeof reportOf>,
+  { repo, from, to, overall, lanes, fullRuns, usage, previous, priceChange, driver, feedback, wasteFlags, [gapNotices]: notices }: ReturnType<typeof reportOf>,
 ): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
   return [
     `repo: ${repo}`, `from: ${from}`, `to: ${to}`,
     ...usageText(usage),
-    ...(wasteFlags ? wasteText(wasteFlags) : []),
+    ...(wasteFlags || notices?.length ? [...wasteText(wasteFlags ?? []),
+      ...(notices ?? []).map(({ orderId, reason }) => `  - ${orderId}: handoff gaps cannot be measured because ${reason}.`)] : []),
     ...(driver ? driverText(driver) : []),
     ...(previous ? previousText(previous) : []),
     ...(priceChange ? priceChangeText(priceChange) : []),

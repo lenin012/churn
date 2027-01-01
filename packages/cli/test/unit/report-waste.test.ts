@@ -57,6 +57,25 @@ test("effective holds exclude their recorded interval from handoff idle", () => 
   assert.deepEqual(waitGap(records), []);
 });
 
+test("unknown evidence excludes only affected handoffs from the threshold and advice", () => {
+  const open = { ...order, state: "open", createdAt: waitAt(0) } as Order;
+  const rows = [attempt("a", 1, { taskId: "a", startedAt: waitAt(0), endedAt: waitAt(1) }),
+    attempt("b", 1, { taskId: "b", startedAt: waitAt(5), endedAt: waitAt(6) }),
+    attempt("c", 1, { taskId: "c", startedAt: waitAt(9), endedAt: waitAt(10) })];
+  const notices: { orderId: string; reason: string }[] = [];
+  const unknown = [{ orderId: order.orderId, interval: [Date.parse(waitAt(2)), Date.parse(waitAt(3))] as [number, number], reason: "missing history" }];
+  const flags = gapFlagsOf([open], rows, [], from, Date.parse(waitAt(10)), [], unknown, notices);
+  assert.deepEqual(flags.map((flag) => flag.taskId), ["c"]);
+  assert.equal(flags[0]!.orderShare, 0.3);
+  assert.deepEqual(notices, [{ orderId: order.orderId, reason: "missing history" }]);
+  const records = waitRecords();
+  records.changes.push({ orderId: order.orderId, name: "order.blocked", at: waitAt(2) },
+    { orderId: order.orderId, name: "order.reopened", at: waitAt(4) });
+  const ambiguous: typeof unknown = [];
+  ownerCoverageOf(records, Date.parse(waitAt(10)), ambiguous);
+  assert.match(ambiguous[0]!.reason, /ambiguous/);
+});
+
 test("inter-task gaps use the union of coverage and the unrounded order share", () => {
   const at = (hour: number) => new Date(from + hour * 3600000).toISOString();
   const open = { ...order, state: "open", createdAt: at(0) } as Order;
@@ -213,6 +232,7 @@ test("assembled handoff uses launch inside the window when the claim precedes it
     const db = openDb(join(root, "state/projects/a/churn.sqlite"));
     createOrder(db, { factory: "t", repo, slug: "gap", title: "gap", goal: "g", direct: false, definitionHash: "" });
     db.prepare("UPDATE orders SET created_at = '2026-01-01T00:00:00Z' WHERE order_id = 't/gap'").run();
+    db.prepare("UPDATE hold_coverage SET since = '2026-01-01T00:00:00Z' WHERE order_id = 't/gap'").run();
     for (const n of [1, 2]) {
       db.prepare(`INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
         VALUES (?, 't/gap', ?, 'build', '', 'waiting', '[]', '2026-01-01', '2026-01-01')`).run(`t/gap#${n}`, n);
@@ -224,11 +244,15 @@ test("assembled handoff uses launch inside the window when the claim precedes it
         VALUES (?, 't/gap', ?, 1, ?, 'no_report', 1, ?, ?)`).run(`gap${n}`, `t/gap#${n}`, dir,
         n === 1 ? "2026-01-01T01:00:00Z" : "2026-01-01T04:00:00Z",
         n === 1 ? "2026-01-01T02:00:00Z" : "2026-01-01T09:00:00Z");
+      db.prepare("INSERT INTO outbox (name, data, at) VALUES (?, ?, ?)")
+        .run("attempt.started", JSON.stringify({ id: `gap${n}`, orderId: "t/gap" }), "2026-01-01T01:00:00Z");
     }
     db.prepare(`INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
       VALUES ('t/gap#3', 't/gap', 3, 'build', '', 'waiting', '[]', '2026-01-01', '2026-01-01')`).run();
     db.prepare(`INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at)
       VALUES ('gap3', 't/gap', 't/gap#3', 1, ?, 'running', 1, '2026-01-01T11:00:00Z')`).run(join(root, "gap3"));
+    db.prepare("INSERT INTO outbox (name, data, at) VALUES (?, ?, ?)")
+      .run("attempt.started", JSON.stringify({ id: "gap3", orderId: "t/gap" }), "2026-01-01T11:00:00Z");
     db.close();
     const report = reportOf(repo, Date.parse("2026-01-01T06:00:00Z"), Date.parse("2026-01-01T10:00:00Z"), card);
     const gap = report.wasteFlags!.find((flag) => flag.kind === "inter_task_gap");
@@ -236,6 +260,16 @@ test("assembled handoff uses launch inside the window when the claim precedes it
     assert.equal(gap?.orderShare, 0.6);
     assert.equal(gap?.taskId, "t/gap#2");
     assert.match(reportText(report), /360 minutes inter-task idle/);
+    const incompleteDb = openDb(join(root, "state/projects/a/churn.sqlite"));
+    incompleteDb.prepare("UPDATE hold_coverage SET since = '2026-01-02T00:00:00Z' WHERE order_id = 't/gap'").run();
+    incompleteDb.close();
+    const incomplete = reportOf(repo, Date.parse("2026-01-01T06:00:00Z"), Date.parse("2026-01-01T10:00:00Z"), card);
+    assert.equal(incomplete.wasteFlags, undefined);
+    assert.match(reportText(incomplete), /t\/gap: handoff gaps cannot be measured because historical hold coverage is incomplete/);
+    assert.ok(!JSON.stringify(incomplete).includes("historical hold coverage"));
+    const restoredDb = openDb(join(root, "state/projects/a/churn.sqlite"));
+    restoredDb.prepare("UPDATE hold_coverage SET since = '2026-01-01T00:00:00Z' WHERE order_id = 't/gap'").run();
+    restoredDb.close();
     rmSync(join(root, "gap2", "attempt-result.json"));
     const fallback = reportOf(repo, Date.parse("2026-01-01T00:00:00Z"), Date.parse("2026-01-01T06:00:00Z"), card);
     const fallbackGap = fallback.wasteFlags!.find((flag) => flag.kind === "inter_task_gap");

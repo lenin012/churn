@@ -61,7 +61,8 @@ export function wasteFlagsOf(orders: Records["orders"], attempts: Attempt[], fro
   return findings;
 }
 
-export function ownerCoverageOf(records: Pick<Records, "ownerGates" | "changes" | "events" | "holdIntervals">, end: number) {
+export function ownerCoverageOf(records: Pick<Records, "ownerGates" | "changes" | "events" | "holdIntervals">, end: number,
+  unknown: { orderId: string; interval: Interval; reason: string }[] = []) {
   const coverage: { orderId: string; interval: Interval }[] = [];
   const add = (orderId: string, start: string, finish: string | null) => {
     const a = Date.parse(start), b = finish === null ? end : Date.parse(finish);
@@ -71,28 +72,43 @@ export function ownerCoverageOf(records: Pick<Records, "ownerGates" | "changes" 
   for (const [index, block] of records.changes.entries()) {
     if (block.name !== "order.blocked") continue;
     const next = records.changes.slice(index + 1).find((change) => change.orderId === block.orderId);
-    if (next?.name !== "order.reopened") continue;
+    if (next?.name !== "order.reopened") {
+      unknown.push({ orderId: block.orderId, interval: [Date.parse(block.at), end], reason: "the end of an owner block is unknown" });
+      continue;
+    }
     const near = records.events.filter((event) => event.orderId === block.orderId &&
       Math.abs(Date.parse(event.at) - Date.parse(next.at)) <= SAME);
     const input = near[0];
     if (near.length === 1 && input!.kind === "input" && input!.delegated === null &&
         Date.parse(input!.at) >= Date.parse(next.at)) add(block.orderId, block.at, input!.at);
+    else if (!(near.length === 1 && input!.kind === "input" && input!.delegated !== null &&
+        Date.parse(input!.at) >= Date.parse(next.at)))
+      unknown.push({ orderId: block.orderId, interval: [Date.parse(block.at), Date.parse(next.at) + SAME],
+        reason: "the owner block's reopening evidence is ambiguous" });
   }
-  for (const hold of records.holdIntervals) if (hold.endKnown) add(hold.orderId, hold.startedAt, hold.endedAt);
+  for (const hold of records.holdIntervals) {
+    if (hold.endKnown) add(hold.orderId, hold.startedAt, hold.endedAt);
+    else unknown.push({ orderId: hold.orderId, interval: [Date.parse(hold.startedAt), end], reason: "a hold's end is unknown" });
+  }
   return coverage;
 }
 
 export function gapFlagsOf(orders: Records["orders"], attempts: Attempt[], gates: Records["gates"], from: number, to: number,
-  ownerCoverage: { orderId: string; interval: Interval }[] = []) {
+  ownerCoverage: { orderId: string; interval: Interval }[] = [],
+  unknown: { orderId: string; interval: Interval; reason: string }[] = [],
+  notices: { orderId: string; reason: string }[] = []) {
   const findings: { kind: "inter_task_gap"; orderId: string; taskId: string; role: string;
     durationSeconds: number; orderShare: number; remedy: string }[] = [];
   for (const order of orders) {
+    const notice = (reason: string) => { if (!notices.some((row) => row.orderId === order.orderId && row.reason === reason))
+      notices.push({ orderId: order.orderId, reason }); };
     const own = attempts.filter((a) => a.orderId === order.orderId && a.result !== "not_started");
     const start = Date.parse(order.createdAt);
+    if (Number.isFinite(start) && start >= to) continue;
     const terminal = order.state === "merged" ? order.mergedAt : order.state === "cancelled" ? order.updatedAt : null;
-    if (order.state === "cancelled" && own.some((a) => a.stoppedBy === "cancel")) continue;
+    if (order.state === "cancelled" && own.some((a) => a.stoppedBy === "cancel")) { notice("the cancellation time is uncertain"); continue; }
     const end = order.state === "merged" || order.state === "cancelled" ? Date.parse(terminal ?? "") : to;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) { notice("the order's time bounds are unknown or invalid"); continue; }
     const intervals: Interval[] = ownerCoverage.filter((row) => row.orderId === order.orderId).map((row) => row.interval);
     let uncertain = false;
     for (const row of [...own, ...gates.filter((g) => g.orderId === order.orderId)]) {
@@ -101,7 +117,7 @@ export function gapFlagsOf(orders: Records["orders"], attempts: Attempt[], gates
       if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) { uncertain = true; break; }
       intervals.push([a, b]);
     }
-    if (uncertain) continue;
+    if (uncertain) { notice("an attempt or merge gate has unknown or invalid time bounds"); continue; }
     const tasks = [...Map.groupBy(own, (a) => a.taskId).values()].map((rows) => {
       const sorted = rows.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
       return { first: sorted[0]!, start: Date.parse(sorted[0]!.startedAt),
@@ -116,11 +132,13 @@ export function gapFlagsOf(orders: Records["orders"], attempts: Attempt[], gates
     }
     // Split overlapping candidates so that no idle instant is attributed twice.
     let countedUntil = -Infinity;
-    const measured = candidates.map(({ task, interval: [a, b] }) => {
+    const measured = candidates.flatMap(({ task, interval: [a, b] }) => {
       const left = Math.max(a, countedUntil);
       countedUntil = Math.max(countedUntil, b);
+      const affected = unknown.filter((row) => row.orderId === order.orderId && row.interval[0] < b && row.interval[1] > left);
+      if (affected.length) { for (const row of affected) notice(row.reason); return []; }
       const busy = intervals.map(([x, y]): Interval => [Math.max(x, left), Math.min(y, b)]).filter(([x, y]) => y > x);
-      return { task, duration: Math.max(0, b - left - covered(busy)) };
+      return [{ task, duration: Math.max(0, b - left - covered(busy)) }];
     });
     const total = measured.reduce((sum, row) => sum + row.duration, 0);
     if (total / (end - start) <= 0.25) continue;
