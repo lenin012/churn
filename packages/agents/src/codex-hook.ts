@@ -391,10 +391,10 @@ function gitPaths(cwd: string, word: string): string[] {
   return [resolve(cwd, word), reached(cwd, word)];
 }
 
-type IndexMetadata = (folder: string) => Buffer | undefined;
+type IndexMetadata = (folder: string, source: string) => Buffer | undefined;
 
-const indexMetadata: IndexMetadata = (folder) => {
-  const result = spawnSync("git", ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "--stage", "-z", "--full-name"],
+const indexMetadata: IndexMetadata = (folder, source) => {
+  const result = spawnSync("git", ["--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "ls-files", "--stage", "-z", "--full-name", "--", source],
     { cwd: folder, timeout: 5000, maxBuffer: 1024 * 1024 });
   return result.error || result.status !== 0 ? undefined : result.stdout;
 };
@@ -421,7 +421,7 @@ function gitMove(rules: HookRules, cwd: string, words: Word[], index: IndexMetad
       realpathSync(dirname(destinationPath));
     }
     const effective = destStat?.isDirectory() ? join(destinationPath, basename(sourcePath)) : destinationPath;
-    const data = index(rules.worktree);
+    const data = index(rules.worktree, relative(rules.worktree, sourcePath) || ".");
     if (!data) return "the git index metadata is unavailable";
     const decoded = data.toString("utf8");
     if (!Buffer.from(decoded).equals(data) || (decoded && !decoded.endsWith("\0"))) return "the git index metadata is unavailable";

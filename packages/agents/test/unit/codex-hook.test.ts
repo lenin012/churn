@@ -558,6 +558,25 @@ test("git move requires the exact write grant and safe paths", () => {
   }
 });
 
+test("git move scopes index metadata to the literal source", () => {
+  const { worktree, mine } = linked();
+  const entries = [
+    { path: "src/a.ts", stage: 0 },
+    { path: "conflict.txt", stage: 1 },
+  ];
+  let requested: string | undefined;
+  const reason = judge({ ...mine, allow: ["Bash(git mv *)"] },
+    { tool_name: "Bash", tool_input: { command: "git mv src/a.ts renamed.ts" }, cwd: worktree },
+    undefined, (folder, source) => {
+      assert.equal(folder, worktree);
+      requested = source;
+      return Buffer.from(entries.filter((entry) => entry.path === source || entry.path.startsWith(`${source}/`))
+        .map((entry) => `100644 ${"a".repeat(40)} ${entry.stage}\t${entry.path}\0`).join(""));
+    });
+  assert.equal(requested, "src/a.ts");
+  assert.equal(reason, undefined);
+});
+
 test("follows links to a protected file", () => {
   const { worktree, codex, run } = linked();
   symlinkSync(join(codex, "auth.json"), join(worktree, "login"));
