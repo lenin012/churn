@@ -11,7 +11,7 @@ import type { Ticket } from "./test-line.ts";
 /** What a reading of an attempt's session says it used. */
 export type Usage = Pick<
   SettlementReading,
-  "tokens" | "refusedCalls" | "model" | "modelCalls" | "cacheLifetimes" | "modelParts" | "lowerBound"
+  "tokens" | "reasoningOutputTokens" | "refusedCalls" | "model" | "modelCalls" | "cacheLifetimes" | "modelParts" | "lowerBound"
 >;
 
 export function setTaskState(db: Db, taskId: string, state: "waiting" | "running" | "passed" | "failed") {
@@ -163,16 +163,16 @@ export const isDropped = (db: Db, attemptId: string) =>
 /** Without a reading the columns stay NULL. Call inside the transaction that settles the attempt. */
 function setUsage(db: Db, attemptId: string, usage?: Usage) {
   if (!usage) return;
-  const { tokens, refusedCalls, model, modelCalls, cacheLifetimes, modelParts, lowerBound } = usage;
+  const { tokens, reasoningOutputTokens, refusedCalls, model, modelCalls, cacheLifetimes, modelParts, lowerBound } = usage;
   db.prepare(
     `UPDATE attempts SET input_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?, output_tokens = ?,
        refused_calls = ?, model = ?, model_calls = ?, cache_creation_5m_tokens = ?, cache_creation_1h_tokens = ?,
-       tokens_lower_bound = ?, model_parts = ?
+       tokens_lower_bound = ?, model_parts = ?, reasoning_output_tokens = ?
      WHERE attempt_id = ?`,
   ).run(tokens?.input ?? null, tokens?.cacheRead ?? null, tokens?.cacheCreation ?? null, tokens?.output ?? null,
     refusedCalls, model ?? null, modelCalls ?? null, cacheLifetimes?.fiveMinutes ?? null,
     cacheLifetimes?.oneHour ?? null, lowerBound === undefined ? null : Number(lowerBound),
-    modelParts ? JSON.stringify(modelParts) : null, attemptId);
+    modelParts ? JSON.stringify(modelParts) : null, reasoningOutputTokens ?? null, attemptId);
 }
 
 /** A curator run of a request, or a foreman run of a work order, that ended. */

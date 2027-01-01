@@ -194,7 +194,7 @@ export function timingRecords(db: Db) {
     attemptId: string; orderId: string; role: string; result: string; startedAt: string; endedAt: string | null;
     baseCommit: string | null; headCommit: string | null; sessionId: string | null; resumed: number | null;
     inputTokens: number | null; cacheReadTokens: number | null; cacheCreationTokens: number | null;
-    outputTokens: number | null; refusedCalls: number | null; taskId: string; outcome: string | null;
+    outputTokens: number | null; reasoningOutputTokens: number | null; refusedCalls: number | null; taskId: string; outcome: string | null;
     stoppedBy: StopCause | null; model: string | null; modelCalls: number | null;
     cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null; tokensLowerBound: number | null;
     modelParts: string | null; harness: string | null; modelSource: "restored" | "inferred" | null;
@@ -242,7 +242,8 @@ export function timingRecords(db: Db) {
          result, started_at AS startedAt, ended_at AS endedAt,
          base_commit AS baseCommit, head_commit AS headCommit, session_id AS sessionId, resumed,
          input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
-         cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls,
+         cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens,
+         reasoning_output_tokens AS reasoningOutputTokens, refused_calls AS refusedCalls,
          model, model_calls AS modelCalls, cache_creation_5m_tokens AS cacheCreation5mTokens,
          cache_creation_1h_tokens AS cacheCreation1hTokens, tokens_lower_bound AS tokensLowerBound,
          model_parts AS modelParts, harness, model_source AS modelSource, prompt_cache_ttl AS promptCacheTtl

@@ -47,6 +47,8 @@ export interface Direction {
   context?: { used: number; window: number };
   /** Of the main conversation's messages, each counted once; absent when none recorded usage. */
   tokens?: TokenCounts;
+  /** Recorded reasoning output, included in `tokens.output`. */
+  reasoningOutputTokens?: number;
   /** The one model of every real response of the main conversation; absent when they differ or none names one. */
   model?: string;
   /** Real responses of the main conversation, each counted once; 0 is a count. */

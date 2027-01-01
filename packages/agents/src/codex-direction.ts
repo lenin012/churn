@@ -116,12 +116,19 @@ function parse(before: string, text: string): Parsed {
     }
   }
   const tokens = total && (!before || earlier) ? spent(total, earlier) : undefined;
+  const startReasoning = before ? (earlier as any)?.reasoning_output_tokens : 0;
+  const endReasoning = (total as any)?.reasoning_output_tokens;
+  const reasoning = endReasoning - startReasoning;
+  const reasoningOutputTokens = tokens && Number.isSafeInteger(startReasoning) && startReasoning >= 0 &&
+    Number.isSafeInteger(endReasoning) && endReasoning >= 0 && reasoning >= 0 && reasoning <= tokens.output
+    ? reasoning : undefined;
   const [model, ...others] = new Set(responses.values());
   const direction: Direction = {
     todos: [],
     ...(lastMessage !== undefined && { lastMessage }),
     ...(context && !unfinished && { context }),
     ...(tokens && { tokens }),
+    ...(reasoningOutputTokens !== undefined && { reasoningOutputTokens }),
     recentTools: recentTools.slice(-10),
     denied: denied.slice(-10),
     refusedCalls: refused.size,

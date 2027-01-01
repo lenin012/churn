@@ -736,4 +736,6 @@ export const migrations = [
      harness TEXT NOT NULL CHECK (harness IN ('claude-code', 'codex')),
      changed_at TEXT NOT NULL
    );`,
+  // Codex reasoning output is an optional subset of output tokens (ADR 0124); no backfill.
+  `ALTER TABLE attempts ADD COLUMN reasoning_output_tokens INTEGER;`,
 ];

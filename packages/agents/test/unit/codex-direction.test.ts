@@ -125,6 +125,7 @@ test("reads a Sol session", async () => {
   const path = transcript(prompt(1));
   const result = await readCodexTranscript(path);
   assert.deepEqual(result?.direction.tokens, { input: 1383, cacheRead: 37863, cacheCreation: 0, output: 282 });
+  assert.equal(result?.direction.reasoningOutputTokens, 35);
   assert.equal(result?.direction.model, "gpt-6.2-sol");
   assert.equal(result?.direction.modelCalls, 2);
   assert.deepEqual(result?.direction.context, { used: 10078, window: 475000 });
@@ -135,8 +136,31 @@ test("reads a Sol session", async () => {
   assert.equal(result?.size, Buffer.byteLength(prompt(1)));
 
   const settled = await readCodexSettlement(path);
+  assert.equal(settled?.reasoningOutputTokens, 35);
   assert.deepEqual(settled?.modelParts, [{ model: "gpt-6.2-sol", tokens: settled?.tokens }]);
   assert.equal(settled?.lowerBound, false);
+});
+
+test("reads reasoning only from valid cumulative counters at both ends", async () => {
+  const record = (input: number, output: number, reasoning: unknown) => event({
+    type: "token_count",
+    info: { total_token_usage: { input_tokens: input, output_tokens: output, reasoning_output_tokens: reasoning } },
+  });
+  const cases: [unknown, unknown, number | undefined][] = [
+    [5, 5, 0], [5, 8, 3], [undefined, 8, undefined], [5, undefined, undefined],
+    [null, 8, undefined], [5, "8", undefined], [-1, 8, undefined], [5, -1, undefined],
+    [1.5, 8, undefined], [5, Number.MAX_SAFE_INTEGER + 1, undefined], [8, 5, undefined], [5, 16, undefined],
+  ];
+  for (const [start, end, expected] of cases) {
+    const before = jsonl([record(100, 20, start)]);
+    const path = transcript(before + jsonl([record(120, 30, end)]));
+    const result = await readCodexSettlement(path, Buffer.byteLength(before));
+    assert.deepEqual(result?.tokens, { input: 20, cacheRead: 0, cacheCreation: 0, output: 10 });
+    assert.equal(result?.reasoningOutputTokens, expected, `${start} -> ${end}`);
+  }
+  const fresh = await readCodexSettlement(transcript(jsonl([record(20, 10, 0)])));
+  assert.deepEqual(fresh?.tokens, { input: 20, cacheRead: 0, cacheCreation: 0, output: 10 });
+  assert.equal(fresh?.reasoningOutputTokens, 0);
 });
 
 test("lists the files that a Terra session changed", async () => {
