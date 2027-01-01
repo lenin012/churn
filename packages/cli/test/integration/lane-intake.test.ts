@@ -1,6 +1,6 @@
 // The owner hands in the lane of new work (ADR 0081). The curator tests' repository, with two lanes.
 import {
-  answered, asking, blocked, clean, ended, handedIn, handIn, listed, model, newestOrder, orderCount, proposing, rows,
+  answered, asking, blocked, clean, ended, handIn, listed, model, orderCount, proposing, rows,
   settled, sliced, submit, wakes,
 } from "../curate-env.ts";
 import { churn, configure, git, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until, worker } from "../env.ts";
@@ -13,7 +13,6 @@ import type { CuratorResult } from "../../src/curator.ts";
 import { createRequest, finishRequest, openDb, ordersInLane } from "../../src/db.ts";
 import type { FeatureDraft, LaneDefinitionDraft, OrderDraft } from "../../src/draft.ts";
 import { withPreview } from "../../src/lane-authoring.ts";
-import { order } from "../../src/order.ts";
 import { waking } from "../wait-state.ts";
 import { pathsOfRequest } from "../../src/state.ts";
 
@@ -89,18 +88,6 @@ const lanesOf = (orders: { orderId: string }[]) =>
 const feature = (slices: FeatureDraft["slices"] = sliced.slices): CuratorResult =>
   ({ kind: "feature", feature: { ...sliced, ...proposed, slices } });
 
-test("a clean owner draft waits, and accepting it uses the proposed lane", async () => {
-  const before = orderCount();
-  const id = submit(proposing({ ...clean, ...proposed }));
-  assert.equal((await settled(id)).state, "drafted");
-  assert.equal(orderCount(), before);
-
-  const [made] = handIn(id);
-  assert.equal(laneOfRequest(id), "docs");
-  assert.equal(rows("SELECT lane FROM orders WHERE order_id = ?", made!.order)[0].lane, "docs");
-  await blocked(made!.slug);
-});
-
 test("the owner's lane decides the route, and is on the request and every order", async () => {
   const one = drafted(feature());
   const made = await handInTo(one, "hotfix");
@@ -114,22 +101,6 @@ test("the owner's lane decides the route, and is on the request and every order"
 
   // `docs` verifies nothing, so there a feature is its slices.
   assert.deepEqual(lanesOf(await handInTo(drafted(feature()))), ["docs", "docs"]);
-});
-
-test("an unknown lane, a missing one or a stale revision makes no order", () => {
-  const id = drafted({ kind: "order", order: clean });
-  const before = orderCount();
-  for (const [args, message] of [
-    [[], /a lane is required; this factory's lanes are:\n {2}docs: /],
-    [["--lane", "nope"], /there is no lane "nope"/],
-    [["--lane", "docs", "--if-current", "stale"], /has changed since it was read/],
-  ] as const) {
-    const result = churn(["curate", "hand-in", id, ...args]);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, message);
-  }
-  assert.equal(orderCount(), before);
-  assert.equal(listed(id).state, "drafted");
 });
 
 test("a repeated key with another lane prints the first result and changes nothing", async () => {
@@ -148,49 +119,6 @@ test("a repeated key with another lane prints the first result and changes nothi
   assert.deepEqual(rows("SELECT order_id, lane FROM orders"), orders);
   assert.equal(laneOfRequest(id), "docs");
   assert.deepEqual(await wakes(made), woken);
-});
-
-test("order and a new start need a declared lane, and list the choices", () => {
-  const file = join(root, "goal.md");
-  writeFileSync(file, "A goal.\n");
-  const before = orderCount();
-  for (const args of [
-    ["order", "--title", "Laned", "--goal-file", file],
-    ["start", "implementer", "--brief", file, "--order", "laned"],
-  ]) {
-    for (const [lane, message] of [[[], /a lane is required/], [["--lane", "nope"], /there is no lane "nope"/]] as const) {
-      const result = churn([...args, ...lane]);
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, message);
-      assert.match(result.stderr, / {2}docs: Change the documents\.\n {2}hotfix: /);
-    }
-  }
-  assert.equal(orderCount(), before);
-});
-
-test("an adaptation of a home with lanes asks for none and has none", async () => {
-  const home = join(root, "home");
-  git(root, "clone", "-q", repo, home);
-  configure(`factories:\n  - path: ${repo}\n    home: { path: ${home}, commit: "${git(home, "rev-parse", "HEAD")}" }\n`);
-  try {
-    const goalFile = join(root, "adapt.md");
-    writeFileSync(goalFile, "Adapt the factory.\n");
-    await order({ title: "Adapt it", goalFile, repo, slug: "adapt-it", direct: true, homePatch: true });
-    assert.deepEqual(rows("SELECT lane FROM orders WHERE slug = 'adapt-it'"), [{ lane: null }]);
-    assert.equal(rows("SELECT 1 FROM home_patches WHERE order_id = 't/adapt-it'").length, 1);
-    await blocked("adapt-it");
-  } finally {
-    configure();
-  }
-});
-
-test("without lanes a clean owner draft is still handed in by itself", async () => {
-  writeFileSync(factoryFile, laneFree);
-  const id = submit(proposing(clean));
-  await ended(id);
-  await handedIn(id);
-  assert.equal(laneOfRequest(id), null);
-  await blocked(newestOrder().slug);
 });
 
 const commitFactory = (text: string) => {
@@ -226,47 +154,6 @@ for (const [name, factory] of [["with lanes", withLanes], ["without lanes", lane
     await blocked(made.slug);
   });
 }
-
-test("a lane definition takes no --lane, and adds no lane that was declared meanwhile", () => {
-  commitFactory(withLanes);
-  const before = orderCount();
-  for (const [lane, args, message] of [
-    ["release", ["--lane", "docs"], /takes no --lane/],
-    ["docs", [], /the lane "docs" is already declared/i],
-  ] as const) {
-    const result = churn(["curate", "hand-in", drafted(laneDraft("Refused lane", "add", lane)), ...args]);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, message);
-  }
-  assert.equal(orderCount(), before);
-});
-
-test("a new order in a lane refuses its removal once, and the refreshed draft is handed in", async () => {
-  commitFactory(withLanes);
-  const db = openDb(database);
-  const shown = ordersInLane(db, repo, "hotfix");
-  db.close();
-  const id = drafted(laneDraft("Remove the hotfix lane", "remove", "hotfix", shown));
-  const goal = join(root, "late.md");
-  writeFileSync(goal, "A goal.\n");
-  const late = churn(["order", "--title", "Late hotfix", "--goal-file", goal, "--lane", "hotfix"]);
-  assert.equal(late.status, 0, late.stderr);
-  const added = JSON.parse(late.stdout);
-  await blocked(added.slug);
-  const before = orderCount();
-
-  const refused = churn(["curate", "hand-in", id]);
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /more orders are now in lane "hotfix"/);
-  assert.equal(orderCount(), before);
-  const { state, entries } = listed(id);
-  assert.equal(state, "drafted");
-  assert.ok(entries.at(-1).order.affected_orders.some(({ order }: { order: string }) => order === added.order));
-
-  const [made] = handIn(id);
-  assert.equal(orderCount(), before + 1);
-  await blocked(made!.slug);
-});
 
 /** `laneFree` under the automatic merge policy, so that the foreman would merge what it may. */
 const automatic = laneFree.replace("    target: main\n", "    target: main\n    policy: auto\n");
@@ -414,27 +301,6 @@ test("a lane definition is never handed in by itself, and an external one waits 
   const change = { ...release, operation: "change" as const, lane: "docs" };
   assert.equal((await settled(submit(laneProposal(change), "--external"))).state, "drafted");
   assert.equal(orderCount(), before);
-});
-
-test("a removal lists the real open and blocked orders, not those of the model", async () => {
-  commitFactory(withLanes);
-  const goal = join(root, "listed.md");
-  writeFileSync(goal, "A goal.\n");
-  const made = churn(["order", "--title", "Listed hotfix", "--goal-file", goal, "--lane", "hotfix"]);
-  assert.equal(made.status, 0, made.stderr);
-  await blocked(JSON.parse(made.stdout).slug);
-  const db = openDb(database);
-  const real = ordersInLane(db, repo, "hotfix");
-  db.close();
-
-  const removal = { ...release, operation: "remove" as const, lane: "hotfix", goal: "", stages: [] };
-  const invented = [{ order: "t/made-up", title: "Made up", state: "open" }];
-  const id = submit(laneProposal(removal, { affected_orders: invented }));
-  assert.equal((await settled(id)).state, "drafted");
-  const draft = orderDrafted(id);
-  assert.deepEqual(draft.affected_orders, real);
-  assert.ok(draft.outcome.some(({ text }) => text.includes("Listed hotfix")));
-  assert.ok(!draft.outcome.some(({ text }) => text.includes("Made up")));
 });
 
 test("an unknown role and a check that is factory-wide already are refused", async () => {

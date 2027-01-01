@@ -1,6 +1,6 @@
 # Lane integration coverage ledger
 
-This ledger inventories the original registrations in `packages/cli/test/integration/`. Each row is one expanded title. `Gap` retains a case until equivalent process-free assertions are verified; a catalogue ID names the nearest rule, not necessarily complete coverage. `none` means the missing behavior has no exact catalogue ID. No cases have been removed in this step.
+This ledger inventories the original registrations in `packages/cli/test/integration/`. Each row is one expanded title. `Gap` retains a case until equivalent process-free assertions are verified; a catalogue ID names the nearest rule, not necessarily complete coverage. `none` means the missing behavior has no exact catalogue ID. Eight intake cases have been removed in this step.
 
 ## Baseline and projection
 
@@ -11,6 +11,8 @@ This ledger inventories the original registrations in `packages/cli/test/integra
 | line-assembly-routing | 6 / 61 | 6 / 61.4 | 5 / 59.6 |
 | line-assembly-home-review | 3 / 85 | 5 / 124.3 | 5 / 124.3 |
 | Total | 34 / 366 | 38 / 410.6 | 21 / 320.3 |
+
+After this step, intake has 12 cases and approximately 75.9 logged case seconds; the four suites together have 30 cases and approximately 378.7 logged case seconds. The eight removed cases total 31,881.019664 ms in the original log. The changed intake file's integration check is pending at landing.
 
 Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823–833. All 38 titles match the original source. Case durations in milliseconds were summed before rounding to seconds; their sum is about 410.6 seconds. This is one run under parallel load on another commit, not a wall-time measurement. The proposed removal of 17 cases and 90.3 case seconds is conditional on proving equivalent coverage; it is not a result. Variant cuts have no separate timings, and the cost of making home approval independent is unknown.
 
@@ -26,30 +28,30 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 
 ## lane-intake.test.ts
 
-`packages/cli/test/unit/lane-intake-coverage.test.ts` directly covers the complete ordered lane-choice diagnostics, null request and order lanes for omitted and explicit null inputs, open and blocked affected-order selection, and both grounding refusals. The rows below remain gaps until their other evidence is verified.
+`packages/cli/test/unit/lane-intake-coverage.test.ts` directly covers the complete ordered lane-choice diagnostics, null request and order lanes for omitted and explicit null inputs, open and blocked affected-order selection, and both grounding refusals. Each retained gap below identifies the missing equivalence.
 
 | Exact expanded title | Verdict and evidence or gap |
 |---|---|
-| a clean owner draft waits, and accepting it uses the proposed lane | Gap: owner waiting and proposed-lane persistence, orders-26 and lanes-03; verify equivalent assertions together. |
+| a clean owner draft waits, and accepting it uses the proposed lane | Covered: orders-26 tests owner drafts waiting with lanes; lanes-03 checks proposed lane on request and orders. |
 | the owner's lane decides the route, and is on the request and every order | Gap: one-order feature lane persistence, lanes-03; orders-31 is adjacent. |
-| an unknown lane, a missing one or a stale revision makes no order | Gap: unchanged records, lanes-01 and orders-47; direct `resolveLane` covers complete lane-choice diagnostics. |
+| an unknown lane, a missing one or a stale revision makes no order | Covered: lanes-01 tests missing and unknown lane refusals and unchanged rows; orders-47 tests stale revision and unchanged records; `unit/lane-intake-coverage.test.ts` checks complete diagnostics. |
 | a repeated key with another lane prints the first result and changes nothing | Kept, needs a process or a tool: real CLI key and lane arguments, identical stdout, unchanged records and wake count; orders-02 covers identical replay. |
-| order and a new start need a declared lane, and list the choices | Gap: verify lanes-01 alongside direct `resolveLane` missing and unknown diagnostics with complete list. |
-| an adaptation of a home with lanes asks for none and has none | Gap: home-patch creation and null lane together, lanes-01; verify surviving patch side effect. |
-| without lanes a clean owner draft is still handed in by itself | Gap: automatic Hand in, orders-26 and lanes-01; direct Hand in covers null request lane. |
-| with lanes, Hand in makes one order of a lane definition, in no lane | Gap: replay behavior, lanes-01, lanes-24, orders-02 and orders-25; direct Hand in covers null lane on both records. |
-| without lanes, Hand in makes one order of a lane definition, in no lane | Gap: lane-free branch and replay behavior, lanes-01, lanes-24, orders-02, orders-25 and orders-26; direct Hand in covers null lane on both records. |
-| a lane definition takes no --lane, and adds no lane that was declared meanwhile | Gap: supplied lane and newly declared lane refusals, lanes-24; verify both surviving assertions. |
-| a new order in a lane refuses its removal once, and the refreshed draft is handed in | Gap: stale removal, refreshed draft and retry, lanes-24; verify affected-order coverage including blocked orders. |
+| order and a new start need a declared lane, and list the choices | Covered: lanes-01 checks order and start refusals with unchanged records; `unit/lane-intake-coverage.test.ts` checks complete diagnostics. Routing 144 retains the CLI boundary. |
+| an adaptation of a home with lanes asks for none and has none | Covered: lanes-01 queries the actual `home_patches` row alongside the null order lane. |
+| without lanes a clean owner draft is still handed in by itself | Covered: orders-26 tests automatic owner Hand in and its wake; lanes-01 and `unit/lane-intake-coverage.test.ts` cover null order and request lanes. |
+| with lanes, Hand in makes one order of a lane definition, in no lane | Gap: lane-definition-specific keyed and unkeyed replay with declared lanes; nearest lanes-01, lanes-24, orders-02 and orders-25; the record unit test covers null lanes. |
+| without lanes, Hand in makes one order of a lane definition, in no lane | Gap: lane-definition Hand in and replay without declared lanes; nearest lanes-01, lanes-24, orders-02, orders-25 and orders-26; the record unit test covers null lanes. |
+| a lane definition takes no --lane, and adds no lane that was declared meanwhile | Covered: lanes-24 checks supplied-lane and newly declared lane refusals, unchanged records and request state. |
+| a new order in a lane refuses its removal once, and the refreshed draft is handed in | Covered: lanes-24 checks stale removal, refreshed affected orders and successful retry; `unit/lane-intake-coverage.test.ts` checks blocked orders are included. |
 | a written lane loads, and waits for the owner's merge | Kept, whole flow: Hand in through owner merge with real Git, wt and hc; landing-41 and lanes-25. |
-| an invalid lane fails the attempt with its diagnostic | Gap: nested diagnostic propagated from final attempt, lanes-25; verify `unit/write-lane-examples.test.ts` and rules evidence together. |
+| an invalid lane fails the attempt with its diagnostic | Gap: nested diagnostic propagated from final attempt, lanes-25; `unit/write-lane-examples.test.ts` checks nested loader paths but lanes-25 exercises a different invalid definition. |
 | with a home, the order gives a patch and leaves the approved home as it is | Kept, needs a process or a tool: real Git patch and untouched approved home; nearest landing-29. |
-| an added lane that the owner did not name is asked about, and then previewed | Gap: refusal, answer and preview fields, lanes-23 and orders-28; verify `rules/draft.test.ts` and `unit/lane-authoring.test.ts`. |
-| a lane definition is never handed in by itself, and an external one waits too | Gap: owner and external lane-definition waiting in both factory configurations, orders-26; verify each arm. |
-| a removal lists the real open and blocked orders, not those of the model | Gap: removal outcome, lanes-23; direct `ordersInLane` covers open and blocked affected orders. |
-| an unknown role and a check that is factory-wide already are refused | Gap: curator failure, lanes-23; direct `groundOrder` covers both refusals. |
+| an added lane that the owner did not name is asked about, and then previewed | Gap: lane-name answer followed by a drafted lane preview in the same curator flow; nearest lanes-23 and orders-28, with answer grounding in `rules/draft.test.ts` and preview fields in `unit/lane-authoring.test.ts`. |
+| a lane definition is never handed in by itself, and an external one waits too | Gap: owner lane-definition run waiting with and without lanes and external lane-definition waiting; nearest orders-26 tests the automatic guard but not all three curator-run variants. |
+| a removal lists the real open and blocked orders, not those of the model | Covered: lanes-23 checks replacement of invented rows and removal outcome text; `unit/lane-intake-coverage.test.ts` checks selection of open and blocked orders; `unit/lane-authoring.test.ts` checks blocked-order preview text. |
+| an unknown role and a check that is factory-wide already are refused | Gap: both grounding diagnostics propagated to the failed request reason; nearest lanes-23; `unit/lane-intake-coverage.test.ts` checks each grounding refusal. |
 | with a home, the curator is told the definition of the approved commit | Kept, needs a process or a tool: real Git read of the approved commit; nearest lanes-23. |
-| an ordinary draft still needs a lane in a factory with lanes | Gap: grounding error propagation through the curator, lanes-01; verify surviving assertion. |
+| an ordinary draft still needs a lane in a factory with lanes | Gap: missing-lane grounding diagnostic propagated to the failed request reason, lanes-01 checks grounding but not that failure path. |
 
 ## lane-execution.test.ts
 
