@@ -1,5 +1,5 @@
 import type { FactoryDefinition } from "@churn/contracts";
-import { type Event, type MergeFailure, orderHistory, type Provenance, REJECTIONS } from "./db.ts";
+import { type Event, type MergeFailure, orderHistory, type Provenance, REJECTIONS, type ReferencedOrderLanding } from "./db.ts";
 import { ownerGate } from "./owner-gate.ts";
 
 const OLD_SUMMARY_LINES = 3;
@@ -26,7 +26,9 @@ function handInLine({ order, provenance, createdAt, request }: ReturnType<typeof
 export function eventPrompt(
   history: ReturnType<typeof orderHistory>,
   event: Event,
-  { roles, attempts, review, lane }: { roles: string[]; attempts: number; review?: boolean; lane?: NamedLane },
+  { roles, attempts, review, lane, referencedOrders }: {
+    roles: string[]; attempts: number; review?: boolean; lane?: NamedLane; referencedOrders?: ReferencedOrderLanding[];
+  },
 ): string {
   const { order, tasks, commit, proofs } = history;
   const indented = (text: string) => text.trim().replace(/^/gm, "    ");
@@ -62,6 +64,12 @@ export function eventPrompt(
     `Roles that may have a task: ${roles.join(", ")}`,
     ...(lane ? [laneSection(lane)] : []),
     shownTasks.length ? shownTasks.join("\n") : "Tasks: none yet",
+    ...(referencedOrders?.length ? [[
+      "Referenced work orders:",
+      ...referencedOrders.map(({ orderId, state, commit }) => `  ${orderId}: ${state ?? "not found here"}${commit ? `, landing commit ${commit}` : ""}`),
+      "Use a merged record with a landing commit to satisfy the plan dependency without asking the owner for proof. " +
+        "Missing, unmerged, and merged records without a landing commit leave the existing wait or block behavior in effect.",
+    ].join("\n")] : []),
     ...(history.revision
       ? [
           "Revision: the owner sent the change back, and " +

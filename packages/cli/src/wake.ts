@@ -17,7 +17,7 @@ import {
   HELD, heldForLead, openOwnerGate, ownerDirections, settleEvent, homePatchOf, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
   openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, putBack, queuedStart, recheckClaim,
   removeForemanRun,
-  repairStep, reviewReport, runtimeWait, setNotStarted, setStarter, setTerminal, settleUnlessHeld, stageReports,
+  referencedOrderLandings, repairStep, reviewReport, runtimeWait, setNotStarted, setStarter, setTerminal, settleUnlessHeld, stageReports,
   unstartedAttempt, waitsFor, wasDecided, workerHarness,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
@@ -100,6 +100,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     roles: Object.keys(roles),
     attempts,
     review: Boolean(context.review),
+    referencedOrders: referencedOrderLandings(db, order, definition.id, newestPlan(db, order.orderId, definition)?.summary),
     lane: order.lane === null ? undefined : { id: order.lane, goal: definition.lanes![order.lane]!.goal, definition },
   });
   addForemanRun(db, order.orderId);

@@ -253,6 +253,43 @@ export function mergedCommit(db: Db, orderId: string): string | null {
   return db.prepare("SELECT merged_commit FROM orders WHERE order_id = ?").get(orderId)!.merged_commit as string | null;
 }
 
+export interface ReferencedOrderLanding {
+  orderId: string;
+  state: Order["state"] | null;
+  commit: string | null;
+}
+
+/** Recorded lead waits and references in the current plan and the owner's subsequent inputs. */
+export function referencedOrderLandings(db: Db, order: Order, factory: string, plan?: string): ReferencedOrderLanding[] {
+  const ids = new Set<string>();
+  for (const row of db.prepare("SELECT depends_on FROM order_dependencies WHERE order_id = ? AND reason IS NOT NULL ORDER BY rowid").all(order.orderId)) {
+    ids.add(row.depends_on as string);
+  }
+  const exists = db.prepare("SELECT 1 FROM orders WHERE order_id = ?");
+  const scan = (text: string) => {
+    for (const match of text.matchAll(/(?<![a-zA-Z0-9_\-/.])[a-z][a-z0-9]{0,7}\/[a-z0-9][a-z0-9_-]*(?![a-zA-Z0-9_\-/]|\.[a-zA-Z0-9_\-/])/g)) {
+      const id = match[0];
+      if (id.startsWith(`${factory}/`) || exists.get(id)) ids.add(id);
+    }
+  };
+  if (plan) scan(plan);
+  const inputs = db.prepare(`SELECT payload FROM events WHERE order_id = ? AND ${isOwnerInput}
+    AND event_id IS NOT (SELECT event_id FROM events WHERE order_id = ? AND kind = 'input'
+      AND json_type(payload, '$.direct') IS NOT NULL ORDER BY rowid LIMIT 1)
+    ORDER BY rowid`).all(order.orderId, order.orderId);
+  for (const row of inputs) {
+    const input = JSON.parse(row.payload as string) as { text?: string; directions?: string };
+    if (typeof input.text === "string") scan(input.text);
+    if (typeof input.directions === "string") scan(input.directions);
+  }
+  ids.delete(order.orderId);
+  const lookup = db.prepare("SELECT state, merged_commit FROM orders WHERE order_id = ? AND repo = ?");
+  return [...ids].map((orderId) => {
+    const row = lookup.get(orderId, order.repo);
+    return { orderId, state: (row?.state as Order["state"] | undefined) ?? null, commit: (row?.merged_commit as string | null | undefined) ?? null };
+  });
+}
+
 /** What the foreman is told about a work order. */
 export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
   return transaction(db, () => {

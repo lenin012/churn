@@ -50,7 +50,7 @@ export { migrations } from "./db/migrations.ts";
 export {
   type BlockCause, blockOrder, createOrder, foremanOrder, hasOrder, hasRecords, mergedCommit, type Order, orderById,
   orderFiles, orderOfAttempt, orderPin, orderRevision, ordersInLane, type OwnerAction, type OwnerStep, type Provenance,
-  repairStep, replyStep, unfinishedOrders, waitsFor, orderHistory,
+  repairStep, replyStep, unfinishedOrders, waitsFor, orderHistory, referencedOrderLandings, type ReferencedOrderLanding,
 } from "./db/orders.ts";
 export { type KeyedCommand, once, outboxAfter, outboxPage, savedResult } from "./db/outbox.ts";
 export {
