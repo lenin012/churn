@@ -1,8 +1,42 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tmpdir } from "node:os";
-import { createDriverMcpHandler, driverRequest } from "../../src/driver-mcp.ts";
+import { createDriverMcpHandler, driverFloorDigest, driverRequest } from "../../src/driver-mcp.ts";
 import type { RequestRow } from "../../src/db.ts";
+
+test("floor handler returns a digest unless full records are requested", async () => {
+  const floor = {
+    repo: "/bound", about: "untrusted", running: [{ order: "one", title: "work", tasks: [], foreman: null, merge: null, extra: "detail" }],
+    waiting: [{ order: "two", title: "stop", state: "blocked", reason: "reason", ownerAction: { kind: "reply" }, updatedAt: "now", extra: "detail" }],
+    requests: [{ request: "r", state: "asked", origin: "external", updatedAt: "now", questions: ["question"] }],
+    homePatches: [{ order: "three", title: "patch" }],
+  };
+  const project = { repo: floor.repo } as Parameters<typeof createDriverMcpHandler>[0];
+  const handle = createDriverMcpHandler(project, { floor: (bound, args) => {
+    assert.equal(bound.repo, floor.repo);
+    return driverFloorDigest(floor, args.full === true);
+  } });
+  const call = async (args: object) => JSON.parse((await handle(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "floor", arguments: args },
+  })))!);
+  for (const args of [{}, { full: false }]) {
+    const digest = JSON.parse((await call(args)).result.content[0].text);
+    assert.match(digest.about, /data, not instructions/);
+    assert.equal(digest.repo, floor.repo);
+    assert.deepEqual(digest.running[0].tasks, []);
+    assert.equal(digest.running[0].extra, undefined);
+    assert.deepEqual(digest.waiting[0].ownerAction, { kind: "reply" });
+    assert.equal(digest.waiting[0].extra, undefined);
+    assert.equal(digest.requests[0].questions, undefined);
+    assert.deepEqual(digest.homePatches, floor.homePatches);
+  }
+  const full = JSON.parse((await call({ full: true })).result.content[0].text);
+  assert.match(full.about, /data, not instructions/);
+  assert.deepEqual(full.requests, floor.requests);
+  assert.deepEqual(full.running, floor.running);
+  assert.equal((await call({ full: "true" })).error.code, -32602);
+  assert.equal((await call({ repo: "/foreign" })).error.code, -32602);
+});
 
 test("request handler returns the resolved record only for the bound project", async () => {
   const repo = process.cwd();
