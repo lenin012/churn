@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -190,10 +190,10 @@ test("Git grammar is enforced with and without a role allow", () => {
   const { worktree, mine } = linked();
   const id = "a".repeat(40);
   const recognized = [
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv HEAD -- src",
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --cached --stat",
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --name-only",
-    "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all HEAD -- src",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --cached --stat --",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --name-only --",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all",
     "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline",
     "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
     "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
@@ -204,8 +204,6 @@ test("Git grammar is enforced with and without a role allow", () => {
     "git --no-pager -c core.fsmonitor=false branch --show-current",
     "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options HEAD",
     "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD..main",
-    "git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src",
-    "git --no-pager show --no-textconv main:docs/rules-catalogue.md",
     "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options HEAD",
     `git --no-pager --literal-pathspecs -c core.fsmonitor=false diff --no-ext-diff --no-textconv --no-color --find-renames ${id} ${id} -- src/a.ts`,
   ];
@@ -218,10 +216,18 @@ test("Git grammar is enforced with and without a role allow", () => {
     "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --no-index a b",
     "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ext-diff",
     "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD other",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all src/a.ts",
+    "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv -- src",
   ];
   for (const allow of [[], ["Bash(git *)", "Bash(/usr/bin/git *)", "Bash(GIT *)"]]) {
     for (const command of recognized) assert.equal(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), undefined, command);
     for (const command of invalid) assert.ok(judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree }), command);
+  }
+  for (const command of ["git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- src", "git --no-pager show --no-textconv main:docs/rules-catalogue.md"]) {
+    const call = (allow: string[]) => judge({ ...mine, allow }, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
+    assert.ok(call([]), command);
+    assert.equal(call(["Bash(git *)"]), undefined, command);
   }
 });
 
@@ -235,6 +241,29 @@ test("bare Git reads suggest safe commands", () => {
     const suggestion = reason.split("; try ")[1];
     assert.ok(!suggestion.includes("unsafe-operand"));
     assert.equal(call(suggestion), undefined, suggestion);
+  }
+});
+
+test("Git containment and patch scope reject ambiguous paths", () => {
+  const { root, worktree, mine } = linked();
+  const sibling = join(root, "WT");
+  const distinct = !existsSync(sibling);
+  if (distinct) mkdirSync(sibling);
+  mkdirSync(join(worktree, "~"));
+  const diff = "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all";
+  const branch = "--no-pager -c core.fsmonitor=false branch --list";
+  for (const allow of [[], ["Bash(git *)"]]) {
+    const call = (command: string, cwd = worktree, protectedPaths = mine.protected) =>
+      judge({ ...mine, allow, protected: protectedPaths }, { tool_name: "Bash", tool_input: { command }, cwd });
+    if (distinct) {
+      assert.ok(call(`git ${branch}`, sibling));
+      assert.ok(call(`git -C ../WT ${branch}`));
+    }
+    assert.ok(call(`git -C '~' ${branch}`));
+    assert.ok(call(`${diff} -- '~/file'`));
+    assert.ok(call(`${diff} -- 'src/*.ts'`, worktree, [join(worktree, "src/private.ts")]));
+    assert.ok(call(`${diff} --`, join(worktree, "src"), [join(worktree, "other/private.ts")]));
+    assert.ok(call("git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD", join(worktree, "src"), [join(worktree, "other/private.ts")]));
   }
 });
 

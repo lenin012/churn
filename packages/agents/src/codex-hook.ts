@@ -323,7 +323,7 @@ const readers = new Set([
 const gitValueOptions = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
 
 /** Recognized Git reads and the existing explicit role forms. */
-function gitRead(args: string[]): boolean {
+function gitRead(args: string[], allowed: boolean): boolean {
   const exact = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
   const ref = (s: string | undefined) => s !== undefined && /^(?!-)[A-Za-z0-9_./@+^~-]+$/.test(s) && !s.includes("..");
   const revision = (s: string | undefined) => s !== undefined && s.split("..").length <= 2 && s.split("..").every(ref);
@@ -336,8 +336,8 @@ function gitRead(args: string[]): boolean {
   if (/^--no-pager -c core\.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat)) return true;
   if (/^--no-pager -c core\.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD\.\.[A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
   if (/^--no-pager -c core\.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options [A-Za-z0-9_./@+^~-]+$/.test(compat) && separator < 0) return true;
-  if (exact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0) return true;
-  if (exact(head, ["--no-pager", "show", "--no-textconv", "main:docs/rules-catalogue.md"]) && separator < 0) return true;
+  if (allowed && exact(head, ["--no-pager", "log", "--no-show-signature", "--pretty=medium", "--no-ext-diff", "--no-textconv", "--max-count=50", "--stat"]) && separator >= 0) return true;
+  if (allowed && exact(head, ["--no-pager", "show", "--no-textconv", "main:docs/rules-catalogue.md"]) && separator < 0) return true;
   if (head.length === 11 && exact(head.slice(0, 9), ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]) && [head[9], head[10]].every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) && separator >= 0 && tail.length === 1) return true;
   let i = 0;
   if (head[i++] !== "--no-pager") return false;
@@ -347,12 +347,12 @@ function gitRead(args: string[]): boolean {
   const sub = head[i++];
   const rest = head.slice(i);
   if (sub === "diff") {
-    if (!noLocks || rest[0] !== "--no-ext-diff" || rest[1] !== "--no-textconv") return false;
-    const options = rest.slice(2).filter((s) => s.startsWith("--"));
-    const refs = rest.slice(2).filter((s) => !s.startsWith("--"));
+    if (!noLocks || rest[0] !== "--no-ext-diff" || rest[1] !== "--no-textconv" || rest[2] !== "--ignore-submodules=all" || separator < 0) return false;
+    const options = rest.slice(3).filter((s) => s.startsWith("--"));
+    const refs = rest.slice(3).filter((s) => !s.startsWith("--"));
     return options.every((s, n) => ["--cached", "--stat", "--name-only"].includes(s) && options.indexOf(s) === n) && refs.length <= 1 && refs.every(revision);
   }
-  if (sub === "status") return noLocks && separator < 0 && exact(rest, ["--short"]);
+  if (sub === "status") return noLocks && separator < 0 && exact(rest, ["--short", "--ignore-submodules=all"]);
   if (sub === "log") return exact(rest, ["--no-show-signature", "--oneline"]) && separator < 0;
   if (sub === "show") return separator < 0 && rest.length === 4 && exact(rest.slice(0, 3), ["--no-show-signature", "--no-ext-diff", "--no-textconv"]) && ref(rest[3]);
   if (sub === "rev-parse") return separator < 0 && rest.length === 2 && rest[0] === "--verify" && ref(rest[1]);
@@ -363,8 +363,8 @@ function gitRead(args: string[]): boolean {
 }
 
 const gitSuggestions: Record<string, string> = {
-  diff: "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv",
-  status: "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short",
+  diff: "git --no-pager --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=all --",
+  status: "git --no-pager --no-optional-locks -c core.fsmonitor=false status --short --ignore-submodules=all",
   log: "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline",
   show: "git --no-pager -c core.fsmonitor=false show --no-show-signature --no-ext-diff --no-textconv HEAD",
   "rev-parse": "git --no-pager -c core.fsmonitor=false rev-parse --verify HEAD",
@@ -373,16 +373,25 @@ const gitSuggestions: Record<string, string> = {
   branch: "git --no-pager -c core.fsmonitor=false branch --list",
 };
 
+function gitInside(root: string, path: string): boolean {
+  const part = relative(root, path);
+  return part === "" || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
+}
+
+function gitPaths(cwd: string, word: string): string[] {
+  return [resolve(cwd, word), reached(cwd, word)];
+}
+
 function gitDirectory(rules: HookRules, cwd: string, word?: Word): string | undefined {
   try {
     const base = realpathSync(cwd);
-    if (!statSync(base).isDirectory() || !holds(rules.worktree, base)) return undefined;
+    if (!statSync(base).isDirectory() || !gitInside(rules.worktree, base)) return undefined;
     if (!word) return base;
-    if (word.glob || word.unclear) return undefined;
-    const paths = named(base, word.value);
-    if (paths.some((path) => !holds(rules.worktree, path) || isProtected(rules, path))) return undefined;
+    if (word.glob || word.unclear || word.value.startsWith("~")) return undefined;
+    const paths = gitPaths(base, word.value);
+    if (paths.some((path) => !gitInside(rules.worktree, path) || isProtected(rules, path))) return undefined;
     const folder = realpathSync(paths[1]);
-    return statSync(folder).isDirectory() && holds(rules.worktree, folder) ? folder : undefined;
+    return statSync(folder).isDirectory() && gitInside(rules.worktree, folder) ? folder : undefined;
   } catch {
     return undefined;
   }
@@ -471,7 +480,7 @@ function judgeSimple(
     const c = args.indexOf("-C");
     if (c >= 0 && (args.indexOf("-C", c + 1) >= 0 || c >= args.indexOf(plain[1]))) return "the command is not listed";
     const gitArgs = c < 0 ? args : [...args.slice(0, c), ...args.slice(c + 2)];
-    if (gitRead(gitArgs)) {
+    if (gitRead(gitArgs, patterns(rules.allow, "Bash").some((rule) => rule.test(typed)))) {
       const folder = gitDirectory(rules, cwd, c < 0 ? undefined : words[c + 2]);
       if (!folder) return "the git folder is outside the worktree or is not a directory";
       const separator = args.indexOf("--");
@@ -480,13 +489,13 @@ function judgeSimple(
         operands.push({ value: join(rules.worktree, "docs/rules-catalogue.md"), at: 0, glob: false, unclear: false });
       }
       for (const word of operands) {
-        if (word.glob || word.unclear || word.value.startsWith(":")) return "the git path is uncertain";
-        if (named(folder, word.value).some((path) => !holds(rules.worktree, path))) return "the git path is outside the worktree";
+        if (word.glob || word.unclear || wildcard.test(word.value) || word.value.startsWith(":") || word.value.startsWith("~")) return "the git path is uncertain";
+        if (gitPaths(folder, word.value).some((path) => !gitInside(rules.worktree, path))) return "the git path is outside the worktree";
         const problem = pathProblem(rules, folder, word);
         if (problem) return problem;
       }
-      const folders = [...(plain[1] === "diff" || (plain[1] === "ls-files" && !operands.length) ? [folder] : []),
-        ...operands.flatMap((word) => named(folder, word.value))];
+      const folders = [...((plain[1] === "diff" && !operands.length) || (plain[1] === "show" && !gitArgs.includes("main:docs/rules-catalogue.md")) ? [rules.worktree] : []),
+        ...(plain[1] === "ls-files" && !operands.length ? [folder] : []), ...operands.flatMap((word) => gitPaths(folder, word.value))];
       if (folders.some(
         (path) => rules.protected.some((entry) => holds(path, entry)),
       )) return "it reads a folder that holds a protected path";
