@@ -78,17 +78,19 @@ test("assembly adds the explanation only with the previous window", () => {
 });
 
 test("assembly renders an available comparison from its recorded landings and runs", () => {
-  const groups = [1, 2].map((day) => {
+  const groups: Parameters<typeof assembleReport>[3][number]["groups"] = [1, 2].map((day) => {
     const id = `order-${day}`;
     const endedAt = `2026-01-0${day}T12:00:00Z`;
-    return { key: id, orders: [{ orderId: id, title: id, featureId: null, featureTitle: null, state: "merged",
-      homePatch: false, mergedAt: endedAt, restoredLandedAt: null, updatedAt: endedAt,
+    return { key: id, orders: [{ orderId: id, repo: "repo", slug: id, title: id, featureId: null, featureTitle: null, state: "merged",
+      homePatch: 0, landing: 0, mergedCommit: null, blockCause: null, ownerActionKind: null, handedInAt: null,
+      mergedAt: endedAt, restoredLandedAt: null, updatedAt: endedAt,
       createdAt: "2026-01-01T00:00:00Z", requestId: null, lane: null, landedLines: null,
       restoredLines: null, firstPass: null, restoredFirstPass: null }], attempts: [], gates: [], reviewReports: [],
     changes: [], events: [], ownerGates: [], started: new Set<string>(), runs: [] };
   });
-  const records = [{ groups, fullRuns: [], sessions: [], feedback: [], runs: [run("before", "worker", "2026-01-01T12:00:00Z", 2),
-    run("after", "worker", "2026-01-02T12:00:00Z", 6)] }] as unknown as Parameters<typeof assembleReport>[3];
+  const records: Parameters<typeof assembleReport>[3] = [{ groups, fullRuns: [], sessions: [], feedback: [],
+    orders: [], attempts: [], attemptArtifacts: [], holdCoverage: [], holdIntervals: [],
+    runs: [run("before", "worker", "2026-01-01T12:00:00Z", 2), run("after", "worker", "2026-01-02T12:00:00Z", 6)] }];
   const found = assembleReport("repo", at(2), at(3), records, card, true);
   assert.equal(found.previous!.usage.window.listPriceUsdPerLanding, 2);
   assert.equal(found.usage.window.listPriceUsdPerLanding, 6);

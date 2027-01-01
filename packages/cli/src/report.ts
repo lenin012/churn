@@ -6,7 +6,7 @@ import { priceChangeOf, priceChangeText } from "./report-price-change.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
 import { feedbackIn, feedbackText } from "./report-feedback.ts";
-import { gapFlagsOf, ownerCoverageOf, recordedLaunch, wasteFlagsOf, wasteText } from "./report-waste.ts";
+import { wasteOf, wasteText } from "./report-waste.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
@@ -45,7 +45,8 @@ function recordsIn(path: string, repo: string) {
       if (!hasRecords(asIs, repo) && !(table && asIs.prepare("SELECT 1 FROM driver_sessions WHERE repo = ? LIMIT 1").get(repo)) &&
           !(asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_driver_sessions'").get() &&
             asIs.prepare("SELECT 1 FROM codex_driver_sessions WHERE repo = ? LIMIT 1").get(repo))) {
-        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [], attemptArtifacts: [] };
+        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [], attemptArtifacts: [],
+          holdCoverage: [], holdIntervals: [] };
       }
     } finally {
       asIs.close();
@@ -309,43 +310,8 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
 }
 
 export function assembleReport(repo: string, from: number, to: number, found: ReturnType<typeof recordsIn>[], card = bundledCard(), previous = false) {
-  const orders = firstOfEach(found.flatMap((records) => records.orders ?? records.groups.flatMap((group) => group.orders)), (order) => order.orderId);
-  const attempts = firstOfEach(found.flatMap((records) => records.attempts ?? records.groups.flatMap((group) => group.attempts)), (attempt) => attempt.attemptId);
-  const commitFlags = wasteFlagsOf(orders, attempts, from, to, card);
-  const evidence = firstOfEach(found.flatMap((records) => records.attemptArtifacts ?? []), (row) => row.attemptId);
+  const { flags: wasteFlags, notices } = wasteOf(found, from, to, card);
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
-  const notices: { orderId: string; reason: string }[] = [];
-  const unknown: { orderId: string; interval: Interval; reason: string }[] = [];
-  const coverage = firstOfEach(found.flatMap((records) => records.holdCoverage ?? []), (row) => row.orderId);
-  for (const order of orders) {
-    const since = coverage.find((row) => row.orderId === order.orderId)?.since;
-    const boundary = since ? Date.parse(since) : NaN;
-    unknown.push({ orderId: order.orderId, interval: [-Infinity, Number.isFinite(boundary) ? boundary : Infinity],
-      reason: "historical hold coverage is incomplete" });
-  }
-  for (const group of histories) for (const attempt of group.attempts) {
-    if (!group.started.has(attempt.attemptId)) unknown.push({ orderId: attempt.orderId,
-      interval: [-Infinity, Infinity], reason: "historical owner blocks may be missing" });
-  }
-  const wasteFlags = [...commitFlags,
-    ...gapFlagsOf(orders, attempts.filter((attempt) => {
-      const order = orders.find((item) => item.orderId === attempt.orderId);
-      const terminal = order?.state === "merged" ? order.mergedAt : order?.state === "cancelled" ? order.updatedAt : null;
-      const end = order?.state === "merged" || order?.state === "cancelled" ? Date.parse(terminal ?? "") : to;
-      return !(Date.parse(attempt.startedAt) >= end);
-    }).map((attempt) => {
-      const row = evidence.find((item) => item.attemptId === attempt.attemptId);
-      const launch = row ? recordedLaunch(row.runDir, row.attemptId) : null;
-      const time = launch ? Date.parse(launch) : NaN;
-      const claim = Date.parse(attempt.startedAt);
-      const end = attempt.endedAt ? Date.parse(attempt.endedAt) : to;
-      return { ...attempt, startedAt: Number.isFinite(time) && time >= claim && time <= end ? launch! : attempt.startedAt };
-    }), histories.flatMap((group) => group.gates), from, to, ownerCoverageOf({
-      ownerGates: histories.flatMap((group) => group.ownerGates),
-      changes: histories.flatMap((group) => group.changes),
-      events: histories.flatMap((group) => group.events),
-      holdIntervals: found.flatMap((records) => records.holdIntervals ?? []),
-    }, to, unknown), unknown, notices)];
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.harness ?? "claude-code", session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
   const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);

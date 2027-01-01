@@ -5,9 +5,57 @@ import { type PriceCard } from "./list-price.ts";
 import { summarize, usdText } from "./run-usage.ts";
 import { covered, type Interval } from "./timing.ts";
 import { SAME } from "./landing-first-pass.ts";
+import { firstOfEach } from "./state.ts";
 
 type Records = ReturnType<typeof reportRecords>;
 type Attempt = Records["attempts"][number];
+type WasteGroup = Pick<Records, "attempts" | "gates" | "ownerGates" | "changes" | "events"> & {
+  key: string; started: Set<string>;
+};
+type WasteRecords = Pick<Records, "orders" | "attempts" | "attemptArtifacts" | "holdCoverage" | "holdIntervals"> & {
+  groups: WasteGroup[];
+};
+
+export function wasteOf(found: WasteRecords[], from: number, to: number, card: PriceCard) {
+  const orders = firstOfEach(found.flatMap((records) => records.orders), (order) => order.orderId);
+  const attempts = firstOfEach(found.flatMap((records) => records.attempts), (attempt) => attempt.attemptId);
+  const commitFlags = wasteFlagsOf(orders, attempts, from, to, card);
+  const evidence = firstOfEach(found.flatMap((records) => records.attemptArtifacts), (row) => row.attemptId);
+  const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
+  const notices: { orderId: string; reason: string }[] = [];
+  const unknown: { orderId: string; interval: Interval; reason: string }[] = [];
+  const coverage = firstOfEach(found.flatMap((records) => records.holdCoverage), (row) => row.orderId);
+  for (const order of orders) {
+    const since = coverage.find((row) => row.orderId === order.orderId)?.since;
+    const boundary = since ? Date.parse(since) : NaN;
+    unknown.push({ orderId: order.orderId, interval: [-Infinity, Number.isFinite(boundary) ? boundary : Infinity],
+      reason: "historical hold coverage is incomplete" });
+  }
+  for (const group of histories) for (const attempt of group.attempts) {
+    if (!group.started.has(attempt.attemptId)) unknown.push({ orderId: attempt.orderId,
+      interval: [-Infinity, Infinity], reason: "historical owner blocks may be missing" });
+  }
+  const flags = [...commitFlags,
+    ...gapFlagsOf(orders, attempts.filter((attempt) => {
+      const order = orders.find((item) => item.orderId === attempt.orderId);
+      const terminal = order?.state === "merged" ? order.mergedAt : order?.state === "cancelled" ? order.updatedAt : null;
+      const end = order?.state === "merged" || order?.state === "cancelled" ? Date.parse(terminal ?? "") : to;
+      return !(Date.parse(attempt.startedAt) >= end);
+    }).map((attempt) => {
+      const row = evidence.find((item) => item.attemptId === attempt.attemptId);
+      const launch = row ? recordedLaunch(row.runDir, row.attemptId) : null;
+      const time = launch ? Date.parse(launch) : NaN;
+      const claim = Date.parse(attempt.startedAt);
+      const end = attempt.endedAt ? Date.parse(attempt.endedAt) : to;
+      return { ...attempt, startedAt: Number.isFinite(time) && time >= claim && time <= end ? launch! : attempt.startedAt };
+    }), histories.flatMap((group) => group.gates), from, to, ownerCoverageOf({
+      ownerGates: histories.flatMap((group) => group.ownerGates),
+      changes: histories.flatMap((group) => group.changes),
+      events: histories.flatMap((group) => group.events),
+      holdIntervals: found.flatMap((records) => records.holdIntervals),
+    }, to, unknown), unknown, notices)];
+  return { flags, notices };
+}
 
 /** The wrapper records its own start in the result, after the database claim. */
 export function recordedLaunch(runDir: string, attemptId: string): string | null {
