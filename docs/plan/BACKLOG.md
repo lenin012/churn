@@ -4,7 +4,7 @@ Churn runs software work for its owner through coding agents, and the owner deci
 
 The backlog has two parts. **Product** is what every repository with a Churn factory gets: the runtime in `packages/` and the starter factory in `packages/cli/assets/starter-factory/`. **This repository** is work on Churn's own checkout, its tests and its `.factory/`, which no other repository receives.
 
-Two decisions of the owner on 2027-01-01 hold until the product is certain. No `churn update` runs, so a landing does not reach this repository's own floor, and a change to `.factory/` must stay readable by the installed release. Every floor starts fresh at the first update, so no entry needs to move or keep existing state. The integration tests were parked from `4c9e058` to `43cdf718` of the same day: workers write, repair and run them again, a merge runs the integration files its landing changes, and the periodic full runs stay postponed (`fullEveryMerges: 100000`) until a whole run passes. `docs/architecture/integration-tests-parked.md` is the restoration guide.
+The installation runs the release of commit `88cf03a3` since the owner's `churn update` of 2027-01-01, which passed every declared check, the whole integration layer included. A landing reaches this repository's own floor only with the next `churn update`, which needs a cut release or `--commit`. Workers write and run integration tests, a merge runs the integration files its landing changes, and a full run follows every 10 landings. On 2027-01-01 the owner trimmed the backlog to the entries below; what was removed is in the Git history.
 
 Each part is in the order of its estimates, shortest first. An estimate is floor time in the factory until the change lands, and is the driver's guess from the orders that landed on 2026-12-31 and 2027-01-01: 10 to 78 minutes for one order. "Decision" marks an entry that waits for the owner's answer first. Each entry says why it is here and why it has its estimate.
 
@@ -20,66 +20,26 @@ The same entries are in `docs/roadmap/roadmap.json`, which `churn dashboard` sho
 2. **The curator drafts a wide mechanical change.** Estimate: 2 to 3 h. It names every file, at most ten for a slice. A change that one command makes and the checks prove needs a route that names a pattern and a proof.
    - Why: The rename to Churn on 2026-12-27 touched 98 files and could not be drafted, so the owner made it outside the factory. Work repositories have renames and migrations of this kind.
    - Why this estimate: A new route in the curator and an ADR.
-3. **The driver lands a merge under its grant.** Estimate: 2 to 3 h, after the integration cleanup. The driver's grant landed on 2027-01-01 (`b03c513`, ADR 0132): `churn driver-grant issue` and `revoke`, and six recorded actions through the driver's MCP server: a behavior answer, Hand in, a reply, hold, release and retire task. A merge is not among them. Build a new dispatch for a driver's merge under ADR 0132. To build: the refusals for every change that only the owner may land, and a fast-forward that pins both the target and the proved commit.
+3. **The driver lands a merge under its grant.** Estimate: 2 to 3 h. The driver's grant landed on 2027-01-01 (`b03c513`, ADR 0132): `churn driver-grant issue` and `revoke`, and six recorded actions through the driver's MCP server: a behavior answer, Hand in, a reply, hold, release and retire task. A merge is not among them. Build a new dispatch for a driver's merge under ADR 0132. To build: the refusals for every change that only the owner may land, and a fast-forward that pins both the target and the proved commit.
    - Why: The owner chose on 2027-01-01 that the grant covers all but protected paths. The merge step failed three attempts and the driver dropped it from the order: it changes the landing path while the integration tests are parked, and a landing is the one action where a mistake puts code on the default branch. Until then the owner merges, or the driver runs `churn merge` on the owner's word.
    - Why this estimate: The plan of the grant order sized it as one step; it needs three or four tasks and rules tests on real Git.
-4. **One guard for a changed tree around a check.** Estimate: 2 to 3 h, after the integration cleanup. Three mechanisms ask whether files changed while a check ran: `trackedSnapshot` and `held` in `packages/cli/src/checks.ts`, and `CheckedTree` in `packages/cli/src/check.ts`; `verify` is written twice in `packages/cli/src/attempt.ts` and `packages/cli/src/merge.ts`. One check on Codex builds the tree about five times and reads every tracked file twice. One mechanism replaces them, and its refusal names the file. `merge.ts` and `attempt.ts` have clean seams for a split (the proofs, the agent process) and are split in the same work if they are touched.
+4. **One guard for a changed tree around a check.** Estimate: 2 to 3 h. Three mechanisms ask whether files changed while a check ran: `trackedSnapshot` and `held` in `packages/cli/src/checks.ts`, and `CheckedTree` in `packages/cli/src/check.ts`; `verify` is written twice in `packages/cli/src/attempt.ts` and `packages/cli/src/merge.ts`. One check on Codex builds the tree about five times and reads every tracked file twice. One mechanism replaces them, and its refusal names the file. `merge.ts` and `attempt.ts` have clean seams for a split (the proofs, the agent process) and are split in the same work if they are touched.
    - Why: From the code review of 2027-01-01. It changes the merge gate, so it waits until the integration tests prove the gate again.
    - Why this estimate: About 150 changed lines in four files, plus the integration cases of merges and proofs.
-5. **Work leaves as a push or a pull request.** Estimate: 3 to 5 h. Decision: the remote, and a review of the history first. One command pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. A work repository needs the pull request route. Before the first push of this repository, the owner reviews its history for text that must not be published.
-   - Why: A work repository lands changes through pull requests, so without this route Churn cannot be used there. This repository is 92 commits ahead of its remote.
-   - Why this estimate: About 2 h for the push command and the roster's field, and 2 to 3 h for the pull request route.
-6. **A benchmark for each role, from a repository's own landed orders.** Estimate: 4 to 6 h, after a spike. A landed order holds its request, plan, diff and review findings. A replay gives the cost, the quality and the reliability of a model on a harness for that role, and the role moves to the best of them.
-   - Why: Each role's model is chosen by judgement. The lean reviewer spike changed the model and the harness together, so its saving belonged to neither. On 2027-01-01 the implementer stopped nine times and nothing says whether the model or the brief was the cause. Uber builds such a benchmark for every agent and checks it again when models change.
-   - Why this estimate: A spike first, on the replay script of `spikes/lean-reviewer`, then a command. Each run spends model tokens.
-7. **Onboarding that the driver leads.** Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.
+5. **Onboarding that the driver leads.** Estimate: 4 to 6 h. To find out: what the driver can do faster by reading the repository itself; which questions it must ask the owner first (the checks, the protected paths, the lanes, the conventions); and what it shows while the work runs.
    - Why: The owner found onboarding slow and opaque on two repositories (2026-12-31). `churn onboard` prints a summary and one order ID, and nothing more while the factory is adapted. It is the first thing that the owner of a work repository sees.
    - Why this estimate: Changes to the driver's skill and to what `churn onboard` prints, after the questions are designed.
-   - State: The owner set this aside on 2027-01-01 and moved it back to the backlog the same day. The order `churn/lead-onboarding-through-the-driver` has its plan of seven steps and is held, not cancelled; its first step failed three attempts and is too big for one attempt. To go on, run `churn release` on the order and reply with a split of that step.
-8. **Other sources of work.** Estimate: 3 to 5 h for each source. GitHub issues and Jira. A backlog file in the repository is read since `bab5022` (`churn curate backlog`, ADR 0131).
-   - Why: The owner's goal is to automate day-job work, and that work arrives as issues and tickets. A request is typed by hand today.
-   - Why this estimate: One reader for each source, which enters as external text and waits for Hand in.
-9. **One `.churn` folder for an installation.** Estimate: 4 to 8 h. One place for the user config, the state, the runtime releases and every project's definition. This is for the personal installation; work gets its own product name. To find out: whether a project may keep `.factory/` in its repository; how a change to a central definition is approved and checked; and how order ids stay apart across projects.
-   - Why: The owner asked for it on 2026-12-31. These are in three places now: the config folder, the state directory, and `.factory/` in each repository.
-   - Why this estimate: Every floor starts fresh at the first update, so no existing state or config has to move. That removes the migration, which was most of the earlier estimate of 1 to 2 days.
-
-### More than a day
-
-10. **An owner's client outside the terminal.** Estimate: weeks, and a design first. A client of Churn's own, not tied to herdr-app, on a core API with thin adapters. The owner moved it to evaluation on 2027-01-01: the MCP server for the driver comes first, and the local dashboard, `churn console` and the driver session do this work until then.
-   - Why: The owner's goal is to run day-job and freelance work from an app, not from terminals (2026-12-30). What the client needs from Churn is clearer once the driver's MCP server exists, because both use the same calls.
-   - Why this estimate: Nothing can be estimated before a design.
-
-### No estimate
-
-11. **A worker is held to the files its order names.** Estimate: none. The review is what catches a stray edit.
-   - Why: On the fastify trial a worker changed a file outside its order's scope and the change merged. `docs/ONBOARDING.md` names this limit.
-   - Why this estimate: No design is chosen.
-12. **The factory says which declared settings it does not act on.** Estimate: none. A `.factory/` may declare settings that this runtime does not act on. `churn validate-definition` prints the loader's warnings, and `churn onboard` prints them when it registers a home. Every other load drops them.
-   - Why: From the Open Factory Spec spike of 2026-12-26. `docs/ONBOARDING.md` names this limit.
-   - Why this estimate: No design is chosen for where else a warning belongs.
-13. **Whether the ai-memory tool stays.** Estimate: none. Decision: whether it stays. No worker has asked the memory anything (ADR 0029), and Churn's own factory uses none.
-   - Why: A part that no worker uses is one more thing to install, secure and explain on a work machine.
-   - Why this estimate: It is a decision, not work.
+   - State: The owner decided on 2027-01-01 to start it fresh. The old order `churn/lead-onboarding-through-the-driver` is blocked and held, and is cancelled before the new request is sent.
+6. **Remove the ai-memory tool.** Estimate: 1 h. The owner's decision of 2027-01-01. No worker has asked the memory anything (ADR 0029), and Churn's own factory uses none. To remove: `packages/cli/src/memory.ts` and what calls it, `packages/cli/test/integration/memory.test.ts`, the mentions in three other integration tests, and the section in `docs/ONBOARDING.md`. A new ADR supersedes ADR 0029.
+   - Why: Unused code in the launch path of every worker, and one more thing a new repository is asked about at onboarding.
+   - Why this estimate: One module, its test file and a few mentions; no behavior that anything depends on.
+7. **A worker gets the skills chosen for its task.** Estimate: 3 to 5 h, after the first skill evaluations. The owner's idea of 2027-01-01. Today a role declares its skills and every worker of the role carries them; a worker uses one only if its description happens to match, and a skill marked to run only when named never runs. To build: a catalogue in `.factory/` that names each skill, the roles that may get it and one line on when to use it; the planner names at most two for a build step, and a rule in the definition names them for a role that has no plan, such as a tester-fixer after a failed check; the brief tells the worker to use them; the attempt records the choice, and `churn report` compares first-pass rate, attempts and cost with and without each skill. A skill never widens what a role may do. Only a skill that the owner reviewed and that passed `churn skill-eval` enters the catalogue.
+   - Why: A named skill in the brief is reliable where matching by description is not, and the record turns a one-off evaluation into a running measure on real work.
+   - Why this estimate: One field in the plan, one line in the brief, the catalogue in the definition and the record. The launch already delivers skills.
 
 ## This repository
 
-### Two to six hours each
-
-1. **Repair the integration layer until a whole run passes.** Estimate: 1 h more: one order, then a whole run. Running since 2027-01-01. The owner lifted the workers' parking in `43cdf718` and ran the whole layer by hand on `09bfa685`: 145 files in about 15 minutes, with the logs in `.hc-reports/`, which Git ignores. `packages/agents`, `packages/hc` and `packages/wt` passed. `packages/cli` failed 62 of 1,492 tests in 21 files, and `packages/definition` failed 1 of 203. About 50 of the failures are expectations that an intended change left stale. Seven work orders repaired them, and all landed on 2027-01-01 (`179f84e9` to `6c7e9791`), each proved at its merge by the integration files it changed. Sixty-one failures were expectations or fixtures that an intended change had left stale. Two came from one product fault, which is fixed: `churn move-state` left the rows of the driver sessions and the isolated runs behind (`68cc24ee`), and a rules test now fails any landing that adds a table without saying whether a move carries it. The cancel case of the Codex check server was a false pass in the test, not a product fault. Running now: the order `churn/add-four-offline-process-level-integrati` gives four behaviors their first real-process case: `churn driver-mcp` as a server on standard input and output, a cut and then an update by tag through the command, the launch of `churn driver --harness codex`, and one `churn skill-eval` preview. When it lands, the driver runs the whole layer once more under the owner's delegation. When that passes, `fullEveryMerges` goes back to 10 in `.factory/factory.yaml`, by a patch that the owner applies. The ledgers `merge-integration-coverage.md`, `lanes-integration-coverage.md` and `features-integration-coverage.md` in `docs/architecture/` list the rules that only an integration case proves. The first `churn update` runs the candidate's integration check, so this comes before it.
-   - Why: No `churn update` and no release passes while the layer fails. Until a whole run passes, nothing proves what only a real process shows: crash recovery, signals, two merges at once, and real Git, `wt` and `hc`.
-   - Why this estimate: The causes are known from the owner's run. The cleanup orders of the same day took 11 to 36 minutes each, and integration runs take turns in the project's test line.
-
-### More than a day
-
-2. **Rules and decisions as typed data, with the documents generated from it.** Estimate: days. Decision: parked by the owner on 2026-12-28. One piece of work: a rules registry and a new decision practice. `docs/rules-catalogue.md` exists. Decided for the registry: one JSON Lines file for each area in `docs/rules-registry/`, with JSON Schema files, the fields `enforcingExport`, `provingTests`, `appliesWhen`, `replacesRuleIds` and `ownerAccepted`, and the ADR index generated inside `docs/adr/README.md`.
-   - Why: Churn is built by agents, and they read rules more reliably as checked data than as prose: the catalogue took five reviews because a model typed every entry and line citation by hand.
-   - Why this estimate: It rewrites how 125 ADRs and 204 rules are kept.
-
-### No estimate
-
-3. **A model for each of this factory's roles, chosen by the benchmark.** Estimate: after the benchmark. The planner and the reviewer run on `gpt-6.2-sol` and the build roles on `gpt-6.1-terra`, by the owner's choice of 2026-12-31.
-   - Why: The choice has no measurement behind it yet.
-   - Why this estimate: It is a change of values in `.factory/`, once the benchmark exists.
+Nothing open. The integration layer passed whole at the update of 2027-01-01.
 
 ## Parked by the owner
 
