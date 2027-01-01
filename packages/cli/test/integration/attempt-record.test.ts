@@ -4,7 +4,9 @@ import {
   agentRunning, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo,
   root, started, TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
-import { codexHome, codexLaunch, codexWrapper, fake, installFakeCodex, probes } from "../fake-codex.ts";
+import {
+  announcement, codexHome, codexLaunch, codexWrapper, fake, installFakeCodex, openCodexAllowance, probes,
+} from "../fake-codex.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -538,6 +540,7 @@ test("a late-bound agent that cannot be started says so", options, async (t) => 
 
 // The Codex adapter and reader, run by the real wrapper with a fake `codex` for a model.
 installFakeCodex();
+openCodexAllowance();
 
 const rowOf = (slug: string, id: string) => attemptsOf(slug).find((row) => row.attempt_id === id);
 
@@ -549,7 +552,7 @@ for (const [role, access, profile] of [["sol", "read", ":read-only"], ["terra", 
       const { id, runDir } = await codexLaunch(role, slug);
       const wrapper = codexWrapper(t, runDir);
       // Echoed, so the wrapper has looked for the file before there is one.
-      await until(() => wrapper.stdout().includes("thread.started"), "the announcement");
+      await announcement(wrapper);
       assert.equal(json(runDir, "attempt.json").sessionId, undefined);
       writeFileSync(fake("go"), "");
       const [code] = await wrapper.closed;

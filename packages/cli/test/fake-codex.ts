@@ -1,6 +1,6 @@
 // A stand-in `codex` for the real adapter and wrapper: it answers `--version` and `hooks/list`, and plays one `exec`.
 // Import `./env.ts` first.
-import { CHURN_CONFIG_DIR, cli, json, repo, root } from "./env.ts";
+import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, cli, json, repo, root, until } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -167,6 +167,17 @@ export function installFakeCodex(): void {
   );
 }
 
+/** Records a fresh reading: earlier cases leave tasks running, and without a reading only one may run. */
+export function openCodexAllowance(): void {
+  const now = Date.now();
+  const row = {
+    window: "primary", usedPercent: 10, windowMinutes: 300,
+    resetsAt: new Date(now + 3 * 3_600_000).toISOString(), observedAt: new Date(now).toISOString(),
+  };
+  mkdirSync(CHURN_STATE_DIR!, { recursive: true });
+  writeFileSync(join(CHURN_STATE_DIR!, "codex-meter.json"), JSON.stringify({ version: 1, codex: { personal: [row] } }));
+}
+
 /** What each probe of the hook was run with. */
 export function probes(): { argv: string[]; codexHome: string }[] {
   if (!existsSync(fake("probes.jsonl"))) return [];
@@ -214,4 +225,12 @@ export function codexWrapper(t: TestContext, runDir: string) {
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => (stderr += chunk));
   return { child, closed: once(child, "close"), stdout: () => stdout, stderr: () => stderr };
+}
+
+/** Waits for the agent to announce its session, and fails with the reason of a wrapper that ended without it. */
+export async function announcement(wrapper: ReturnType<typeof codexWrapper>) {
+  let ended = false;
+  void wrapper.closed.then(() => (ended = true));
+  await until(() => ended || wrapper.stdout().includes("thread.started"), "the announcement, or the wrapper's end");
+  assert.ok(wrapper.stdout().includes("thread.started"), `no announcement: ${wrapper.stderr()}`);
 }
