@@ -68,22 +68,6 @@
   ],
   "items": [
     {
-      "id": "release-cleanup",
-      "title": "Cleanup from the code review of 2027-01-01, before the first release",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "under 1 h for the one order still running",
-      "summary": "Estimate: under 1 h for the one order still running. Sent and handed in on 2027-01-01. Nine orders were sent; the owner moved one, the driver's relay rules, back to the backlog on 2027-01-01 (see \"The driver's relay keeps the grant's limits\"). Seven of the other eight have landed: the report and backlog fixes (`b22d74c2`), the driver MCP server fix (`4490ac3b`), the check server (`e44534e2`), the order flow fixes (`35a48ce9`), the driver merge removal (`95af23de`), the Codex Git rules (`8e8fe07e`) and the release fixes (`68a76d57`, ADR 0144). The waste flags order is still running. A review of the 134 commits since the parking found the code uneven: dead code, tests built on records that production never writes, and faults the first release would meet. Unit and rules tests only: `churn/make-churn-report-s-waste-flags-reflect` (the waste flags that can work are fixed, the missed-resume flag and the transcript code go); `churn/fix-driver-usage-price-change-output-and` (driver report zeros, `remainder`, the backlog reader's introduction, `backlogSource` shown); `churn/fix-driver-mcp-schemas-release-locking-a` (no top-level `oneOf` in the `relay` tool, an open driver session does not block `churn update`, the skill text matches ADR 0132); `churn/remove-unused-driver-merge-code-and-shar` (the half-built driver merge goes, one compact floor); `churn/harden-codex-git-reads-and-honor-the-exp` (the two-commit diff cannot print an environment file, `git mv` honored, no file name of this repository in the product); `churn/simplify-the-codex-worker-check-server` (one record of the active check); `churn/complete-task-replacement-and-retirement` (a standalone order's tester-fixer can be replaced, the dashboard knows a retired task); `churn/record-first-release-tags-and-make-plain` (an update records a tag the selected commit gained, a plain update only moves forward).",
-      "detail": "Why it is here: The owner asked for an honest assessment before the first release. Three of the faults would meet the first live driver session or the first cut: the `relay` schema, the update lock, and the version that is not recorded. Why this estimate: Small orders in parallel; the first four took 11 to 20 minutes each on the floor.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
       "id": "skill-eval",
       "title": "A skill is evaluated before a factory takes it",
       "stage": "running",
