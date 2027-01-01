@@ -18,7 +18,7 @@ Nothing of this work order lands. When the implementer reports the last step `do
 
 Every choice below needs evidence from this repository: the file and line that show it. Give that evidence in the plan and again in the implementer's summary.
 
-For a proposed layer split, cite the file and line showing each existing layer boundary and an independently runnable repository-root command for each proposed layer. Where a check needs `runFiles`, cite the existing selectors and the command that accepts the selected files. Give these citations in the plan and the implementer's summary. Do not move, rename or sort tests to create a split.
+For a proposed layer split, cite the file and line showing each existing layer boundary and an independently runnable repository-root command for each proposed layer. Where a check needs `runFiles`, cite the existing selectors and the command that accepts the selected files. The integration diagnostic requires `integration.runFiles`: cite its existing selectors and file-taking command even when an independent integration suite command exists. Missing evidence for either is a layer evidence gap, so use the flat fallback. Give these citations in the plan and the implementer's summary. Do not move, rename or sort tests to create a split.
 
 If usable layer evidence is insufficient or contradictory, leave layers disabled and adapt the flat checks from repository evidence. Explain the specific layer evidence gap in the summary. If a required flat choice or any other required choice lacks evidence or has contradictory evidence, report `needs_input` and put the open questions to the owner. Never guess, and never leave a placeholder behind silently.
 

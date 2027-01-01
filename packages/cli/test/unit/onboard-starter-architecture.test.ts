@@ -63,6 +63,7 @@ test("the flat starter loads its architecture route and portable prompts", async
   assert.match(lane.stages.plan!.prompt, /not submitted/);
   assert.match(lane.stages.implement!.prompt, /defer implementation/);
   assert.match(lane.stages.review!.prompt, /failed check/);
+  assert.match(lane.stages.review!.prompt, /report at the plan's location is included in the change under review and matches the assessment/);
 });
 
 test("the adaptation goal requires evidence for layers and a safe flat fallback", async () => {
@@ -70,6 +71,8 @@ test("the adaptation goal requires evidence for layers and a safe flat fallback"
   for (const requirement of [
     /file and line showing each existing layer boundary/, /independently runnable repository-root command/,
     /existing selectors and the command that accepts the selected files/, /plan and the implementer's summary/,
+    /integration diagnostic requires `integration\.runFiles`/, /existing selectors and file-taking command even when an independent integration suite command exists/,
+    /Missing evidence for either is a layer evidence gap, so use the flat fallback/,
     /Do not move, rename or sort tests/, /leave layers disabled and adapt the flat checks/,
     /specific layer evidence gap/, /required flat choice or any other required choice[\s\S]*?needs_input/,
     /checks\.test\.runFiles/, /inheritEnv/, /station.*merge.*full/, /definition.*line-assembly.*churn validate-definition/,

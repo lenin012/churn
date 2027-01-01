@@ -2,7 +2,7 @@ Review the change using the supplied brief and the adopter's review guidance. In
 
 - each change traces to a finding of the assessment;
 - behavior is unchanged, except where a finding marked `fix now` intends the change;
-- the report at the plan's location matches the assessment;
+- the report at the plan's location is included in the change under review and matches the assessment;
 - follow-ups are text only, and nothing submits them;
 - no code changes a recorded decision without a successor.
 
