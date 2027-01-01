@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { createRequest, finishRequest, openDb } from "../../src/db.ts";
 import type { OrderDraft } from "../../src/draft.ts";
 import type { CuratorResult } from "../../src/curator.ts";
+import { withPreview } from "../../src/lane-authoring.ts";
 import { type Call } from "../fake.ts";
 import { pending, waking } from "../wait-state.ts";
 
@@ -166,6 +167,17 @@ test("a feature, a spike, product scope and direct work make no order", () => {
     assert.match(refused.stderr, /takes work only from Hand in: ask for it with `churn curate new`/);
   }
   assert.equal(orderCount(), before);
+});
+
+test("a structured lane definition is still handed in without a lane", async () => {
+  const lane_definition = {
+    operation: "add" as const, lane: "release", goal: "Release it.", stages: [], new_roles: [], checks: [], approvals: [],
+  };
+  const scope = { change: [".factory/factory.yaml"], add: [], leave: [] };
+  const result = handIn({ kind: "order", order: withPreview({ ...clean, title: "Add a lane", scope, lane_definition }, []) });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(orderRow("add-a-lane").lane, null);
+  await blocked("add-a-lane");
 });
 
 test("with a home, Hand in makes a reviewed patch, which is offered after its review", options, async () => {

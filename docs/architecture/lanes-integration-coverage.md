@@ -6,13 +6,13 @@ This ledger inventories the original registrations in `packages/cli/test/integra
 
 | File | Historical cases / seconds | Original source cases / logged seconds | Final cases / prior-run seconds |
 |---|---:|---:|---:|
-| lane-intake | 18 / 103 | 20 / 107.8 | 12 / 75.9 |
+| lane-intake | 18 / 103 | 20 / 107.8 | 15 / approximately 88.9 |
 | lane-execution | 7 / 117 | 7 / 117.1 | 7 / 117.1 |
-| line-assembly-routing | 6 / 61 | 6 / 61.4 | 5 / 59.6 |
+| line-assembly-routing | 6 / 61 | 6 / 61.4 | 6 / 61.4 |
 | line-assembly-home-review | 3 / 85 | 5 / 124.3 | 5 / 124.3 |
-| Total | 34 / 366 | 38 / 410.6 | 29 / 377.0 |
+| Total | 34 / 366 | 38 / 410.6 | 33 / approximately 391.7 |
 
-Nine whole cases were removed: eight intake cases totaling 31,881.019664 ms in the original log, and one routing case of approximately 1.7 seconds. Together they account for approximately 33.6 prior-run case seconds. The final count exceeds the original 21-case projection by eight because the corresponding cases lacked equivalent evidence. The changed integration files await their landing checks. The independent home-approval setup has an unknown cost.
+Five whole intake cases were removed, accounting for approximately 18.9 prior-run case seconds. The retained intake estimate adds the three restored cases' rounded 3.1, 5.2 and 4.7 seconds to the earlier 75.9 seconds; the total adds those and the restored routing case's approximately 1.7 seconds to the earlier 377.0 seconds. Rounding prevents an exact reconciliation from these figures. The final count exceeds the original 21-case projection by twelve because those cases lacked equivalent evidence. The changed integration files await their landing checks. The independent home-approval setup has an unknown cost.
 
 Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823–833. All 38 titles match the original source. Case durations in milliseconds were summed before rounding to seconds; their sum is about 410.6 seconds. This is one run under parallel load on another commit, not a wall-time measurement. The proposed removal of 17 cases and 90.3 case seconds was conditional on proving equivalent coverage; it is not the result. Variant cuts have no separate timings, and the cost of making home approval independent is unknown. The historical 34-case count predates the 38 source registrations; the reason for the difference was not established.
 
@@ -36,19 +36,19 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 | the owner's lane decides the route, and is on the request and every order | Gap: one-order feature lane persistence, lanes-03; orders-31 is adjacent. |
 | an unknown lane, a missing one or a stale revision makes no order | Covered: lanes-01 tests missing and unknown lane refusals and unchanged rows; orders-47 tests stale revision and unchanged records; `unit/lane-intake-coverage.test.ts` checks complete diagnostics. |
 | a repeated key with another lane prints the first result and changes nothing | Kept, needs a process or a tool: real CLI key and lane arguments, identical stdout, unchanged records and wake count; orders-02 covers identical replay. |
-| order and a new start need a declared lane, and list the choices | Covered: lanes-01 checks order and start refusals with unchanged records; `unit/lane-intake-coverage.test.ts` checks complete diagnostics. Routing 144 retains the CLI boundary. |
+| order and a new start need a declared lane, and list the choices | Gap: omitted and unknown lane arguments through both CLI entry points and their diagnostics, lanes-01; process-free resolver and rules tests do not prove CLI argument forwarding. |
 | an adaptation of a home with lanes asks for none and has none | Covered: lanes-01 queries the actual `home_patches` row alongside the null order lane. |
 | without lanes a clean owner draft is still handed in by itself | Covered: orders-26 tests automatic owner Hand in and its wake; lanes-01 and `unit/lane-intake-coverage.test.ts` cover null order and request lanes. |
 | with lanes, Hand in makes one order of a lane definition, in no lane | Gap: lane-definition-specific keyed and unkeyed replay with declared lanes; nearest lanes-01, lanes-24, orders-02 and orders-25; the record unit test covers null lanes. |
 | without lanes, Hand in makes one order of a lane definition, in no lane | Gap: lane-definition Hand in and replay without declared lanes; nearest lanes-01, lanes-24, orders-02, orders-25 and orders-26; the record unit test covers null lanes. |
 | a lane definition takes no --lane, and adds no lane that was declared meanwhile | Covered: lanes-24 checks supplied-lane and newly declared lane refusals, unchanged records and request state. |
-| a new order in a lane refuses its removal once, and the refreshed draft is handed in | Covered: lanes-24 checks stale removal, refreshed affected orders and successful retry; `unit/lane-intake-coverage.test.ts` checks blocked orders are included. |
+| a new order in a lane refuses its removal once, and the refreshed draft is handed in | Gap: blocked late order through refusal, refreshed draft and retry, lanes-24; the rules test uses an open late order. |
 | a written lane loads, and waits for the owner's merge | Kept, whole flow: Hand in through owner merge with real Git, wt and hc; landing-41 and lanes-25. |
 | an invalid lane fails the attempt with its diagnostic | Gap: nested diagnostic propagated from final attempt, lanes-25; `unit/write-lane-examples.test.ts` checks nested loader paths but lanes-25 exercises a different invalid definition. |
 | with a home, the order gives a patch and leaves the approved home as it is | Kept, needs a process or a tool: real Git patch and untouched approved home; nearest landing-29. |
 | an added lane that the owner did not name is asked about, and then previewed | Gap: lane-name answer followed by a drafted lane preview in the same curator flow; nearest lanes-23 and orders-28, with answer grounding in `rules/draft.test.ts` and preview fields in `unit/lane-authoring.test.ts`. |
 | a lane definition is never handed in by itself, and an external one waits too | Gap: owner lane-definition run waiting with and without lanes and external lane-definition waiting; nearest orders-26 tests the automatic guard but not all three curator-run variants. |
-| a removal lists the real open and blocked orders, not those of the model | Covered: lanes-23 checks replacement of invented rows and removal outcome text; `unit/lane-intake-coverage.test.ts` checks selection of open and blocked orders; `unit/lane-authoring.test.ts` checks blocked-order preview text. |
+| a removal lists the real open and blocked orders, not those of the model | Gap: curator passes a real blocked order into the stored draft and removal outcome in place of invented rows, lanes-23; separate selection and preview tests do not prove that handoff. |
 | an unknown role and a check that is factory-wide already are refused | Gap: both grounding diagnostics propagated to the failed request reason; nearest lanes-23; `unit/lane-intake-coverage.test.ts` checks each grounding refusal. |
 | with a home, the curator is told the definition of the approved commit | Kept, needs a process or a tool: real Git read of the approved commit; nearest lanes-23. |
 | an ordinary draft still needs a lane in a factory with lanes | Gap: missing-lane grounding diagnostic propagated to the failed request reason, lanes-01 checks grounding but not that failure path. |
@@ -59,7 +59,7 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 |---|---|
 | each lane's foreman sees only its own stages, roles and checks | Gap: `unit/lane-intake-coverage.test.ts` covers complete prompt formatting; lanes-05 checks both lane contexts and one lane's foreign-role refusal and persisted stage checks, while orders-39 checks accepted entry and later tasks. Neither establishes both lanes' exact refusal and accepted task/check rows with equal strength; 317 corroborates a different shared-role flow. |
 | a start takes only the lane's roles, and a new one needs a lane | Gap: unknown role refusal and no attempt, none; nearest lanes-05. Removed variants: lanes-02 checks mismatch and unchanged rows; lanes-01 checks missing and unknown lane refusals and unchanged rows, with complete diagnostics in `unit/lane-intake-coverage.test.ts`. |
-| a direct start gives a shared role the checks of the order's lane | Kept, needs a process or a tool: real CLI docs start, task row and launch artifact, lanes-02, lanes-04 and orders-41. Removed variant: hotfix uses the same direct start path; `unit/lane-intake-coverage.test.ts` checks both lane projections and the shared role's check names and commands. The original duration covers the whole case, not this variant. |
+| a direct start gives a shared role the checks of the order's lane | Kept, needs a process or a tool: real CLI docs and hotfix starts persist each helper task's checks and launch commands, lanes-02, lanes-04 and orders-41. Both variants remain. |
 | a queued start and its retry keep the lane and the pinned home | Kept, whole flow: busy worker, queue, retry and changed approved home; orders-10, orders-41 and lanes-06. |
 | stages that share a role give their workers their own pinned instructions and checks | Kept, whole flow: pinned stage instructions, checks, refusal, inputs, outputs and earlier reports; lanes-05, lanes-06 and orders-39. |
 | an order without a lane has no stage | Gap: null stage, absent foreman parameter and worker-brief section, none; nearest lanes-05. |
@@ -72,7 +72,7 @@ Timing is from release `7932b5c`, `logs/integration.log` lines 653–680 and 823
 | a change of .factory/ stops after its review for the owner, whose merge proves the definition | Kept, whole flow: review to owner merge and proof on the landed definition; none. |
 | a change of the product is refused, also at the owner's merge | Gap: product-change refusal at both merge entry points, none. |
 | a feature, a spike, product scope and direct work make no order | Gap: intake and real CLI direct-work refusals, none. |
-| a structured lane definition is still handed in without a lane | Covered: `handInDraft` returns from the lane-definition branch before lane resolution and line-assembly routing; lanes-01 and lanes-24 assert successful Hand in and a null-lane order with declared lanes. The blocked wait only synchronized the fixture's wake before teardown. |
+| a structured lane definition is still handed in without a lane | Gap: successful structured lane-definition Hand in with the shipped line-assembly lane present, nearest lanes-01 and lanes-24; neither tests that configuration. |
 | with a home, Hand in makes a reviewed patch, which is offered after its review | Kept, whole flow: Hand in through reviewed home-patch offer; none. |
 | a lane that only has the name takes work as any other | Gap: ordinary routing and work for a name-only lane, none; a predicate alone does not prove the flow. |
 
