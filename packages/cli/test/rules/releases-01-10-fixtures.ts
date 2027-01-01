@@ -107,7 +107,7 @@ function git(given: string[]): string {
       return `worktree ${repository.dir}\n`;
     case "rev-parse": {
       if (rest[0] === "--show-toplevel") return `${top}\n`;
-      const commit = at(rest.at(-1)!.replace("^{commit}", ""));
+      const commit = at(rest.at(-1)!.replace(/\^\{(?:commit|tree)\}$/, ""));
       if (rest[0] === "--verify") repository.resolved();
       return `${commit}\n`;
     }
@@ -137,6 +137,13 @@ function git(given: string[]): string {
       const texts = [...repository.commits.values()].flatMap(({ files }) => Object.values(files));
       return texts.find((text) => sha(text) === rest.at(-1))!;
     }
+    // These check-input snapshots are clean in this fixture; the commit stands in for its tree.
+    case "write-tree":
+      return `${at("HEAD")}\n`;
+    case "ls-files":
+    case "read-tree":
+    case "add":
+      return "";
     // Only the list of the remotes, which is empty: `remote add` and the like are refused.
     case "remote":
       assert.deepEqual(rest, [], `a rules test would have run git ${args.join(" ")}`);

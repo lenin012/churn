@@ -211,7 +211,7 @@ test("orders-18 detects raw edits and preserves unusual tracked paths in the dia
       if (kind === "nested") git("init", "-q", "nested");
     };
     const result = await l.check(id);
-    assert.deepEqual([result.code, result.ran, l.passes()], [1, ["lint"], []]);
+    assert.deepEqual([result.code, result.ran, l.passes()], [1, ["lint"], []], kind);
     const shown = kind === "bom" ? '"\\ufeffa.txt"' : JSON.stringify(name);
     assert.ok(result.output.includes(`Check "lint" changed tracked files (${shown}). Checks must not edit tracked files.`));
   }
