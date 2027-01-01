@@ -94,7 +94,13 @@ function el(tag, attrs = {}, ...children) {
       text("span", state));
   }
 
-  function row({ anchor, kind, project, title, since, tone, stations }) {
+  const taskHarness = ({ role, state, harness }) => el("li", {},
+    text("span", role),
+    text("span", state === "waiting" ? "queued" : state, "quiet"),
+    text("span", harness ?? "harness not recorded"));
+
+  // A dashboard that was started before this script still serves rows without harnesses.
+  function row({ anchor, kind, project, title, since, tone, stations, harnesses = [] }) {
     return el("article", { id: anchor, class: `entry ${tone}` },
       el("h3", { text: title }),
       el("div", { class: "meta" },
@@ -102,7 +108,8 @@ function el(tag, attrs = {}, ...children) {
         text("span", kind),
         tone === "attention" ? text("span", "needs you", "tag") : text("span", tone),
         since ? el("span", {}, "started ", age(since), " ago") : text("span", "not started")),
-      el("ol", { class: "stations" }, ...STATIONS.map((name) => station(name, stations[name]))));
+      el("ol", { class: "stations" }, ...STATIONS.map((name) => station(name, stations[name]))),
+      harnesses.length ? el("ul", { class: "items" }, ...harnesses.map(taskHarness)) : null);
   }
 
   function emptyLine(latest) {
@@ -135,32 +142,39 @@ function el(tag, attrs = {}, ...children) {
         ...measures.map(([name, value]) => el("div", {}, text("dt", name), text("dd", value)))));
   }
 
-  const windowName = ({ window, model }) => `${window.replaceAll("_", " ")}${model ? ` ${model}` : ""}`;
+  // Only Codex gives a window's length.
+  const windowName = ({ window, model, windowMinutes }) => (windowMinutes
+    ? `${windowMinutes}-minute`
+    : `${window.replaceAll("_", " ")}${model ? ` ${model}` : ""}`);
 
-  function verdictOf({ level, window, windowModel, until }) {
+  function verdictOf({ level, window, windowModel, windowMinutes, until }) {
     // Not a limit that was reached: a start asks the provider again, and this page does not.
     if (level === "slow" && !window) return [text("span", "no fresh, complete reading", "quiet")];
     return [
       text("span", level, level),
-      window ? text("span", `${windowName({ window, model: windowModel })} window, until ${known(until, clock)}`, "quiet") : null,
+      window || windowMinutes
+        ? text("span", `${windowName({ window, model: windowModel, windowMinutes })} window, until ${known(until, clock)}`, "quiet")
+        : null,
     ];
   }
 
-  function account({ account, gateway, readAt, windows, verdicts }) {
+  function account({ account, provider, gateway, readAt, windows, verdicts }) {
+    const codex = provider === "codex";
+    const used = (percent) => (codex && percent === null ? "usage unavailable" : known(percent, (some) => `${some} % used`));
     if (gateway) {
       return el("article", { class: "entry" },
         el("h3", { text: account }),
         text("p", "Uses the model gateway, so it has no subscription reading.", "quiet"));
     }
     return el("article", { class: "entry" },
-      el("h3", { text: account }),
+      el("h3", { text: codex ? `${account} (Codex)` : account }),
       el("div", { class: "meta" }, readAt ? el("span", {}, "read ", age(readAt), " ago") : text("span", "reading not recorded")),
       el("ul", { class: "items" }, ...windows.map((window) => el("li", {},
         text("span", windowName(window)),
-        text("span", known(window.usedPercent, (percent) => `${percent} % used`)),
+        text("span", used(window.usedPercent)),
         text("span", `resets ${known(window.resetsAt, clock)}`, "quiet")))),
       el("ul", { class: "items" }, ...verdicts.map((verdict) => el("li", {},
-        text("span", verdict.model),
+        text("span", verdict.model ?? "Codex workers"),
         ...verdictOf(verdict)))));
   }
 

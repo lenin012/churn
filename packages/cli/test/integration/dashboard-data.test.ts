@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,8 +11,8 @@ import {
   anchorOf, lineOf, type LineMember, type LineOrder, type LineRepo, type LineRequest, needsOf,
 } from "../../src/dashboard-line.ts";
 import {
-  addRuntimeWait, createOrder, type Db, dropRuntimeWait, migrations, openDb, recordGateRun, runtimeWait,
-  setDefaultLanding, setRestoredMetric, setRuntimeWaitLanded,
+  addRuntimeWait, addTask, claimTask, createOrder, type Db, dropRuntimeWait, migrations, openDb, recordGateRun,
+  runtimeWait, setDefaultLanding, setRestoredMetric, setRuntimeWaitLanded, setWorkerHarness,
 } from "../../src/db.ts";
 import { show } from "../dashboard-dom.ts";
 
@@ -340,6 +340,140 @@ test("an old reading gives a slow verdict that names no window", async () => {
 
   assert.equal(allowance[0]!.readAt, readAt);
   assert.deepEqual(allowance[0]!.verdicts, [{ level: "slow", windowModel: null, model: "sonnet" }]);
+});
+
+/** `claude` and `codex` programs that only log their calls, first on `PATH` until the test ends. */
+function stubProviders(t: { after: (fn: () => void) => void }) {
+  const bin = join(root, randomUUID());
+  const log = join(bin, "calls");
+  write(log, "");
+  for (const name of ["claude", "codex"]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\necho ${name} >> ${JSON.stringify(log)}\n`, { mode: 0o755 });
+  }
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => void (process.env.PATH = path));
+  return () => readFileSync(log, "utf8");
+}
+
+/** An order whose one task of `role` runs, or waits with `workers` 0. */
+function claimed(db: Db, repo: string, slug: string, role: string, workers: number) {
+  const { orderId, eventId } = createOrder(db, {
+    factory: "t", repo, slug, title: `The ${slug}`, goal: "g", direct: true, definitionHash: "",
+  });
+  addTask(db, orderId, { role, brief: "b", checks: [] });
+  claimTask(db, {
+    orderId, n: 1, eventId, starterPid: process.pid, attempts: 1, workers,
+    minutes: { [role]: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+  });
+  return orderId;
+}
+
+const cardTexts = (floor: Awaited<ReturnType<typeof show>>["floor"]) =>
+  floor.tags("article").map((node) => node.textContent);
+
+test("a mixed project shows each task's harness and the Codex meter, and calls no provider", async (t) => {
+  const repo = factory("personal");
+  const alternate = "x-churn:\n  alternateHarness: { type: codex, model: gpt-6.1-terra }\n";
+  write(
+    join(repo, ".factory/workers/implementer/worker.md"),
+    worker("implement", "sonnet").replace("---\nDo", `${alternate}---\nDo`),
+  );
+  isolate([repo]);
+  const calls = stubProviders(t);
+  const db = openDb(database());
+  const running = claimed(db, repo, "planned", "planner", 100);
+  db.prepare("UPDATE attempts SET harness = 'claude-code' WHERE order_id = ?").run(running);
+  claimed(db, repo, "built", "implementer", 0);
+  setWorkerHarness(db, repo, "codex");
+  db.close();
+
+  const now = new Date();
+  const fromNow = (ms: number) => new Date(now.getTime() + ms).toISOString();
+  const meter = join(process.env.CHURN_STATE_DIR!, "codex-meter.json");
+  const hour = 3_600_000;
+  const record = (usedPercent: number, reset: number, observed: number) => {
+    const row = {
+      window: "primary", usedPercent, windowMinutes: 300, resetsAt: fromNow(reset), observedAt: fromNow(observed),
+    };
+    write(meter, JSON.stringify({ version: 1, codex: { personal: [row] } }));
+    return row;
+  };
+  const read = async () => {
+    const before = [meter, database()].map((path) => existsSync(path) && readFileSync(path, "base64"));
+    const snapshot = await readFloor(now);
+    assert.deepEqual([meter, database()].map((path) => existsSync(path) && readFileSync(path, "base64")), before);
+    const card = snapshot.allowance.find((found) => found.provider === "codex")!;
+    const { floor } = await show(snapshot, now.getTime());
+    const shown = cardTexts(floor).find((text) => text.startsWith("personal (Codex)"))!;
+    return { snapshot, card, floor, shown };
+  };
+
+  const missing = await read();
+  assert.deepEqual(missing.card,
+    { account: "personal", provider: "codex", readAt: null, windows: [], verdicts: [{ level: "slow" }] });
+  assert.match(missing.shown, /reading not recorded.*no fresh, complete reading/);
+  assert.doesNotMatch(missing.shown, /%/);
+  assert.deepEqual(
+    missing.snapshot.line.flatMap((row) => row.harnesses ?? []).toSorted((a, b) => a.role.localeCompare(b.role)),
+    [
+      { role: "implementer", state: "waiting", harness: "codex" },
+      { role: "planner", state: "running", harness: "claude-code" },
+    ],
+  );
+  const rows = cardTexts(missing.floor);
+  assert.ok(rows.some((text) => text.includes("plannerrunningclaude-code")), rows.join("\n"));
+  assert.ok(rows.some((text) => text.includes("implementerqueuedcodex")), rows.join("\n"));
+
+  const fresh = record(10, hour, -60_000);
+  const { card, shown } = await read();
+  assert.deepEqual(card, {
+    account: "personal", provider: "codex", readAt: fresh.observedAt,
+    windows: [{ window: "primary", windowMinutes: 300, model: null, resetsAt: fresh.resetsAt, usedPercent: 10 }],
+    verdicts: [{ level: "open" }],
+  });
+  assert.match(shown, /300-minute10 % used/);
+
+  for (const [percent, reset, level] of [[10, hour, "slow"], [10, -1000, "slow"], [96, hour, "hold"]] as const) {
+    const row = record(percent, reset, -hour);
+    const { card, shown } = await read();
+    assert.equal(card.windows[0]!.usedPercent, null);
+    assert.deepEqual(card.verdicts,
+      [level === "hold" ? { level, windowMinutes: 300, until: row.resetsAt } : { level }]);
+    assert.match(shown, /300-minuteusage unavailable/);
+    assert.doesNotMatch(shown, /%/);
+    if (level === "hold") assert.match(shown, /Codex workershold300-minute window, until /);
+  }
+
+  // As a dashboard that was started before this script serves it.
+  const { snapshot } = await read();
+  const old = {
+    ...snapshot,
+    line: snapshot.line.map(({ harnesses, ...row }) => row),
+    allowance: snapshot.allowance.map(({ provider, ...found }) => (
+      { ...found, windows: found.windows.map(({ windowMinutes, ...window }) => window) })),
+  };
+  assert.ok(cardTexts((await show(old, now.getTime())).floor).some((text) => text.includes("The built")));
+  assert.equal(calls(), "");
+});
+
+test("a Claude-only project has no Codex card and no harnesses", async () => {
+  const repo = factory("personal");
+  isolate([repo]);
+  const db = openDb(database());
+  claimed(db, repo, "one", "implementer", 100);
+  db.close();
+
+  const { allowance, line } = await readFloor();
+
+  assert.ok(!allowance.some((card) => card.provider === "codex"));
+  assert.equal(line.length, 1);
+  assert.ok(!("harnesses" in line[0]!));
+
+  // A recorded reading alone makes the account's Codex meter relevant.
+  const row = { window: "primary", usedPercent: 5, windowMinutes: 300, resetsAt: at(0), observedAt: at(0) };
+  write(join(process.env.CHURN_STATE_DIR!, "codex-meter.json"), JSON.stringify({ version: 1, codex: { personal: [row] } }));
+  assert.deepEqual((await readFloor()).allowance.map((card) => card.provider), ["codex"]);
 });
 
 test("each project's roadmap gives what runs and what is next", async () => {

@@ -7,6 +7,8 @@ interface Task {
   role: string;
   state: "waiting" | "running" | "passed" | "failed";
   attempts: { result: string; startedAt: string }[];
+  /** Of a running or queued task, where the roster shows harnesses. */
+  harness?: string | null;
 }
 
 /** What is read of an order of `roster()`. */
@@ -88,6 +90,8 @@ export interface LineRow {
   anchor: string;
   /** Of every order of the row, also the merged and cancelled ones. */
   slugs: string[];
+  /** Of the running and queued tasks of a project that shows harnesses. */
+  harnesses?: { role: string; state: Task["state"]; harness: string | null }[];
 }
 
 /** Every role that is not here builds. */
@@ -238,6 +242,8 @@ export function lineOf(repos: LineRepo[], requests: LineRequest[], groups: Itera
       };
       const running = open.some((order) => order.foreman) ||
         Object.values(stations).some((station) => station.state === "running");
+      const harnesses = members.flatMap((order) => order.tasks.flatMap(({ role, state, harness }) =>
+        harness === undefined ? [] : [{ role, state, harness }]));
       rows.push({
         id,
         kind: feature ? "feature" : "order",
@@ -255,6 +261,7 @@ export function lineOf(repos: LineRepo[], requests: LineRequest[], groups: Itera
         stations,
         anchor: anchorFor(repo.repo, id),
         slugs: orders.map((order) => order.slug),
+        ...(harnesses.length > 0 && { harnesses }),
       });
     }
   }

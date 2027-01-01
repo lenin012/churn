@@ -3,11 +3,12 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AccountAllowance, AllowanceVerdict, AllowanceWindow, UserConfig } from "@churn/contracts";
+import type { AccountAllowance, AllowanceVerdict, AllowanceWindow, CodexWindow, UserConfig } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
 import { AdmissionError, homeWarnings, noSideWarning, refusalLine, refusedRepos } from "./admission.ts";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
+import { codexMeter, evaluateCodexMeter, freshPercent } from "./codex-meter.ts";
 import { isKilled, requestList } from "./curate.ts";
 import { type LineRepo, lineOf, needsOf } from "./dashboard-line.ts";
 import {
@@ -129,10 +130,36 @@ function landedOf(records: Records[], now: number) {
 /** What the page shows of one account: its allowance, or that it uses the model gateway. */
 interface AccountCard {
   account: string;
+  /** Absent for Claude. */
+  provider?: "codex";
   gateway?: true;
   readAt: string | null;
-  windows: (Omit<AllowanceWindow, "usedPercent"> & { usedPercent: number | null })[];
-  verdicts: (AllowanceVerdict & { windowModel: string | null; model: string })[];
+  /** Codex names a window by its length, in `windowMinutes`. */
+  windows: {
+    window: AllowanceWindow["window"] | CodexWindow["window"];
+    windowMinutes?: number;
+    model: string | null;
+    resetsAt: string | null;
+    usedPercent: number | null;
+  }[];
+  /** Codex has one, for all its workers, and it names no model. */
+  verdicts: (AllowanceVerdict & { windowModel?: string | null; model?: string; windowMinutes?: number })[];
+}
+
+function codexCard(account: string, rows: CodexWindow[], now: Date): AccountCard {
+  return {
+    account,
+    provider: "codex",
+    readAt: rows.map((row) => row.observedAt).sort().at(-1) ?? null,
+    windows: rows.map((row) => ({
+      window: row.window,
+      windowMinutes: row.windowMinutes,
+      model: null,
+      resetsAt: row.resetsAt,
+      usedPercent: freshPercent(row, now),
+    })),
+    verdicts: [evaluateCodexMeter(rows, now)],
+  };
 }
 
 /** A work installation reads no allowance. An account with a problem is named in the warnings only. */
@@ -146,14 +173,17 @@ async function allowanceOf(
   projects: Project[], registered: Set<string>, waiting: Set<string>, top: string, now: Date, config?: UserConfig,
 ) {
   const warnings: string[] = [];
-  const accounts = new Map<string, { thresholds: UserConfig["allowance"]["claude"]; models: Set<string> }>();
+  const accounts = new Map<string, { thresholds: UserConfig["allowance"]["claude"]; models: Set<string>; codex: boolean }>();
   for (const { name, repo } of projects) {
     try {
       const { definition, config } = await loadFactory(repo);
       let account = accounts.get(definition.account);
-      if (!account) accounts.set(definition.account, (account = { thresholds: config.allowance.claude, models: new Set() }));
-      for (const { harness } of workerRoles(definition)) {
+      if (!account) {
+        accounts.set(definition.account, (account = { thresholds: config.allowance.claude, models: new Set(), codex: false }));
+      }
+      for (const { harness, alternateHarness } of workerRoles(definition)) {
         if (harness.type === "claude-code") account.models.add(harness.model);
+        account.codex ||= harness.type === "codex" || alternateHarness !== undefined;
       }
     } catch (error) {
       // The cause is dropped, because it may hold a secret. A refusal and a wait for a release are shown already.
@@ -163,14 +193,16 @@ async function allowanceOf(
     }
   }
   if (config?.side === "work") return { allowance: gatewayCards(config), warnings };
-  const allowance = [...accounts].flatMap(([account, { thresholds, models }]): AccountCard[] => {
+  const allowance = [...accounts].flatMap(([account, { thresholds, models, codex }]): AccountCard[] => {
+    const rows = codexMeter(top, account) ?? [];
+    const codexCards = codex || rows.length ? [codexCard(account, rows, now)] : [];
     let entry: AccountAllowance | undefined;
     try {
       entry = readAllowance(top, account);
     } catch {
       warnings.push("The allowance cache cannot be read.");
     }
-    if (!entry || (!entry.reading && !entry.holds.length)) return [];
+    if (!entry || (!entry.reading && !entry.holds.length)) return codexCards;
     const windows = (entry.reading?.windows ?? []).map((window) => (
       window.resetsAt !== null && Date.parse(window.resetsAt) <= now.getTime() ? { ...window, usedPercent: null } : window
     ));
@@ -178,7 +210,7 @@ async function allowanceOf(
       const verdict = evaluateAllowance(entry, thresholds, model, now);
       return { ...verdict, windowModel: verdict.model ?? null, model };
     });
-    return [{ account, readAt: entry.reading?.readAt ?? null, windows, verdicts }];
+    return [{ account, readAt: entry.reading?.readAt ?? null, windows, verdicts }, ...codexCards];
   });
   return { allowance, warnings };
 }
