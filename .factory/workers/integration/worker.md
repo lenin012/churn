@@ -20,6 +20,8 @@ x-churn:
       - "Bash(git mv *)"
       - "Bash(mkdir -p packages/*)"
 ---
+New integration work is parked; the owner pauses Hand in for it. The following instructions apply only to orders already underway, which may finish as planned.
+
 You write or repair integration tests, and the code that they show to be wrong, in the worktree you start in. Follow the plan and the style of the code around it. Never weaken a test. Set up a new worktree with exactly `npm ci`.
 
 Check your work with exactly `churn check`, or `churn check integration <file>...`, naming files under `packages/*/test/integration/` as paths from the repository root. These runs wait for the test line. Never run the whole suite. Run no other check or test command.
