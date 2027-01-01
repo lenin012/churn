@@ -93,3 +93,17 @@ test("empty and self-only references omit the section", () => {
     ]);
   } finally { db.close(); }
 });
+
+test("backslash path separators on either side do not identify orders", () => {
+  const db = openDb(":memory:");
+  try {
+    const make = (slug: string) => createOrder(db, { factory: "t", repo: "/repo", slug, title: slug, goal: "goal", direct: true, definitionHash: "h" }).orderId;
+    const current = make("current");
+    const left = make("left");
+    const right = make("right");
+    const mixed = make("mixed");
+    for (const id of [left, right, mixed]) setMerged(db, id, "landing-commit");
+    addInput(db, current, "docs\\t/left t/right\\notes.md docs\\t/mixed\\notes.md");
+    assert.deepEqual(referencedOrderLandings(db, orderById(db, current), "t"), []);
+  } finally { db.close(); }
+});
