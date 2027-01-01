@@ -12,24 +12,32 @@ The historical baseline is commit `7932b5c70e394736ccee20d25c5f0f07dfa984a5`, re
 
 | Suite | Baseline registrations | Parent | After | Removed nested variants | Historical case-seconds | Estimated savings in summed case-seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| merge | 11 | 11 | 5 | 0 | 102.655 | 51.213 |
-| merge-2 | 13 | 13 | 9 | 0 | 175.102 | 59.939 |
-| merge-3 | 20 | 20 | 18 | 0 | 267.913 | 24.032 |
+| merge | 11 | 11 | 6 | 0 | 102.655 | 43.920 |
+| merge-2 | 13 | 13 | 12 | 0 | 175.102 | 14.372 |
+| merge-3 | 20 | 20 | 20 | 0 | 267.913 | 0 |
 | merge-candidate-checks | 15 | 15 | 15 | 0 | 205.543 | 0 |
-| layered-merge | 13 | 13 | 8 | 1 | 216.884 | 79.273 |
+| layered-merge | 13 | 13 | 9 | 1 | 216.884 | 66.634 |
 | conflict | 11 | 11 | 11 | 0 | 92.278 | 0 |
-| Total | 83 | 83 | 66 | 1 | 1,060.375 | 214.457 |
+| Total | 83 | 83 | 73 | 1 | 1,060.375 | 124.927 |
 
 The planner's displayed suite figures sum to 1,060.375, not its reported 1,060.374: rounding each suite before adding loses precision. The unrounded historical total is reported as 1,060.374. The baseline and parent registrations match; retained cases exceed the planner's proposed counts because their audits found missing assertions or real boundaries. No suite was deleted. Only fully removed registrations earn savings; the untimed nested `foreman` variant earns zero because its registration survives. Separately registered variants have their own times. These are estimated savings in summed case-seconds, not measured wall time. Sum milliseconds before rounding:
 
 | Suite | Removed titles in ledger order and their logged milliseconds |
 | --- | --- |
-| merge | moved target 9560.666750; target moves while checks run 12941.771542; uncommitted changes 6067.100500; unresolved conflict 7619.958292; finishes removal 7292.632625; policy manual 7730.617208 |
-| merge-2 | two orders 21129.494666; protected path 15674.641000; tasks name no check 8763.206125; without a declared check 14372.035250 |
-| merge-3 | restarted foreman protected path 9599.034959; restarted owner 14432.822833 |
-| layered-merge | task or earlier failure 11832.563917; station proof 15017.354500; no changed file 12638.750792; turned-on 19678.577292; one-level 20105.969834 |
+| merge | moved target 9560.666750; target moves while checks run 12941.771542; uncommitted changes 6067.100500; unresolved conflict 7619.958292; policy manual 7730.617208 |
+| merge-2 | without a declared check 14372.035250 |
+| merge-3 | none |
+| layered-merge | task or earlier failure 11832.563917; station proof 15017.354500; turned-on 19678.577292; one-level 20105.969834 |
 
 The abbreviated titles above refer to the exact original titles in the rows below; the generated switch variants are separately registered titles.
+
+## Ranked findings
+
+1. Layered merge removes four registrations, saving an estimated 66.634 summed case-seconds; the untimed foreman variant is also removed. Real selection with no eligible changed file remains.
+2. Merge removes five registrations, saving an estimated 43.920 summed case-seconds. Fresh owner cleanup remains through completion.
+3. Merge-2 removes one registration, saving an estimated 14.372 summed case-seconds. Admission after landing, the protected roster state and persisted landed proofs remain.
+4. Merge-3 retains both real restart cases. Candidate checks and conflict retain their registrations; their gaps and real boundaries need further direct evidence before pruning.
+5. The lane combinations and missing-lane remedy below need direct coverage; the requests are not submitted.
 
 Rows are not registration counts: `void`, `buried`, `ordinary`, and the all-full safeguard each split one registration; `no-role`, `taken-name`, and each switch/level variant are separate registrations. Each row below names a case by its exact title or its uniquely named variant within the file heading. Gap rows identify the original proving case themselves.
 
@@ -45,7 +53,7 @@ Rows are not registration counts: `void`, `buried`, `ordinary`, and the all-full
 | a worktree with uncommitted changes blocks the order | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-07: a worktree that is dirty does not land, and nothing is done to it” asserts reason, unchanged target and head, no rebase or checks. Real boundary: `packages/cli/test/integration/owner-action.test.ts`, “a dirty worktree is to be fixed, by the command of whoever asked” checks the exact path diagnostic for both actors. |
 | a branch whose head is an unresolved conflict is not merged | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-07: a worktree that is unresolved does not land, and nothing is done to it” checks unchanged target and head, no rebase or checks. Real boundaries: `packages/cli/test/integration/owner-action.test.ts`, “an unresolved conflict is to be fixed” asserts the exact reason; `packages/wt/test/integration/wt.test.ts`, “leaveConflict puts the branch on the target as one unsigned commit that holds the markers” verifies the real conflict state. |
 | churn merge refuses an order that is not ready | Gap (kept) | L01 covers task-state eligibility, and `packages/cli/test/rules/orders-16-30.test.ts`, “orders-23 a failed task that the owner retires stays failed, counts as settled and never runs again” asserts the failed-task text. `packages/cli/test/integration/merge-3.test.ts`, “the owner's merge is on the roster as the owner's, and a second one is refused” proves a real CLI refusal, but does not cover the absent, running, failed and no-task CLI sequence. Add direct assertions for the remaining refusal texts and a surviving CLI boundary before pruning. |
-| churn merge finishes the removal for an order already marked merged | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-03: an order has one merge at a time, and a dead one gives way to the next” includes leftover cleanup exclusion; `packages/cli/test/rules/landing-31-43.test.ts`, “landing-32 the branch of a landed order goes, and stays if it has a commit that did not land” checks removal requests. Real boundary: `packages/cli/test/integration/merge-3.test.ts`, “a killed merge of a merged order is started once more to remove the branch” (`buried`) asserts both real worktree and branch disappear after restart. |
+| churn merge finishes the removal for an order already marked merged | Kept, needs a process or a tool | A fresh owner CLI invocation completes real branch and worktree cleanup without reconciliation. |
 | churn merge killed after the fast-forward ends merged when run again | Kept, needs a process or a tool | Real interruption after fast-forward, open record, retry and cleanup. |
 | with policy manual the foreman is given no merge tool | Covered (removed) | `packages/cli/test/rules/orders-31-45.test.ts`, “orders-32 the foreman has a merge tool with the merge policy auto, and none with manual” asserts the exact three tools in model context and extension; `packages/cli/test/rules/landing-16-30.test.ts`, “landing-23 a finished order waits for the owner's merge with policy manual, and the foreman starts it with auto” asserts no merge starts and target stays. Tool boundary: `packages/cli/test/integration/tools.test.ts`, “merge exists only when the policy lets the foreman merge, and says why it refuses” asserts tool availability and refusals. |
 
@@ -54,13 +62,13 @@ Rows are not registration counts: `void`, `buried`, `ordinary`, and the all-full
 | Original case | Outcome | Evidence or distinctive behavior |
 | --- | --- | --- |
 | with policy auto an order goes from churn order to merged with no other command | Kept, whole flow | Automatic standalone foreman merge from hand-in through landing and cleanup. |
-| two orders of one repository merged at once both land, one after the other | Covered (removed) | `packages/cli/test/rules/landing-16-30.test.ts`, “landing-20 a merge into the default branch waits for its turn, and has it while its checks run” asserts waiting, unchanged target and exclusive turn; “landing-21 each project has a line of its own, with one turn at a time” asserts the second waits for release. Real boundary: `packages/cli/test/integration/merge-3.test.ts`, “the full checks of two orders of one repository do not interleave” holds the first suite, sees only one admitted, then asserts both merged and both suites in order ending at main. |
+| two orders of one repository merged at once both land, one after the other | Kept, needs a process or a tool | Concurrent real merges assert the second is admitted only after the first lands. |
 | protectedChanges finds changed, deleted, and nested files | Kept, needs a process or a tool | Real Git matching of changed, deleted and nested paths. |
-| the foreman's merge of a protected path blocks the order, and the owner's lands it | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-09: only the owner's merge lands a change that edits a protected path” asserts refusal, unchanged target, no checks, owner action and subsequent owner landing. Real boundary: `packages/cli/test/integration/lane-landing.test.ts`, “a protected path still needs the owner's merge” asserts the visible reason and owner landing; this suite's “protectedChanges finds changed, deleted, and nested files” exercises real Git matching. |
+| the foreman's merge of a protected path blocks the order, and the owner's lands it | Kept, whole flow | A real protected-path refusal exposes mergeable true and merge null on the roster before the owner lands it. |
 | a check that fails the merge goes to the foreman, whose worker is told the log | Gap (kept) | L08 and uncatalogued prompt/roster routing: failure event and timestamp, check name, worker brief and log, terminal ends, then blocked. |
 | a conflict goes to the foreman with the files, and a foreman that does nothing leaves the order blocked | Gap (kept) | O34; conflict files and prompt, no-action block and null roster failure need direct proof. |
 | with policy auto a conflict goes back to a worker, and the order ends merged | Kept, whole flow | Conflict event, repair brief, second worker and resolution commit over moved target, then landing. |
-| an order whose tasks name no check is proved by every declared check | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-15: the foreman's merge proves an order that names no check by every check” asserts declaration order and exact landing commit. Real boundary: `packages/cli/test/integration/merge-3.test.ts`, “a full gate runs every declared check for a foreman's order that names none” asserts actual commands and merged target. |
+| an order whose tasks name no check is proved by every declared check | Kept, whole flow | The foreman lands with both declared checks' passing proof rows on the exact landed commit. |
 | a check that failed for an order is required of it from then on | Gap (kept) | L15: `packages/cli/test/rules/landing-01-15.test.ts`, “landing-15: the foreman's merge runs a check that failed once too” seeds a prior failed proof, but does not prove the original case's two real failures and intervening repair. Add direct failure-to-retry coverage before cutting this original case. |
 | without a declared check, an unchecked order is left for the owner to merge | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-14: only the owner lands an order that no check can prove: a factory without checks” asserts refusal, unchanged target, owner action, no commands and owner landing. Real boundary: `packages/cli/test/integration/owner-action.test.ts`, “a block for want of any check is the owner's merge, with no path, and can be sent back” asserts the exact refusal and visible owner action. |
 | an order with nothing to land is merged without a check — `void` | Gap (kept) | L25, uncatalogued foreman no-op with extra check: no commands, merged state and cleanup. |
@@ -74,9 +82,9 @@ Rows are not registration counts: `void`, `buried`, `ordinary`, and the all-full
 | Original case | Outcome | Evidence or distinctive behavior |
 | --- | --- | --- |
 | a foreman's merge that was killed while it waited is started again | Kept, needs a process or a tool | Real crash and concurrent reconciliation. |
-| a foreman's merge that is started again still may not change a protected path | Covered (removed) | `packages/cli/test/rules/retries-13-23.test.ts`, “retries-13: a dead merge goes behind all that wait, however often it only waited, and once after its turn came” preserves the original asker on restart. `packages/cli/test/rules/landing-01-15.test.ts`, “landing-09: only the owner's merge lands a change that …” blocks the foreman with the protected-path reason and no checks, then lets the owner land. Real restart: this suite's “a foreman's merge that was killed while it waited is started again”; real protected-path refusal: `packages/cli/test/integration/lane-landing.test.ts`, “a protected path still needs the owner's merge”. |
+| a foreman's merge that is started again still may not change a protected path | Kept, needs a process or a tool | A real reconciled foreman merge still refuses the protected path. |
 | the owner's merge is on the roster as the owner's, and a second one is refused | Kept, needs a process or a tool | Live process, roster actor and second refusal. |
-| an owner's merge that was killed while it waited is started again | Covered (removed) | `packages/cli/test/rules/retries-13-23.test.ts`, “retries-13: a dead merge goes behind all that wait, however often it only waited, and once after its turn came” checks both askers survive restart and the order stays open. This suite's “a foreman's merge that was killed while it waited is started again” exercises the same real `killTwice`: concurrent reconciles start one replacement per death, preserve the roster and eventually land after three waits. |
+| an owner's merge that was killed while it waited is started again | Kept, needs a process or a tool | Concurrent reconciliations restart the killed owner merge; it lands and reports the owner as asker. |
 | a killed merge keeps its row, and watching it starts nothing | Kept, needs a process or a tool | Dead process and passive watcher. |
 | a killed merge whose pid another process has got is started again | Kept, needs a process or a tool | Real process identity and reused PID. |
 | a merge that dies during its checks is started once more, and then blocks the order | Kept, needs a process or a tool | Two deaths during checks and exhausted restart. |
@@ -128,7 +136,7 @@ Rows are not registration counts: `void`, `buried`, `ordinary`, and the all-full
 | a changed file of a full check runs before landing, and a failing one stops it | Kept, needs a process or a tool | Real Git selection and `runFiles`: failure and unchanged target, fix and retry, per-file proofs. |
 | a changed file that the command cannot take literally stops the merge before any check | Gap (kept) | L11/ADR 0094, uncatalogued literal filename refusal at merge. |
 | a repeated merge of a commit runs only the files that it has no proof of | Gap (kept) | L11/ADR 0094: first failure, remove one proof, retry runs only missing file and lands. |
-| an ordinary merge with no changed file of a full check runs nothing more | Covered (removed) | `packages/cli/test/rules/lanes-01-13.test.ts`, “lanes-08 layered checks leave out level full, but for the files of runFiles that the landing changes” asserts only unit and lane links run and the foreman lands when no matching file changes. Real Git selection and invocation survive in this suite's “a changed file of a full check runs before landing, and a failing one stops it”, including changed versus untouched files. |
+| an ordinary merge with no changed file of a full check runs nothing more | Kept, needs a process or a tool | Real Git has an eligible file, but none changed; the foreman lands without invoking runFiles. |
 | with every check full, a merge needs a changed file to prove it — `unproved` | Gap (kept) | landing-14: `packages/cli/test/rules/landing-01-15.test.ts`, “landing-14: only the owner lands an order that no check can prove: layered checks that are all full, with no changed file” proves refusal and owner gate; this original retains the real all-full setup paired with its proved branch. |
 | same registration — `proved` | Gap (kept) | landing-14: `packages/cli/test/rules/landing-01-15.test.ts`, “landing-14: a changed file of a full check is proof enough for the foreman” asserts one selected file and landing, but the real full-check case in this suite runs two files alongside non-full checks. This original proves real invocation of exactly one selected file when every check is full. |
 | a change of the switch or of a level needs the owner's merge of every check: turned-on | Covered (removed) | `packages/cli/test/rules/landing-01-15.test.ts`, “landing-12: a change that turns the switch on lands only by the owner's merge, with the full checks too” asserts foreman refusal and no commands, owner failure with target unchanged, every declared check on retry and landing. Real declaration gate and failure/retry survive in this suite's corresponding `turned-off` case. |
@@ -171,4 +179,4 @@ These original proofs remain in `packages/cli/test/integration/lane-landing.test
 
 **Not submitted — remaining gaps:** Add direct assertions for every Gap row above, including exact diagnostics, actor and roster states, retry sequences, candidate selection, proof identity, changed-line accounting and path refusals. The conditional lanes-07 remedy now has a direct unit proof; retain the roster and real recovery case. Audit real boundaries separately before pruning.
 
-The earlier assessment links to `merge.test.ts#L31`, `merge-2.test.ts#L207`, and `merge-3.test.ts#L406`; line numbers moved and the first two cases were removed. That assessment is outside this step.
+The earlier assessment links to `merge.test.ts#L31`, `merge-2.test.ts#L207`, and `merge-3.test.ts#L406`; line numbers moved and the first case was removed. That assessment is outside this step.

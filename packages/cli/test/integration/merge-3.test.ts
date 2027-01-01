@@ -75,6 +75,25 @@ test("a foreman's merge that was killed while it waited is started again", optio
   });
 });
 
+test("a foreman's merge that is started again still may not change a protected path", options, async () => {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  writeFileSync(factory, manual.replace("  id: t\n", '  id: t\n  protectedPaths: ["guard-*"]\n'));
+  try {
+    await heldAuto(async (release) => {
+      script("guard-back");
+      await doing("guard-back", "waiting");
+      await until(() => !waking("t/guard-back"), "the wake of guard-back");
+      await inLine("guard-back", 1);
+      await killMerge("guard-back");
+      reconciled();
+      release();
+      await until(() => order("guard-back").state === "blocked" && idle("guard-back"), "guard-back to be blocked");
+      assert.equal(order("guard-back").reason, "merge: changes protected paths guard-back-a; only the owner merges it", mergeLog("guard-back"));
+    });
+  } finally { writeFileSync(factory, manual); }
+});
+
 test("the owner's merge is on the roster as the owner's, and a second one is refused", options, async () => {
   await task("mine", "mine-a");
   const release = heldMerges();
@@ -102,6 +121,20 @@ test("the owner's merge is on the roster as the owner's, and a second one is ref
   assert.equal(order("mine").state, "merged", mergeLog("mine"));
   assert.equal(rosterOrder("mine").merge, null);
   assert.equal(waits("mine"), 1, mergeLog("mine"));
+});
+
+test("an owner's merge that was killed while it waited is started again", options, async () => {
+  await task("felled", "felled-a");
+  const release = heldMerges();
+  try {
+    accepted("felled");
+    await killTwice("felled");
+    release();
+    await until(() => !merging("t/felled"), "the merge of felled");
+    assert.equal(order("felled").state, "merged", mergeLog("felled"));
+    assert.match(mergeLog("felled"), / merge t\/felled after waiting \d+ s, asked by the owner$/m);
+    assert.equal(waits("felled"), 3, mergeLog("felled"));
+  } finally { release(); }
 });
 
 test("a killed merge keeps its row, and watching it starts nothing", options, async () => {

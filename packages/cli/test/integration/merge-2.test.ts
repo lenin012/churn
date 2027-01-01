@@ -7,10 +7,11 @@ import { protectedChanges } from "../../src/merge.ts";
 import { agentRunning, finished, git, hc, repo, root, until } from "../env.ts";
 import { type Call } from "../fake.ts";
 import {
-  brief, commitOnMain, doing, ended, firstTask, handIn, hasBranch, head, heldAuto, hold, idle,
-  merge, mergeFailures, mergeLog, model, options, order, passed, refused, rosterOrder, script, sql,
-  toolNames, unchecked, underAuto, withFull, worktree,
+  accepted, allWaiting, brief, commitOnMain, doing, ended, firstTask, handIn, hasBranch, head, heldAuto, hold, idle,
+  merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, script, sql,
+  task, toolNames, unchecked, underAuto, withFull, worktree,
 } from "../merge-env.ts";
+import { merging } from "../wait-state.ts";
 
 test("with policy auto an order goes from churn order to merged with no other command", options, async () => {
   const factory = join(repo, ".factory/factory.yaml");
@@ -28,6 +29,28 @@ test("with policy auto an order goes from churn order to merged with no other co
   } finally {
     writeFileSync(factory, manual);
   }
+});
+
+test("two orders of one repository merged at once both land, one after the other", options, async () => {
+  await task("first", "first-a");
+  await task("second", "second-a");
+  commitOnMain("before-both", "x\n");
+  writeFileSync(hold, "");
+  try {
+    accepted("first");
+    accepted("second");
+    await allWaiting(["first", "second"]);
+    rmSync(hold, { force: true });
+    await until(() => !merging("t/first") && !merging("t/second"), "both merges");
+  } finally { rmSync(hold, { force: true }); }
+  const slugs = ["first", "second"];
+  for (const slug of slugs) assert.equal(order(slug).state, "merged", mergeLog(slug));
+  for (const slug of slugs) assert.match(mergeLog(slug), new RegExp(` merge t/${slug} after waiting \\d+ s, asked by the owner$`, "m"));
+  const time = (slug: string, line: RegExp) => mergeLog(slug).split("\n").find((l) => line.test(l))!.split(" ")[0]!;
+  const [early, late] = slugs.sort((a, b) => time(a, / merged /).localeCompare(time(b, / merged /)));
+  assert.ok(time(late!, / waiting for the merges of /) < time(early!, / merged /), mergeLog(late!));
+  assert.ok(time(late!, / merge t\//) >= time(early!, / merged /), mergeLog(late!));
+  assert.equal(order(late!).merged_commit, head("main"));
 });
 
 test("protectedChanges finds changed, deleted, and nested files", async () => {
@@ -57,6 +80,28 @@ test("protectedChanges finds changed, deleted, and nested files", async () => {
     ".factory/workers/x.md", "AGENTS.md", "gone.pem", "packages/a/tsconfig.json", "sub/AGENTS.md",
   ]);
   assert.deepEqual(await protectedChanges(dir, "main", []), []);
+});
+
+test("the foreman's merge of a protected path blocks the order, and the owner's lands it", options, async () => {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  const auto = manual.replace("    target: main\n", "    target: main\n    policy: auto\n");
+  writeFileSync(factory, auto.replace("  id: t\n", '  id: t\n  protectedPaths: ["guard-*"]\n'));
+  try {
+    model.scripts.guard = (prompt): Call[] => (prompt.includes("a new work order") ? firstTask("guard-a") : [["merge", {}]]);
+    const main = head("main");
+    handIn("guard");
+    await until(() => order("guard")?.state === "blocked" && idle("guard"), "guard to be blocked");
+    assert.equal(order("guard").reason, "merge: changes protected paths guard-a; only the owner merges it", mergeLog("guard"));
+    assert.equal(head("main"), main);
+    assert.equal(rosterOrder("guard").mergeable, true);
+    assert.equal(rosterOrder("guard").merge, null);
+    await merge("guard");
+    assert.equal(order("guard").state, "merged", mergeLog("guard"));
+    assert.equal(order("guard").merged_commit, head("main"));
+    const asked = mergeLog("guard").matchAll(/merge t\/guard after waiting \d+ s, asked by the (owner|foreman)$/gm);
+    assert.deepEqual([...asked].map((match) => match[1]), ["foreman", "owner"]);
+  } finally { writeFileSync(factory, manual); }
 });
 
 test("a check that fails the merge goes to the foreman, whose worker is told the log", options, async () => {
@@ -152,6 +197,17 @@ const withExtra = (factory: string) =>
   factory.replace(/ {4}fixed: .*\n/, '$&    extra: { run: "test ! -e rotten || { echo ROTTEN-FILE; exit 1; }", required: false }\n');
 const withoutChecks = (factory: string) =>
   factory.replace(/ {2}checks:\n {4}fixed: .*\n/, "").replace("      x-churn: { checks: [fixed] }\n", "");
+
+test("an order whose tasks name no check is proved by every declared check", options, async () => {
+  await underAuto(withExtra, async () => {
+    unchecked("every", brief("every-a"));
+    await ended("every");
+    assert.equal(order("every").state, "merged", mergeLog("every"));
+    assert.equal(order("every").merged_commit, head("main"));
+    assert.deepEqual(proofs("every", head("main")), [{ name: "extra", passed: 1 }, { name: "fixed", passed: 1 }]);
+    assert.match(mergeLog("every"), / running fixed on [\s\S]* running extra on /);
+  });
+});
 
 test("a check that failed for an order is required of it from then on", options, async () => {
   let rotten = "";

@@ -334,6 +334,17 @@ test("a repeated merge of a commit runs only the files that it has no proof of",
   assert.deepEqual(ran(), [...lines(head, ["unit", "links"]), `slow-files ${head} slow/b.txt`]);
 });
 
+test("an ordinary merge with no changed file of a full check runs nothing more", limit, async (t) => {
+  onMain("slow/untouched.txt");
+  await reviewed("untouched", { declared: withSlow });
+  const head = headOf("untouched");
+  const start = performance.now();
+  await foremanMerge("untouched");
+  t.diagnostic(`foreman merge took ${Math.round(performance.now() - start)} ms`);
+  assertLanded("untouched", head);
+  assert.deepEqual(ran(), lines(head, layered));
+});
+
 test("with every check full, a merge needs a changed file to prove it", limit, async () => {
   declareLanes();
   const path = join(repo, factoryFile);

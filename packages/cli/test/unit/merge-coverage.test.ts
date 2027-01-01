@@ -52,6 +52,18 @@ test("the roster distinguishes open and merged orders and settled replies", () =
   }
 });
 
+test("a reply settled before landing stays absent from the merged roster", () => {
+  const db = openDb(":memory:");
+  try {
+    const { orderId } = createOrder(db, { factory: "t", repo: "/repo", slug: "a", title: "a", goal: "g", direct: true, definitionHash: "h" });
+    db.prepare("UPDATE events SET settled_at = '2000-01-01T00:00:00.000Z' WHERE order_id = ?").run(orderId);
+    const event = addInput(db, orderId, "reply");
+    db.prepare("UPDATE events SET settled_at = '2000-01-01T00:00:00.000Z' WHERE event_id = ?").run(event);
+    setMerged(db, orderId, "commit");
+    assert.equal(rosterRows(db)[0]!.unreadReply, false);
+  } finally { db.close(); }
+});
+
 test("merge failures reach the prompt and the open roster until blocked", () => {
   const db = openDb(":memory:");
   try {

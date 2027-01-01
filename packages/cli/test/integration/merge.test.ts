@@ -66,6 +66,14 @@ test("churn merge refuses an order that is not ready", options, async () => {
   refused("busy", /the work order has no task/);
 });
 
+test("churn merge finishes the removal for an order already marked merged", options, async () => {
+  await task("half", "half-a");
+  git(repo, "merge", "-q", "--ff-only", "churn/half");
+  sql("UPDATE orders SET state = 'merged', merged_commit = ? WHERE slug = 'half'", head("main"));
+  await merge("half");
+  assert.ok(!existsSync(worktree("half")) && !hasBranch("half"), mergeLog("half"));
+});
+
 test("churn merge killed after the fast-forward ends merged when run again", options, async () => {
   await task("killed", "killed-a");
   const tip = head("churn/killed");
