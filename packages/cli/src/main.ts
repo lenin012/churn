@@ -50,6 +50,7 @@ import { dbDirs, readDbs } from "./state.ts";
 import { timing } from "./timing.ts";
 import { wake, wakeRun } from "./wake.ts";
 import { assertOwnerSwitches, chooseWorkerHarness } from "./worker-harness.ts";
+import { dispatchSkillEval } from "./skill-eval.ts";
 
 const usage = `usage:
   churn start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>] [--lane <id>]
@@ -65,6 +66,7 @@ const usage = `usage:
   churn merge <order id>
   churn factories --json
   churn worker-harness [claude-code|codex]
+  churn skill-eval <skill folder> --repo <path> [--role <role>] [--scenarios <n>] [--repeats <n>] [--write-scenarios | --yes] [--json]
   churn onboard <repo> [--id <id>] [--account <name>] [--side <work|personal>] [--home <path>] [--yes]
   churn home approve [<repo>] [--commit <rev>] [--yes]
   churn home migrate <repo> [--home <path>] [--yes]
@@ -219,6 +221,13 @@ async function main() {
   }
   // What follows the `--` of `churn driver` is claude's, and the parser would mix it with the positionals.
   const argv = process.argv.slice(2);
+  if (only === "skill-eval") {
+    if (process.env.CHURN_WORKER) throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
+    process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
+    process.env.CHURN_CONFIG_DIR = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
+    await dispatchSkillEval(argv.slice(1));
+    return;
+  }
   if (only === "driver") {
     if (process.env.CHURN_WORKER) throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
     await dispatchDriver(argv.slice(1), driver);

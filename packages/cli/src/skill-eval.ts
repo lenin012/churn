@@ -54,6 +54,34 @@ export function parseSkillEvalArgs(args: string[]): SkillEvalArgs {
   };
 }
 
+/** Route one invocation after validating its complete argument shape. */
+export async function dispatchSkillEval(argv: string[], boundaries: {
+  preview?: typeof previewSkillEval;
+  run?: typeof runSkillEval;
+  write?: typeof writeSkillEvalScenarios;
+  print?: (line: string) => void;
+  planOutput?: (line: string) => void;
+} = {}): Promise<void> {
+  const args = parseSkillEvalArgs(argv);
+  const print = boundaries.print ?? console.log;
+  if (args.yes) {
+    await (boundaries.run ?? runSkillEval)(args, { print, planOutput: boundaries.planOutput });
+  } else if (args.writeScenarios) {
+    if (args.json) {
+      const lines: string[] = [];
+      const path = await (boundaries.write ?? writeSkillEvalScenarios)(args, { print: (line) => {
+        lines.push(line);
+        (boundaries.planOutput ?? console.error)(line);
+      } });
+      print(JSON.stringify({ preview: lines.at(-1), path }));
+    } else await (boundaries.write ?? writeSkillEvalScenarios)(args, { print });
+  } else {
+    const preview = await (boundaries.preview ?? previewSkillEval)(args);
+    const rendered = renderSkillEvalPreview(preview);
+    print(args.json ? JSON.stringify({ preview: rendered }) : rendered);
+  }
+}
+
 /** Resolve the complete preview before a consented phase starts any work. */
 export async function previewSkillEval(args: SkillEvalArgs, boundaries: {
   resolve?: typeof resolveSkillEvalInput;

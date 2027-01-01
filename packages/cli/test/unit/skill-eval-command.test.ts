@@ -1,7 +1,39 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseSkillEvalArgs, previewSkillEval, renderSkillEvalPreview, runSkillEval, writeSkillEvalScenarios } from "../../src/skill-eval.ts";
+import { dispatchSkillEval, parseSkillEvalArgs, previewSkillEval, renderSkillEvalPreview, runSkillEval, writeSkillEvalScenarios } from "../../src/skill-eval.ts";
 import type { Scenario, resolveSkillEvalInput } from "../../src/skill-eval-input.ts";
+
+test("dispatch validates before selecting exactly one phase", async (t) => {
+  const names = ["CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "HC_SESSION"] as const;
+  const previous = names.map((name) => process.env[name]);
+  t.after(() => names.forEach((name, index) => {
+    const value = previous[index];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }));
+  process.env.CHURN_STATE_DIR = "/tmp/skill-eval-test-state";
+  process.env.CHURN_CONFIG_DIR = "/tmp/skill-eval-test-config";
+  process.env.HC_SESSION = "skill-eval-test";
+  const input = { candidate: { name: "sample" }, placement: "outside", recipients: [] } as unknown as Awaited<ReturnType<typeof resolveSkillEvalInput>>;
+  const preview = { input, delivery: [], scenarios: undefined, trials: 0, reviews: 0 };
+  const output: string[] = [], plans: string[] = [], calls: string[] = [];
+  const boundaries = {
+    print: (line: string) => output.push(line), planOutput: (line: string) => plans.push(line),
+    preview: async () => { calls.push("preview"); return preview; },
+    run: (async () => { calls.push("trials"); return {} as never; }) as typeof runSkillEval,
+    write: (async (_args, options) => { calls.push("planner"); options?.print?.("Generated preview"); return "/scenarios"; }) as typeof writeSkillEvalScenarios,
+  };
+  await assert.rejects(dispatchSkillEval(["skill", "--repo", "repo", "--yes", "--write-scenarios"], boundaries));
+  assert.deepEqual(calls, []);
+  await dispatchSkillEval(["skill", "--repo", "repo", "--json"], boundaries);
+  assert.match(JSON.parse(output.pop()!).preview, /No scenario set/);
+  assert.deepEqual(calls, ["preview"]);
+  await dispatchSkillEval(["skill", "--repo", "repo", "--write-scenarios", "--json"], boundaries);
+  assert.equal(JSON.parse(output.pop()!).path, "/scenarios");
+  assert.deepEqual(plans, ["Generated preview"]);
+  await dispatchSkillEval(["skill", "--repo", "repo", "--yes"], boundaries);
+  assert.deepEqual(calls, ["preview", "planner", "trials"]);
+});
 
 test("skill-eval parses defaults and its exact options", () => {
   assert.deepEqual(parseSkillEvalArgs(["skill", "--repo", "repo"]), {
