@@ -4,7 +4,7 @@ import { forSeeds, live, newPid, project } from "./project.ts";
 import { failures, fixer, records, reviewer, worktree } from "./retries-01-12-fixtures.ts";
 import { shell, station, world } from "./retries-13-23-fixtures.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
@@ -262,11 +262,12 @@ for (const [what, disturb, why] of disturbed) {
   });
 }
 
+const usage = (input: number, read: number, creation: number) =>
+  ({ input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: creation, output_tokens: 1 });
+
 test("retries-15: a step resumes only a session of a known size under 80 % of its window", async (t) => {
-  const usage = (input: number, read: number, creation: number) =>
-    ({ input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: creation, output_tokens: 1 });
   for (const [used, model, why] of [
-    [usage(9_999, 100_000, 50_000), "claude-haiku-stub", undefined],
+    [usage(9_999, 100_000, 50_000), "claude-haiku-stub", /holds 159999 tokens in its last request/],
     [usage(10_000, 100_000, 50_000), "claude-haiku-stub", /holds 160000 of 200000 tokens/],
     [usage(1, 0, 0), "unknown", /left a session of unknown size/],
   ] as const) {
@@ -277,6 +278,27 @@ test("retries-15: a step resumes only a session of a known size under 80 % of it
     if (why) assert.match(chosen.why!, why);
   }
 });
+
+for (const kind of ["standalone", "whole"] as const) {
+  test(`retries-15: a Claude Code step of a ${kind} order resumes only under 120,000 tokens in the last request`, async (t) => {
+    for (const [last, earlier, resumes] of [
+      [119_999, 130_000, true], [120_000, 1_000, false], [120_001, 1_000, false],
+    ] as const) {
+      const { step, launch, sessionOf } = await station(t, kind, "claude-code");
+      const before = await step("implementer", usage(9_999, last - 59_999, 50_000), "claude-sonnet-stub",
+        usage(earlier, 0, 0));
+      const { id, runDir, record } = await launch("implementer");
+      const session = sessionOf(id) as string;
+      assert.equal(record.resumes, resumes ? before.id : undefined);
+      const flag = record.argv.indexOf(resumes ? "--resume" : "--session-id");
+      assert.equal(record.argv[flag + 1], session);
+      assert.equal(session === sessionOf(before.id), resumes);
+      const message = record.argv.at(-1)!;
+      assert.ok(message.startsWith(resumes ? "Your next task is in the brief at " : "Read the brief at "), message);
+      assert.ok(message.includes(join(realpathSync(runDir), "brief.md")), message);
+    }
+  });
+}
 
 const left = { files: ["a.txt", "b/c.txt"], notes: ["CONFLICT (content): both"], subjects: ["feat: mine"] };
 

@@ -1,4 +1,4 @@
-// Which Claude session an attempt runs in: the one of the step before it, or a new one (ADRs 0063 and 0113).
+// Which Claude session an attempt runs in: the one of the step before it, or a new one (ADRs 0063, 0113 and 0152).
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ import { transcriptReader } from "./worker-adapter.ts";
 
 /** A step starts cold when the one before used this share of its minutes, or its session holds this share of the window. */
 const HEADROOM = 0.8;
+/** A step starts cold when the last request of the one before held this many tokens: a first estimate (ADR 0152). */
+const RESUME_CONTEXT_LIMIT = 120_000;
 
 export interface Session {
   sessionId: string;
@@ -56,6 +58,9 @@ async function unfit(
   if (!context) return "left a session of unknown size";
   if (!(context.used < HEADROOM * context.window)) {
     return `left a session that holds ${context.used} of ${context.window} tokens`;
+  }
+  if (context.used >= RESUME_CONTEXT_LIMIT) {
+    return `left a session that holds ${context.used} tokens in its last request, and ${RESUME_CONTEXT_LIMIT} or more start a new one`;
   }
 }
 

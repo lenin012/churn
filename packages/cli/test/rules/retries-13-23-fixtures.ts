@@ -5,9 +5,9 @@ import { fixer, reviewer, station as stationOf, worktree } from "./retries-01-12
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { TestContext } from "node:test";
 import type { RebaseResult, Unresolved } from "@churn/contracts";
@@ -98,7 +98,7 @@ type Kind = "standalone" | "slice" | "whole" | "landing";
 const provers = ["implementer", fixer];
 
 /** The work order `t/a`, whose workers are really launched, up to the call of hc. */
-export async function station(t: TestContext, kind: Kind = "standalone") {
+export async function station(t: TestContext, kind: Kind = "standalone", harness: "stub" | "claude-code" = "stub") {
   const made = stationOf(t, kind === "slice" ? "standalone" : kind);
   const terminalFixture = createHcStandIn({ firstAddress: "t1" });
   const hc = terminalFixture.driver;
@@ -117,6 +117,11 @@ export async function station(t: TestContext, kind: Kind = "standalone") {
     db.prepare("INSERT INTO features (request_id, repo, title, target, brief, created_at) VALUES (?, ?, 'F', 'feature/f', ?, 'now')")
       .run(requestId, repo, brief);
     db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, 's1')").run(orderId, requestId);
+  }
+  if (harness === "claude-code") {
+    const file = join(repo, ".factory/factory.yaml");
+    writeFileSync(file, readFileSync(file, "utf8")
+      .replace('"type":"stub","model":"none"', '"type":"claude-code","model":"sonnet"'));
   }
   const factory = await loadFactory(repo);
 
@@ -140,10 +145,15 @@ export async function station(t: TestContext, kind: Kind = "standalone") {
   return {
     ...made, launch, end,
     /** Launches a role that succeeds, and whose session then holds this many tokens. */
-    async step(role: string, usage: object = { input_tokens: 1000, output_tokens: 1 }, model = "claude-haiku-stub") {
+    async step(role: string, usage: object = { input_tokens: 1000, output_tokens: 1 }, model = "claude-haiku-stub",
+      earlier?: object) {
       const launched = await launch(role);
-      const message = { id: launched.id, model, usage, content: [{ type: "text", text: "Done." }] };
-      appendFileSync(launched.record.transcriptPath!, `${JSON.stringify({ type: "assistant", message })}\n`);
+      const line = (id: string, used: object) => `${JSON.stringify({
+        type: "assistant", message: { id, model, usage: used, content: [{ type: "text", text: "Done." }] },
+      })}\n`;
+      mkdirSync(dirname(launched.record.transcriptPath!), { recursive: true });
+      appendFileSync(launched.record.transcriptPath!,
+        (earlier ? line(`${launched.id}-earlier`, earlier) : "") + line(launched.id, usage));
       end(launched.id, role === reviewer ? { outcome: "approve", change: "c" } : {});
       return launched;
     },
