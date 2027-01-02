@@ -6,11 +6,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { migrations, openDb } from "../../src/db.ts";
+import { createOrder, migrations, openDb, openDbForReading, readSnapshot, rosterRows } from "../../src/db.ts";
 import {
   agentRunning, cli, finished, git, hc, json, makeRepo, processes, repo, root, PROJECT_STATE_DIR, churn, started,
   until, worker,
 } from "../env.ts";
+import { roster as shownRoster, rosterView } from "../../src/roster.ts";
 
 // `churn start` carries this to the wrapper. It fits the normal commits and the 30 seconds that `finished` waits.
 process.env.CHURN_COMMIT_LIMIT_MS = "10000";
@@ -510,6 +511,81 @@ test("a short or exact-ID roster reconciles first", async () => {
     assert.equal(record.tasks.at(-1).attempts.at(-1).result, "lost");
     assert.equal(attemptRow(slug).result, "lost");
     assert.deepEqual(taskStates(slug), ["failed"]);
+  }
+});
+
+/** A database of its own with one work order, and a second connection to it. */
+function twoConnections(name: string) {
+  const path = join(root, `${name}.sqlite`);
+  const db = openDb(path);
+  const { orderId } = createOrder(db, {
+    factory: "t", repo: "/repo", slug: name, title: name, goal: "g", direct: true, definitionHash: "h",
+  });
+  return { path, db, orderId, other: new DatabaseSync(path) };
+}
+
+test("the roster and the floor are read beside another connection's writer reservation", () => {
+  const { path, db, orderId, other } = twoConnections("reserved");
+  const reader = openDbForReading(path);
+  try {
+    other.exec("BEGIN IMMEDIATE");
+    const found = rosterRows(db);
+    assert.deepEqual(found.map((order) => order.order_id), [orderId]);
+    const shown = shownRoster(found);
+    const short = rosterView(shown, { short: true }) as ReturnType<typeof shownRoster>;
+    assert.deepEqual(short.repos.flatMap((repo) => repo.orders).map((order: any) => order.order), [orderId]);
+    assert.equal((rosterView(shown, { order: orderId }) as any).order, orderId);
+    assert.deepEqual(readSnapshot(reader, () => rosterRows(reader)), found);
+    assert.equal(other.isTransaction, true);
+    other.exec("ROLLBACK");
+  } finally {
+    reader.close();
+    other.close();
+    db.close();
+  }
+});
+
+test("roster rows keep one snapshot", () => {
+  const { path, db, other } = twoConnections("snapshot");
+  const reader = openDbForReading(path);
+  try {
+    const before = readSnapshot(reader, () => {
+      const first = rosterRows(reader);
+      other.exec("UPDATE orders SET title = 'changed'");
+      assert.deepEqual(rosterRows(reader), first);
+      return first;
+    });
+    assert.notDeepEqual(rosterRows(reader), before);
+  } finally {
+    reader.close();
+    other.close();
+    db.close();
+  }
+});
+
+test("opening a current database writes nothing", () => {
+  const { path, db, other } = twoConnections("current");
+  try {
+    const version = () => other.prepare("PRAGMA data_version").get()!.data_version;
+    const before = version();
+    openDb(path).close();
+    assert.equal(version(), before);
+  } finally {
+    other.close();
+    db.close();
+  }
+});
+
+test("opening waits for a writer, and then refuses", () => {
+  const { path, db, other } = twoConnections("held");
+  try {
+    other.exec("BEGIN IMMEDIATE");
+    assert.throws(() => openDb(path), { errcode: 5 });
+    other.exec("ROLLBACK");
+    openDb(path).close();
+  } finally {
+    other.close();
+    db.close();
   }
 });
 

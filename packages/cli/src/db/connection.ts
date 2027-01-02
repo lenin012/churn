@@ -29,28 +29,33 @@ export function openDb(path: string): Db {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path, { timeout: 5_000, enableForeignKeyConstraints: true });
   const newer = (version: number) => new Error(`${path} has schema version ${version}, newer than this churn`);
-  // Both refusals come before useWal, which writes to the file.
-  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
-  if (tables.length && !tables.some((table) => table.name === "schema_version")) {
+  try {
+    // Both refusals come before useWal, which writes to the file.
+    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
+    if (tables.length && !tables.some((table) => table.name === "schema_version")) {
+      throw new Error(`${path} is not a factory database`);
+    }
+    const found = tables.length ? schemaVersion(db) : 0;
+    if (found > migrations.length) throw newer(found);
+    useWal(db);
+    // The write lock is taken even with nothing to migrate: a process started inside another's transaction, such as a
+    // merge or a full check, waits here until its row is committed.
+    transaction(db, () => {
+      db.exec("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
+      const row = db.prepare("SELECT version FROM schema_version").get();
+      if (!row) db.exec("INSERT INTO schema_version VALUES (0)");
+      const version = Number(row?.version ?? 0);
+      if (version > migrations.length) throw newer(version);
+      if (version < migrations.length) {
+        for (const migration of migrations.slice(version)) db.exec(migration);
+        db.prepare("UPDATE schema_version SET version = ?").run(migrations.length);
+      }
+    });
+    return db;
+  } catch (error) {
     db.close();
-    throw new Error(`${path} is not a factory database`);
+    throw error;
   }
-  const found = tables.length ? schemaVersion(db) : 0;
-  if (found > migrations.length) {
-    db.close();
-    throw newer(found);
-  }
-  useWal(db);
-  transaction(db, () => {
-    db.exec("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
-    const row = db.prepare("SELECT version FROM schema_version").get();
-    if (!row) db.exec("INSERT INTO schema_version VALUES (0)");
-    const version = Number(row?.version ?? 0);
-    if (version > migrations.length) throw newer(version);
-    for (const migration of migrations.slice(version)) db.exec(migration);
-    db.prepare("UPDATE schema_version SET version = ?").run(migrations.length);
-  });
-  return db;
 }
 
 /** SQLite does not wait out the busy timeout when processes switch a new file to WAL at once. */
@@ -115,9 +120,10 @@ export function schemaVersion(db: Db): number {
 
 /**
  * Runs `run` against one state of the database, without the write lock. `transaction` only runs its body inside an open
- * transaction, so the functions that use it see that state too.
+ * transaction, so the functions that use it see that state too. Inside an open transaction `readSnapshot` only runs too.
  */
 export function readSnapshot<T>(db: Db, run: () => T): T {
+  if (db.isTransaction) return run();
   db.exec("BEGIN");
   try {
     return run();

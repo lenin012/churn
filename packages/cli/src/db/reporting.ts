@@ -4,7 +4,7 @@ import type { ModelPart } from "@churn/contracts";
 import { findingLines } from "../review-findings.ts";
 import { TOO_LARGE } from "../review.ts";
 import { findingsOf, isPendingStop, shownSummary, type StopCause, unfinished } from "./attempts.ts";
-import { type Db, transaction } from "./connection.ts";
+import { type Db, readSnapshot, transaction } from "./connection.ts";
 import { wasDecided } from "./events.ts";
 import { landingOf } from "./features.ts";
 import type { RunResult } from "./full-runs.ts";
@@ -56,8 +56,8 @@ export function rosterRows(db: Db, { retirement = false } = {}) {
     const at = line.findIndex((ticket) => ticket.orderId === orderId);
     return at < 0 ? null : at + 1;
   };
-  // One transaction, so that the parts agree with each other.
-  return transaction(db, () =>
+  // One snapshot, so that the parts agree with each other, and no writer waits for this long read.
+  return readSnapshot(db, () =>
     orders.all().map((order) => {
       const hold = ownerHold(db, order.order_id as string) ?? null;
       // Only here: what the stored step says still decides what a reply may do.
