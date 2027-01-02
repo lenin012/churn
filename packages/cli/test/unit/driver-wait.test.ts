@@ -105,6 +105,74 @@ test("deadline bounds delay and preserves an unfinished initial baseline", async
   assert.deepEqual(initial, [{ reason: "heartbeat" }]);
 });
 
+/**
+ * Polls 10 apart, of which a lock stops the read `at` of those in `locked`, counted from 1. Until the cursor is 8, the
+ * outbox holds a landing.
+ */
+function locking(locked: number[], at = "outbox") {
+  let time = 0;
+  let polls = 0;
+  const cursors: string[] = [];
+  const delays: number[] = [];
+  const read = (...args: string[]) => {
+    if (args[0] === "outbox") {
+      polls++;
+      cursors.push(args[3]!);
+    }
+    if (args[0] === at && locked.includes(polls)) throw Object.assign(new Error("database is locked"), { locked: true });
+    if (args[0] === "roster") return { repos: [] };
+    if (args[0] === "curate") return { requests: [] };
+    return { cursor: 8, events: Number(args[3]) < 8 ? [{ name: "order.merged", data: { id: "new" } }] : [] };
+  };
+  const options = { repo: "/project", read, now: () => time, delay: async (ms: number) => { delays.push(ms); time += ms; },
+    poll: 10, longAttempt: 1000, grace: 100, heartbeat: 1000 };
+  return { options, cursors, delays };
+}
+
+test("a locked poll keeps the cursor, and the next complete one reports its event", async () => {
+  for (const at of ["outbox", "roster", "curate"]) {
+    const { options, cursors, delays } = locking([1], at);
+    const lines = await wait(new Set(), 5, options);
+    assert.deepEqual(lines, [{ reason: "merged", key: "merged:new", order: "new", cursor: 8 }], at);
+    assert.deepEqual([cursors, delays], [["5", "5"], [10]], at);
+  }
+});
+
+test("a lock while baselining leaves no cursor", async () => {
+  const { options, cursors, delays } = locking([1], "roster");
+  assert.deepEqual(await wait(new Set(), undefined, { ...options, heartbeat: 15 }), [{ reason: "heartbeat", cursor: 8 }]);
+  assert.deepEqual([cursors, delays], [["0", "0", "8"], [10, 5]]);
+});
+
+test("only a complete poll resets the count of locked polls", async () => {
+  const apart = locking([1, 2, 4, 5], "curate");
+  assert.deepEqual(await wait(new Set(), 8, { ...apart.options, heartbeat: 55 }), [{ reason: "heartbeat", cursor: 8 }]);
+  assert.equal(apart.cursors.length, 7);
+  const inRow = locking([1, 2, 3]);
+  await assert.rejects(wait(new Set(), 8, inRow.options), /database is locked/);
+  assert.deepEqual(inRow.delays, [10, 10]);
+});
+
+test("a heartbeat or a Codex deadline comes before the third locked poll", async () => {
+  const baselining = locking([1, 2, 3]);
+  assert.deepEqual(await wait(new Set(), undefined, { ...baselining.options, heartbeat: 20 }), [{ reason: "heartbeat" }]);
+  const later = locking([2, 3, 4]);
+  assert.deepEqual(await wait(new Set(), undefined, { ...later.options, heartbeat: 30 }),
+    [{ reason: "heartbeat", cursor: 8 }]);
+  const { options, delays } = locking([1, 2, 3]);
+  const lines = await wait(new Set(), 5, { ...options, deadline: 15, graceState: {},
+    timedRead: (_timeout: number, ...args: string[]) => options.read(...args) });
+  assert.deepEqual(lines, [{ reason: "heartbeat", cursor: 5, graceState: { idle: [], drafts: [] } }]);
+  assert.deepEqual(delays, [10, 5]);
+});
+
+test("a new invocation starts the count again", async () => {
+  const { options } = locking([1, 2, 3, 4, 5]);
+  assert.deepEqual(await wait(new Set(), 5, { ...options, heartbeat: 20 }), [{ reason: "heartbeat", cursor: 5 }]);
+  const lines = await wait(new Set(), 5, options);
+  assert.deepEqual(lines.map((line: { key: string }) => line.key), ["merged:new"]);
+});
+
 test("idle and assumption-free drafts survive successive Codex heartbeats", async () => {
   let time = 0;
   let state = {};

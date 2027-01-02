@@ -30,7 +30,10 @@ function read(churn, timeout, ...args) {
     return JSON.parse(execFileSync(churn, args, options));
   } catch (error) {
     if (timeout && error.code === "ETIMEDOUT") throw error;
-    throw new Error([`${command} failed: ${error.message}`, error.stderr?.trim()].filter(Boolean).join("\n"));
+    const stderr = error.stderr?.trim();
+    // `churn` prints the error that ended it last; an earlier warning may mention a lock without that.
+    const locked = error.status === 1 && stderr?.split("\n").at(-1) === "database is locked";
+    throw Object.assign(new Error([`${command} failed: ${error.message}`, stderr].filter(Boolean).join("\n")), { locked });
   }
 }
 
@@ -44,6 +47,11 @@ export async function wait(handled, after, { repo, read, timedRead, now, delay, 
   let drafts = new Map(graceState?.drafts ?? []);
   const withState = (lines) => graceState === undefined ? lines : lines.map((line) => ({ ...line,
     graceState: { idle: [...idle], drafts: [...drafts] } }));
+  // The polls in a row that a locked database stopped. A poll counts only once all its reads have answered.
+  let locks = 0;
+  const remaining = () => Math.min(heartbeat, deadline ?? Infinity) - (now() - started);
+  // A longer delay than a timer takes would fire at once.
+  const pause = (left) => delay(Math.min(poll, left, 2 ** 31 - 1));
 
   for (;;) {
     const expired = () => withState([{ reason: "heartbeat", ...(baseline ? {} : { cursor }) }]);
@@ -61,8 +69,14 @@ export async function wait(handled, after, { repo, read, timedRead, now, delay, 
       if (deadline !== undefined && now() - started >= deadline) return expired();
     } catch (error) {
       if (deadline !== undefined && error.code === "ETIMEDOUT") return expired();
-      throw error;
+      if (!error.locked) throw error;
+      const left = remaining();
+      if (left <= 0) return expired();
+      if (++locks === 3) throw error;
+      await pause(left);
+      continue;
     }
+    locks = 0;
     cursor = outbox.cursor;
     // An event says only that the order changed since the last poll, so its grace starts again.
     for (const { data } of outbox.events) idle.delete(data.orderId ?? data.id);
@@ -139,10 +153,9 @@ export async function wait(handled, after, { repo, read, timedRead, now, delay, 
     drafts = nextDrafts;
 
     if (found.length) return withState(found.map((line) => ({ ...line, cursor })));
-    const left = Math.min(heartbeat, deadline ?? Infinity) - (now() - started);
+    const left = remaining();
     if (left <= 0) return withState([{ reason: "heartbeat", cursor }]);
-    // A longer delay than a timer takes would fire at once.
-    await delay(Math.min(poll, left, 2 ** 31 - 1));
+    await pause(left);
   }
 }
 

@@ -118,8 +118,8 @@ const launch = (env: Record<string, string>, args: string[] = [], cwd = repo, pr
     cwd, env: { ...process.env, ...env }, encoding: "utf8", timeout: 120_000,
   });
 
-/** Runs the helper against the fake `churn`, and checks what every run asks of it. */
-function run(responses: Responses = {}, { args = [] as string[], env = {} as Record<string, string>, cwd = repo } = {}) {
+/** Runs the helper against the fake `churn`. */
+function faked(responses: Responses = {}, { args = [] as string[], env = {} as Record<string, string>, cwd = repo } = {}) {
   const dir = mkdtempSync(join(root, "fake-"));
   const all = { outbox: [events(0)], roster: [roster()], curate: [curate()], ...responses };
   for (const [name, list] of Object.entries(all)) {
@@ -140,7 +140,14 @@ function run(responses: Responses = {}, { args = [] as string[], env = {} as Rec
       return [];
     }
   };
-  const calls = read("calls");
+  return { ...result, all, calls: read("calls"), delays: read("delays").map(Number) };
+}
+
+/** `faked`, for a run whose polls all complete or end it: checks what every such run asks of `churn`. */
+function run(responses?: Responses, options?: Parameters<typeof faked>[1]) {
+  const result = faked(responses, options);
+  const { all, calls } = result;
+  const args = options?.args ?? [];
   const initial = args.includes("--after") ? args[args.indexOf("--after") + 1] : 0;
   const cursor = (poll: number) =>
     poll === 0 ? initial : (all.outbox[Math.min(poll, all.outbox.length) - 1] as { cursor: number }).cursor;
@@ -148,7 +155,7 @@ function run(responses: Responses = {}, { args = [] as string[], env = {} as Rec
     `outbox --json --after ${cursor(Math.floor(i / 3))} --repo ${repo}`, "roster --json --short",
     "curate list --json --short",
   ][i % 3]));
-  return { ...result, calls, delays: read("delays").map(Number), lastCursor: () => cursor(calls.length / 3) };
+  return { ...result, lastCursor: () => cursor(calls.length / 3) };
 }
 
 /** The lines, their cursor and the delays of a run that ends well. */
@@ -425,14 +432,33 @@ test("a duration that is not a positive number is refused by name", () => {
 
 test("a command that fails or prints no JSON ends the wait with only an error", () => {
   for (const name of ["outbox", "roster", "curate"]) {
-    for (const response of [{ fail: `${name} broke` }, "not json"]) {
-      const { status, stdout, stderr } = run({ [name]: [response] });
+    for (const response of [{ fail: `${name} broke` }, { fail: `database is locked\n${name} broke` }, "not json"]) {
+      const { status, stdout, stderr, delays } = run({ [name]: [response] });
       assert.notEqual(status, 0, name);
       assert.equal(stdout, "");
+      assert.deepEqual(delays, [], name);
       assert.match(stderr, new RegExp(`churn ${name}.* failed`));
       if (typeof response !== "string") assert.match(stderr, new RegExp(response.fail));
     }
   }
+});
+
+const lockedRead = { fail: "database is locked\n" };
+
+test("an event after one locked read is reported", () => {
+  const { status, stdout, stderr, calls, delays } =
+    faked({ outbox: [lockedRead, merges(4, "m")] }, { args: ["--after", "3"] });
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(JSON.parse(stdout), { ...landed("m"), cursor: 4 });
+  const outbox = `outbox --json --after 3 --repo ${repo}`;
+  assert.deepEqual(calls, [outbox, outbox, "roster --json --short", "curate list --json --short"]);
+  assert.deepEqual(delays, times(1));
+});
+
+test("three locked polls end the wait with status 1", () => {
+  const { status, stdout, stderr, calls, delays } = faked({ outbox: [lockedRead] });
+  assert.deepEqual([status, stdout, calls.length, delays], [1, "", 3, times(2)]);
+  assert.match(stderr, /churn outbox.* failed[\s\S]*database is locked/);
 });
 
 test("the helper imports only Node's own modules", () => {
