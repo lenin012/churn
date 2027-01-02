@@ -7,8 +7,8 @@ import { test } from "node:test";
 import type { HcTerminal } from "@churn/contracts";
 import {
   addInput, addMerge, blockOrder, cancelOrder, finishAttempt, HELD, holdOrder, mergeRefusal, nextEvent, orderById,
-  ownerHold, pendingStops, queuedStart, releaseOrder, retireTask, setAttemptGroup, setMerged, setTerminal, settleStopped,
-  settleUnlessHeld,
+  ownerHold, pendingStops, queuedStart, releaseOrder, replyStep, retireTask, setAttemptGroup, setMerged, setTerminal,
+  settleStopped, settleUnlessHeld,
 } from "../../src/db.ts";
 import { finishStop } from "../../src/reconcile.ts";
 import { wakeRun } from "../../src/wake.ts";
@@ -338,14 +338,22 @@ test("holds-07: a release ends the hold and the lead's waits, for good, and leav
   holdOrder(db, orderId, "owner");
   assert.deepEqual(waits(orderId), [[required, null], [led, "why"]]);
 
-  assert.deepEqual(releaseOrder(db, orderId), { slug: "a", wake: false });
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a",
+    wake: false,
+    releasedHold: { until: null },
+    removedLeadWaits: [{ order: led, reason: "why" }],
+    remaining: [{ order: required, why: `it waits for ${required}, which is open`, next: null }],
+  });
   assert.equal(ownerHold(db, orderId), undefined);
   assert.deepEqual(waits(orderId), [[required, null]]);
   leadWaits({ [orderId]: [led] });
   assert.deepEqual(waits(orderId), [[required, null]]);
 
   setMerged(db, required, "c");
-  assert.deepEqual(releaseOrder(db, orderId), { slug: "a", wake: true });
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a", wake: true, releasedHold: null, removedLeadWaits: [], remaining: [],
+  });
 });
 
 test("holds-07: a release leaves a block as it is", (t) => {
@@ -356,10 +364,122 @@ test("holds-07: a release leaves a block as it is", (t) => {
   holdOrder(db, orderId, "owner");
   blockOrder(db, orderId, "stuck");
 
-  assert.deepEqual(releaseOrder(db, orderId), { slug: "a", wake: false });
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a",
+    wake: false,
+    releasedHold: { until: null },
+    removedLeadWaits: [{ order: led, reason: "why" }],
+    remaining: [{ order: orderId, why: "stuck", next: null }],
+  });
   assert.deepEqual([ownerHold(db, orderId), waits(orderId)], [undefined, []]);
   const { state, reason } = orderById(db, orderId);
   assert.deepEqual([state, reason], ["blocked", "stuck"]);
+});
+
+test("holds-07: a release reports a timed hold and the lead's wait that it ended", (t) => {
+  const { db, order, leadWaits } = project(t);
+  const target = order("target").orderId;
+  const led = order("led").orderId;
+  const { orderId } = order("a");
+  leadWaits({ [orderId]: [led] }, "both change the parser");
+  holdOrder(db, orderId, "owner", target);
+
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a",
+    wake: true,
+    releasedHold: { until: target },
+    removedLeadWaits: [{ order: led, reason: "both change the parser" }],
+    remaining: [],
+  });
+});
+
+test("holds-07: a release reports a lead's wait without a hold", (t) => {
+  const { db, order, leadWaits } = project(t);
+  const led = order("led").orderId;
+  const { orderId } = order("a");
+  leadWaits({ [orderId]: [led] }, "");
+
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a", wake: true, releasedHold: null, removedLeadWaits: [{ order: led, reason: "" }], remaining: [],
+  });
+});
+
+test("holds-07: a release reports an indefinite hold apart from no hold", (t) => {
+  const { db, order } = project(t);
+  const { orderId } = order("a");
+  holdOrder(db, orderId, "owner");
+
+  const nothing = { slug: "a", wake: true, removedLeadWaits: [], remaining: [] };
+  assert.deepEqual(releaseOrder(db, orderId), { ...nothing, releasedHold: { until: null } });
+  assert.deepEqual(releaseOrder(db, orderId), { ...nothing, releasedHold: null });
+});
+
+test("holds-07: a release reports no hold or lead wait that a merge had already ended", (t) => {
+  const { db, order, leadWaits } = project(t);
+  const target = order("target").orderId;
+  const led = order("led").orderId;
+  const { orderId } = order("a");
+  leadWaits({ [orderId]: [led] });
+  holdOrder(db, orderId, "owner", target);
+  setMerged(db, target, "c");
+  setMerged(db, led, "d");
+
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a", wake: true, releasedHold: null, removedLeadWaits: [], remaining: [],
+  });
+});
+
+test("holds-07: a release reports a block with its step, and a required wait beside it", (t) => {
+  const { db, order } = project(t);
+  const required = order("required").orderId;
+  const { orderId } = order("a", { dependsOn: [required] });
+  blockOrder(db, orderId, "stuck", replyStep(orderId));
+
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a",
+    wake: false,
+    releasedHold: null,
+    removedLeadWaits: [],
+    remaining: [
+      { order: required, why: `it waits for ${required}, which is open`, next: null },
+      { order: orderId, why: "stuck", next: replyStep(orderId).next },
+    ],
+  });
+});
+
+test("holds-07: a release says that a cancelled prerequisite needs a replacement", (t) => {
+  const { db, order } = project(t);
+  const required = order("required").orderId;
+  const { orderId } = order("a", { dependsOn: [required] });
+  cancelOrder(db, required);
+
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a",
+    wake: false,
+    releasedHold: null,
+    removedLeadWaits: [],
+    remaining: [{
+      order: required,
+      why: `it requires ${required}, which is cancelled: \`churn release\` does not lift this, and the work needs ` +
+        "a replacement or replanning",
+      next: `replan the dependent work: run \`churn cancel ${orderId}\` and hand in the replacement`,
+    }],
+  });
+});
+
+test("holds-07: a release reports a run of the lead apart from the waits it removed", (t) => {
+  const { db, order, leadWaits } = project(t);
+  const led = order("led").orderId;
+  const { orderId } = order("a", { leadPid: newPid() });
+  leadWaits({ [orderId]: [led] });
+
+  assert.deepEqual(releaseOrder(db, orderId), {
+    slug: "a",
+    wake: false,
+    releasedHold: null,
+    removedLeadWaits: [{ order: led, reason: "why" }],
+    remaining: [{ order: orderId, why: "it waits for a run of the lead", next: null }],
+  });
 });
 
 test("holds-08: a wake of a held order keeps its events, and the one after the release handles them", async (t) => {

@@ -5,7 +5,7 @@ import { type Db, now, transaction } from "./connection.ts";
 import { featureOf, isLanding, oneOrderFeature } from "./features.ts";
 import { assertNoCycle, heldForLead } from "./lead.ts";
 import { reopenWithInput } from "./owner-gates.ts";
-import { isUnfinished, type Order, orderById, waitsFor } from "./orders.ts";
+import { isUnfinished, type Order, orderById, ownerStep, waitsFor } from "./orders.ts";
 
 /** Whether the row `h` of `holds` holds its order: the owner has not released it, and its `until` has not merged. */
 const isEffective = `h.released_at IS NULL
@@ -196,15 +196,47 @@ export function dropResume(db: Db, taskId: string) {
   db.prepare("UPDATE holds SET resume = ? WHERE order_id = ?").run(JSON.stringify(resume), row.order_id!);
 }
 
+/** Why a required wait of `orderId` on `dependency` keeps it waiting, and what the owner does about it. */
+function requiredWait(
+  db: Db,
+  orderId: string,
+  dependency: { order: string; state: Order["state"] },
+): { why: string; next: string | null } {
+  if (dependency.state !== "cancelled") {
+    return { why: `it waits for ${dependency.order}, which is ${dependency.state}`, next: null };
+  }
+  const inFeature = featureOf(db, orderId) || isLanding(db, orderId);
+  const confirm = oneOrderFeature(db, orderId) ? " --yes" : "";
+  return {
+    why: `it requires ${dependency.order}, which is cancelled: \`churn release\` does not lift this, and the work needs ` +
+      "a replacement or replanning",
+    next: inFeature
+      ? "replace or replan the dependent work of the feature"
+      : `replan the dependent work: run \`churn cancel ${orderId}${confirm}\` and hand in the replacement`,
+  };
+}
+
 /**
  * Ends the owner's hold of a work order, drops the lead's waits, and keeps the lead from making it wait again. A block
  * and the required waits stay. `wake` says whether it can start now. An order held for the lead stays so until the
- * lead's run ends, which wakes it.
+ * lead's run ends, which wakes it. `releasedHold` and `removedLeadWaits` say what was in effect before and is now
+ * lifted, and `remaining` every required wait, block and lead run that still stops the order.
  */
-export function releaseOrder(db: Db, orderId: string): { slug: string; wake: boolean } {
+export function releaseOrder(db: Db, orderId: string): {
+  slug: string;
+  wake: boolean;
+  releasedHold: { until: string | null } | null;
+  removedLeadWaits: { order: string; reason: string }[];
+  remaining: { order: string; why: string; next: string | null }[];
+} {
   return transaction(db, () => {
     const { slug, state } = orderById(db, orderId);
     if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    const hold = ownerHold(db, orderId);
+    const releasedHold = hold ? { until: hold.until } : null;
+    const removedLeadWaits = waitsFor(db, orderId).flatMap(({ order, reason }) =>
+      reason === null ? [] : [{ order, reason }]
+    );
     db.prepare("DELETE FROM order_dependencies WHERE order_id = ? AND reason IS NOT NULL").run(orderId);
     // The roster counts how long the foreman has been deciding from updated_at, which must not include the wait.
     const at = now();
@@ -213,7 +245,17 @@ export function releaseOrder(db: Db, orderId: string): { slug: string; wake: boo
     db.prepare("UPDATE hold_intervals SET ended_at = ? WHERE order_id = ? AND end_known = 1 AND ended_at IS NULL")
       .run(at, orderId);
     queueResume(db, orderId);
-    return { slug, wake: state === "open" && !waitsFor(db, orderId).length && !heldForLead(db, orderId) };
+    const remaining: { order: string; why: string; next: string | null }[] = waitsFor(db, orderId)
+      .map((dependency) => ({ order: dependency.order, ...requiredWait(db, orderId, dependency) }));
+    if (state === "blocked") {
+      const row = db.prepare("SELECT order_id, state, reason, owner_action FROM orders WHERE order_id = ?").get(orderId)!;
+      remaining.push({ order: orderId, why: row.reason as string, next: ownerStep(row)?.next ?? null });
+    }
+    if (heldForLead(db, orderId)) {
+      remaining.push({ order: orderId, why: "it waits for a run of the lead", next: null });
+    }
+    // Only an open or blocked order gets here, and a blocked one always has its block in `remaining`.
+    return { slug, wake: !remaining.length, releasedHold, removedLeadWaits, remaining };
   });
 }
 
@@ -348,19 +390,8 @@ export function cancelOrder(
       }
       const wait = (why: string, next: string | null = null) => waiting.push({ order: order.orderId, why, next });
       for (const dependency of waits) {
-        if (dependency.state !== "cancelled") {
-          wait(`it waits for ${dependency.order}, which is ${dependency.state}`);
-          continue;
-        }
-        const inFeature = featureOf(db, order.orderId) || isLanding(db, order.orderId);
-        const confirm = oneOrderFeature(db, order.orderId) ? " --yes" : "";
-        wait(
-          `it requires ${dependency.order}, which is cancelled: \`churn release\` does not lift this, and the work needs ` +
-            "a replacement or replanning",
-          inFeature
-            ? "replace or replan the dependent work of the feature"
-            : `replan the dependent work: run \`churn cancel ${order.orderId}${confirm}\` and hand in the replacement`,
-        );
+        const { why, next } = requiredWait(db, order.orderId, dependency);
+        wait(why, next);
       }
       if (hold) {
         const until = hold.until === null ? "" : ` until ${hold.until} merges`;
