@@ -157,7 +157,7 @@ test("removing any opt-out names its file", () => {
 const lines = (...text: string[]) => text.join("\n");
 // The calls of one repository must share a block.
 const block = (...body: string[]) => lines('test("a", () => {', ...body.map((line) => `  ${line}`), "});");
-const missing =(repo: string, key = "commit.gpgsign") =>
+const missing = (repo: string, key = "commit.gpgsign") =>
   `a.ts: repository ${repo} does not set ${key} to false before its first commit`;
 const problemsOf = (source: string, setups = 1, tags = false) => signingProblems("a.ts", source, { setups, tags });
 
@@ -215,7 +215,7 @@ test("an opt-out in a comment or a string does not count", () => {
     'note(`git(dir, "config", "commit.gpgsign", "false")`);',
     'match(/git\\(dir, "config", "commit.gpgsign", "false"\\)/);',
   ]) {
-    assert.deepEqual(problemsOf(block('git(dir, "init");', mention,'git(dir, "commit");')), [missing("dir")], mention);
+    assert.deepEqual(problemsOf(block('git(dir, "init");', mention, 'git(dir, "commit");')), [missing("dir")], mention);
   }
 });
 
