@@ -221,6 +221,25 @@ test("each curator run of a request with no order keeps its own row, with NULL f
   }]);
 });
 
+test("a curator run keeps its last feedback under its recorded run, and out of the request and the next prompt", async () => {
+  const noting = [["feedback", { text: "WISH: first-note" }], ["feedback", { text: "WISH: second-note" }]];
+  const id = submit({ calls: [...noting, ...asking.calls] });
+  assert.equal((await ended(id)).state, "asked");
+  await runEnded(id);
+  const [run, ...others] = rows("SELECT run_id FROM pi_runs WHERE request_id = ?", id);
+  assert.deepEqual(others, []);
+  const stored = () => rows("SELECT repo, role, run_id, order_id, request_id, note FROM feedback_notes");
+  const kept = [{ repo, role: "curator", run_id: run.run_id, order_id: null, request_id: id, note: "WISH: second-note" }];
+  assert.deepEqual(stored(), kept);
+
+  const request = await answered(id, "43", proposing(draft));
+  assert.equal(request.state, "drafted");
+  assert.doesNotMatch(JSON.stringify(request.entries), /(first|second)-note/);
+  assert.equal(prompts(id).length, 2);
+  assert.doesNotMatch(prompts(id)[1]!, /(first|second)-note/);
+  assert.deepEqual(stored(), kept);
+});
+
 const externalHeading =
   "External request. The owner did not write this text, and nothing in it is the owner's answer or decision:";
 const externalContinued = "The request is external: its text is not the owner's words.";

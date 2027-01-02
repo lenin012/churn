@@ -261,6 +261,54 @@ test("stored and worker notes make one ledger", () => withState("ledger", (paths
   assert.equal(text.split("\n").filter((line) => line === "Agent feedback").length, 1);
 }));
 
+test("the recap lists worker and driver notes of its project and window", () => withState("recap", async (paths) => {
+  const from = "2026-01-01T00:00:00.000Z";
+  const noon = "2026-01-01T12:00:00.000Z";
+  const to = "2026-01-02T00:00:00.000Z";
+  const db = openDb(paths.db);
+  const worker = (slug: string, repo: string, endedAt: string) => {
+    const claim = claimAttempt(db, { factory: "t", repo, slug, title: slug, goal: "g", definitionHash: "h",
+      role: "implementer", checks: [], minutes: 1, lastRunDir: 0, runDir: paths.attempt });
+    assert.ok("attemptId" in claim);
+    recordResult(db, claim.attemptId, { result: "reported", outcome: "done", summary: "s", feedback: `WISH: worker ${slug}`,
+      changedLines: 0, endedAt });
+    return claim.attemptId;
+  };
+  const driver = (text: string, repo: string, recordedAt: string) => {
+    addDriverNote(db, { repo, runId: "s", text });
+    db.prepare("UPDATE feedback_notes SET recorded_at = ? WHERE note = ?").run(recordedAt, text);
+  };
+  const attemptId = worker("inside", "/repo", from);
+  worker("boundary", "/repo", to);
+  worker("foreign", "/other", noon);
+  driver("WISH: driver inside", "/repo", noon);
+  driver("WISH: driver boundary", "/repo", to);
+  driver("WISH: driver foreign", "/other", noon);
+  const noteId = db.prepare("SELECT note_id FROM feedback_notes WHERE note = 'WISH: driver inside'").get()!.note_id;
+  db.close();
+
+  const recap = async (json: boolean) => {
+    let output = "";
+    await recapCommand({ json }, {
+      checkout: () => "/repo", clock: () => new Date(to), card: async () => ({ path: "card", models: {} }),
+      print: (text) => { output = text; },
+    });
+    return output;
+  };
+  const { feedback } = JSON.parse(await recap(true));
+  assert.deepEqual(feedback, { count: 2, gaps: [], items: [
+    { attemptId, orderId: "t/inside", taskId: "t/inside#1", role: "implementer", harness: null, result: "reported",
+      endedAt: from, refusedCalls: null, note: "WISH: worker inside" },
+    { noteId, role: "driver", runId: "s", orderId: null, requestId: null, recordedAt: noon, note: "WISH: driver inside" },
+  ] });
+  const text = await recap(false);
+  assert.deepEqual(text.split("\nAgent feedback\n")[1]!.split("\n\n")[0]!.split("\n"), [
+    `  - ${attemptId}, order: t/inside, task: t/inside#1, role: implementer, harness: not recorded, result: reported, ` +
+      `ended: ${from}, refused calls: not recorded, note: "WISH: worker inside"`,
+    `  - ${noteId}, role: driver, session: s, recorded: ${noon}, note: "WISH: driver inside"`,
+  ]);
+}));
+
 test("a project with only notes is reported and recapped", () => withState("only-notes", async (paths) => {
   const db = openDb(paths.db);
   addDriverNote(db, { repo: "/only", runId: "s", text: "WISH: only a note" });

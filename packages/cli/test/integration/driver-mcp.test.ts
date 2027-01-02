@@ -192,6 +192,9 @@ test("churn feedback takes a text file and at most one target", { timeout: TEST_
 test("feedback needs no grant", { timeout: TEST_LIMIT_MS }, async (t) => {
   const own = seed("noted");
   const revision = read((db) => orderRevision(db, own.order));
+  const work = () => read((db) => ["orders", "tasks", "requests", "events"].map((table) =>
+    db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n));
+  const before = work();
 
   const { call, close } = serve(t, launched);
   const result = await call("feedback", { text: "WISH: from the tool", order: own.order });
@@ -207,9 +210,18 @@ test("feedback needs no grant", { timeout: TEST_LIMIT_MS }, async (t) => {
     ["driver", "churn-launch-test", null, own.request, "BLOCKED_BY: from the command"],
   ]);
   assert.equal(read((db) => orderRevision(db, own.order)), revision);
+  assert.deepEqual(work(), before);
+
+  const view = (name: string) => {
+    const result = churn([name, "--repo", repo, "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).feedback;
+  };
+  assert.deepEqual(view("report"), notes());
+  assert.deepEqual(view("recap"), { count: 2, items: notes(), gaps: [] });
 });
 
-test("churn driver-mcp serves reads and grant-guarded relays over stdio",{ timeout: TEST_LIMIT_MS }, async (t) => {
+test("churn driver-mcp serves reads and grant-guarded relays over stdio", { timeout: TEST_LIMIT_MS }, async (t) => {
   const db = openDb(path);
   let id: string;
   try {

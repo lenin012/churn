@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { statePaths } from "@churn/journal";
 import { execFileSync } from "node:child_process";
 import { driverProject } from "./driver-project.ts";
-import { feedbackUse, requestRevision, requestRows, featureOf,hasOrder, orderById, orderRevision, openAsIs, openDb, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
+import { feedbackUse, requestRevision, requestRows, featureOf, hasOrder, orderById, orderRevision, openAsIs, openDb, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
 import { compactFloor } from "./driver-floor.ts";
 import { roster as projectRoster } from "./roster.ts";
 import { dbDirs, firstOfEach, pathsOfOrder, pathsOfRequest } from "./state.ts";
