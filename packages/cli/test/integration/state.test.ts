@@ -563,7 +563,13 @@ test("churn release releases an order in the directory that holds it", () => {
   blockOrder(db, orderId, "stuck");
   db.close();
 
-  ran(["release", orderId]);
+  assert.deepEqual(JSON.parse(ran(["release", orderId]).stdout), {
+    order: orderId,
+    slug: "held",
+    releasedHold: null,
+    removedLeadWaits: [],
+    remaining: [{ order: orderId, why: "stuck", next: null }],
+  });
   assert.equal(orderIn(own, "held").owner_released, 1);
   assert.equal(existsSync(join(CHURN_STATE_DIR!, "churn.sqlite")), false);
 });

@@ -329,6 +329,24 @@ To lift a hold or the lead's waits, release the order. A release keeps required 
 churn release <order id>
 ```
 
+| Field of `churn release` | Meaning |
+|---|---|
+| order | The released order |
+| slug | Its slug |
+| releasedHold | The owner's hold that this release ended, or `null` if none was in effect |
+| releasedHold.until | The order whose merge would have ended the hold, or `null` for an indefinite hold |
+| removedLeadWaits[] | The lead's waits that it removed. An empty list means none |
+| removedLeadWaits[].order | The order that it no longer waits for |
+| removedLeadWaits[].reason | The lead's own text |
+| remaining[] | What still blocks the order. An empty list means none of these blockers, not that a worker started |
+| remaining[].order | For a required wait, the order that it waits for; else the released order |
+| remaining[].why | Why it blocks |
+| remaining[].next | What to do, or `null` if there is no action to take |
+
+Tell the owner what ended and every entry that remains.
+
+The `release` relay returns the same fields for a new release. A repeat with the same key returns the first recorded result, which does not say what blocks the order now, and which for an older release may have only `order` and `slug`.
+
 If the owner wants a standalone order ended for good, cancel it. The branch is kept.
 
 ```sh

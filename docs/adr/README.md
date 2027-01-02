@@ -281,3 +281,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0150](0150-install-before-measuring-skill-evaluation-checks.md) | A skill evaluation installs before it measures checks, and records why a check did not run | proposed |
 | [0151](0151-bound-review-and-tester-fixer-briefs.md) | A reviewer's or tester-fixer's brief pastes a bounded amount of patch, and gives the rest as readable run files | proposed |
 | [0152](0152-cap-implementer-resume-context.md) | A Claude Code implementer starts cold when the step before it ended at 120,000 context tokens | proposed |
+| [0153](0153-record-order-release-results.md) | Record what an order release lifted and what remains in the driver operation's result | proposed |

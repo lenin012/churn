@@ -93,7 +93,16 @@ test("driver hold and release bind their targets and audit before post-commit wo
     const wake = async () => { wakes++; assert.equal(grantOperations(db, grant.grantId).at(-1)?.action, "release"); };
     const released = await releaseDriver(paths, db, authority, release, wake);
     assert.equal(ownerHold(db, id), undefined);
+    assert.deepEqual(released, {
+      order: id, slug: "held", releasedHold: { until: null }, removedLeadWaits: [], remaining: [],
+    });
+    assert.deepEqual(grantOperations(db, grant.grantId).at(-1)?.result, released);
     assert.deepEqual(await releaseDriver(paths, db, authority, release, wake), released);
+    assert.equal(wakes, 1);
+    // A result that an earlier runtime recorded replays as it is.
+    const legacy = { order: id, slug: "held" };
+    db.prepare("UPDATE operations SET result = ? WHERE operation_id = ?").run(JSON.stringify(legacy), release.key);
+    assert.deepEqual(await releaseDriver(paths, db, authority, release, wake), legacy);
     assert.equal(wakes, 1);
     revokeDriverGrant(db, root);
     await assert.rejects(holdDriver(paths, db, authority, hold, unexpected), /live driver grant/);

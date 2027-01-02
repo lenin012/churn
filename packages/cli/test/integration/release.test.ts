@@ -55,7 +55,8 @@ const woken = (slug: string) => existsSync(join(PROJECT_STATE_DIR, "orders", slu
 function release(orderId: string, slug: string) {
   const result = churn(["release", orderId]);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, `${JSON.stringify({ order: orderId, slug })}\n`);
+  const printed = JSON.parse(result.stdout);
+  assert.deepEqual([printed.order, printed.slug], [orderId, slug]);
 }
 
 test("a released order starts, and the lead cannot make it wait again", { timeout: 120_000 }, async () => {

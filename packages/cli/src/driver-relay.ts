@@ -172,10 +172,10 @@ export async function releaseDriver(
   wake: (order: { orderId: string; slug: string }) => Promise<void>,
 ): Promise<unknown> {
   const { result, repeated } = guardedDriverEffect(db, authority, input, "release", digest([]), () => {
-    const released = releaseOrder(db, input.id);
+    const { wake: wakes, ...released } = releaseOrder(db, input.id);
     return {
-      result: { order: input.id, slug: released.slug },
-      followUp: released.wake ? { kind: "release", slug: released.slug } : undefined,
+      result: { order: input.id, ...released },
+      followUp: wakes ? { kind: "release", slug: released.slug } : undefined,
     };
   }, "order");
   await finishFollowUp(paths, db, authority, input, repeated, async (followUp) => {

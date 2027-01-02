@@ -144,9 +144,9 @@ export async function release(orderId: string): Promise<void> {
   await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   try {
-    const { slug, wake } = releaseOrder(db, orderId);
-    console.log(JSON.stringify({ order: orderId, slug }));
-    if (wake) await wakeInTurn(db, paths, [{ orderId, slug }]);
+    const { wake, ...released } = releaseOrder(db, orderId);
+    console.log(JSON.stringify({ order: orderId, ...released }));
+    if (wake) await wakeInTurn(db, paths, [{ orderId, slug: released.slug }]);
   } finally {
     db.close();
   }

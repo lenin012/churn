@@ -797,20 +797,24 @@ async function samples() {
     finishAttempt(db, claimed.attemptId, true);
     blockOrder(db, worked.orderId, "stuck");
 
-    // Cancelling `ended` leaves `dependent` waiting, and lets `woken` go on.
+    // Cancelling `ended` leaves `dependent` waiting, and lets `woken` go on. `lifted` waits for the lead until its release.
     const ended = order("ended").orderId;
     const open = order("open").orderId;
     blockOrder(db, open, "stuck");
     const dependent = order("dependent", [ended, open]).orderId;
     const woken = order("woken").orderId;
-    setLeadWaits(db, repo, [{ order: woken, waitsFor: [ended], reason: "same files" }]);
+    const lifted = order("lifted").orderId;
+    setLeadWaits(db, repo, [
+      { order: woken, waitsFor: [ended], reason: "same files" },
+      { order: lifted, waitsFor: [open], reason: "same files" },
+    ]);
     const sliced = createRequest(db, { repo, text: "a feature to cancel" });
     finishRequest(db, sliced, { kind: "feature", feature: {} } as any);
     const part = (id: string) => ({ id, title: id, slug: id, goal: "g", after: [], kind: "feat", need: "n", files: [] });
     const landing = { title: "Cut", slug: "cut-land", goal: "g", brief: "b", role: "tester", checks: [], files: [] };
     const [slice] = handIn(db, sliced, { id: "t", hash: "h" }, () => [part("cut-s1")], () =>
       ({ title: "Cut", target: "churn-feature/cut", brief: { need: "n" } as any, landing }));
-    return { asked, drafted, ended, open, dependent, woken, slice: slice!.orderId };
+    return { asked, drafted, ended, open, dependent, woken, lifted, slice: slice!.orderId };
   });
 
   const curateNew = printed(["curate", "new", "--text-file", file, "--key", "sample"], { CHURN_PI: "/usr/bin/false" });
@@ -826,6 +830,11 @@ async function samples() {
   const cancel = printed(["cancel", made.ended]);
   await blocked(made.woken);
   const cancelledFeature = printed(["cancel", made.slice, "--yes"]);
+  // A timed hold with a cancelled prerequisite, then no hold, then an indefinite hold with a lead's wait.
+  const released = [printed(["release", made.dependent]), printed(["release", made.dependent])];
+  printed(["hold", made.lifted]);
+  released.push(printed(["release", made.lifted]));
+  await blocked(made.lifted);
 
   const helped = (responses: Responses, options?: Parameters<typeof run>[1]) => {
     const { lines, cursor } = reported(responses, options);
@@ -850,6 +859,7 @@ async function samples() {
     "churn roster --json --short": [rosters.short],
     "churn roster --json --order <order id>": rosters.orders,
     "churn hold": [hold],
+    "churn release": released,
     "churn cancel": [cancel, cancelledFeature],
     "churn wake": [wake],
     "churn outbox --json": [printed(["outbox", "--json", "--after", "0", "--repo", repo])],
