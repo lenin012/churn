@@ -133,10 +133,10 @@ async function reviewed(slug: string, named = "ui", atApproval?: "merge") {
   await settled(slug);
 }
 
-function say(slug: string, text: string) {
+function say(slug: string, text: string, env?: Record<string, string>) {
   const file = join(envRoot, "reply.txt");
   writeFileSync(file, text);
-  return churn(["say", `t/${slug}`, "--text-file", file]);
+  return churn(["say", `t/${slug}`, "--text-file", file], env);
 }
 
 /** Approves without the wake that would merge. */
@@ -167,8 +167,14 @@ test("under a manual policy an approval leaves the owner's merge, which names th
   const factory = readFileSync(file, "utf8");
   writeFileSync(file, factory.replace("policy: auto", "policy: manual"));
   try {
-    assert.equal(say("manual", `ship ${codes("manual")[0]}`).status, 0);
+    const reply = `ship ${codes("manual")[0]}`;
+    assert.equal(say("manual", reply, { CHURN_DRIVER: "1" }).status, 0);
     await settled("manual");
+    const given = rows("SELECT payload FROM events WHERE order_id = 't/manual' AND kind = 'input'")
+      .map((row) => JSON.parse(row.payload)).find((payload) => payload.text === reply);
+    assert.equal(given.answer, "ship");
+    assert.equal(given.carriedBy, "driver");
+    assert.ok(!("say" in given));
     const shown = JSON.parse(churn(["roster", "--json"]).stdout).repos[0].orders
       .find((o: { slug: string }) => o.slug === "manual");
     assert.deepEqual(shown.ownerAction, { kind: "merge", protectedPaths: [] });

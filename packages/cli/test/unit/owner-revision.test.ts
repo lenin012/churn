@@ -92,6 +92,32 @@ test("an ordinary reply is no revision", () => {
   assert.equal(openRevision(db, orderId), undefined);
 });
 
+test("a carried reply and a carried revision name the carrier", () => {
+  const added = (step: "reply" | "merge", carriedBy?: "driver") => {
+    const { db, orderId, run, stop } = setup();
+    run("implementer");
+    stop(step === "merge" ? merge : replyStep(orderId));
+    const event = addInput(db, orderId, "Rename it.", "say", carriedBy);
+    return { db, orderId, event, budgetAfter: `${orderId}/implementer/1` };
+  };
+
+  for (const carried of [{ carriedBy: "driver" as const }, {}]) {
+    const reply = added("reply", carried.carriedBy);
+    assert.deepEqual(payload(reply.db, reply.event), {
+      text: "Rename it.", say: true, ...carried, budgetAfter: reply.budgetAfter,
+    });
+    assert.equal(isRevision(reply.db, reply.event), false);
+    assert.deepEqual(ownerRevisions(reply.db, reply.orderId), []);
+
+    const revision = added("merge", carried.carriedBy);
+    assert.deepEqual(payload(revision.db, revision.event), {
+      text: "Rename it.", revisesAfter: 1, say: true, ...carried, budgetAfter: revision.budgetAfter,
+    });
+    assert.equal(isRevision(revision.db, revision.event), true);
+    assert.deepEqual(ownerRevisions(revision.db, revision.orderId), [{ text: "Rename it.", after: 1 }]);
+  }
+});
+
 test("blank words, or the owner's own merge, change nothing", () => {
   const { db, orderId, run, stop, events } = setup();
   run("implementer");

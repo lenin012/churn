@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { type Db, now } from "./connection.ts";
 import type { Provenance } from "./orders.ts";
+import type { Carrier } from "./requests.ts";
 
 /**
  * The event that a retry goes back to: the ends of attempts that the allowance ended are followed to the event that
@@ -22,8 +23,10 @@ export function originEvent(db: Db, event: Event): Event {
 export function insertInput(
   db: Db,
   orderId: string,
-  payload: { text: string; direct?: boolean; provenance?: Provenance; delegated?: string; revisesAfter?: number; say?: boolean } &
-    Partial<GateInput>,
+  payload: {
+    text: string; direct?: boolean; provenance?: Provenance; delegated?: string; revisesAfter?: number; say?: boolean;
+    carriedBy?: Carrier;
+  } & Partial<GateInput>,
 ): string {
   const eventId = `input:${randomUUID()}`;
   const qualifying = qualifyingReply("input", payload);

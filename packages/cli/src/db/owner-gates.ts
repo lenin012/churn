@@ -6,13 +6,16 @@ import { type GateInput, insertInput, nextEvent, settleEvent } from "./events.ts
 import { isLanding, oneOrderFeature } from "./features.ts";
 import { block, orderById, ownerStep, replyStep } from "./orders.ts";
 import { addOutbox } from "./outbox.ts";
+import type { Carrier } from "./requests.ts";
 
 /**
  * What the owner adds to a work order. It reopens a blocked one. To one that waits for the owner's merge it is a
  * revision: a direction to change the work, which approves nothing. Its event keeps the number of the order's newest
  * task, and only a later one carries it out (ADR 0091).
  */
-export function addInput(db: Db, orderId: string, text: string, source?: "say" | { blockedOnly?: boolean; delegated?: string }): string {
+export function addInput(
+  db: Db, orderId: string, text: string, source?: "say" | { blockedOnly?: boolean; delegated?: string }, carriedBy?: Carrier,
+): string {
   return transaction(db, () => {
     const { state } = orderById(db, orderId);
     if (typeof source === "object" && source.blockedOnly && state !== "blocked") throw new Error(`work order ${orderId} is not blocked`);
@@ -21,10 +24,10 @@ export function addInput(db: Db, orderId: string, text: string, source?: "say" |
     }
     if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
     const answered = answerOwnerGate(db, orderId, text);
-    if (answered) return reopenWithInput(db, orderId, text, answered);
+    if (answered) return reopenWithInput(db, orderId, text, { ...answered, carriedBy });
     const row = db.prepare("SELECT order_id, state, reason, owner_action FROM orders WHERE order_id = ?").get(orderId)!;
     const attribution = source === "say" ? { say: true } : typeof source === "object" && source.delegated ? { delegated: source.delegated } : {};
-    if (ownerStep(row)?.action.kind !== "merge") return reopenWithInput(db, orderId, text, attribution);
+    if (ownerStep(row)?.action.kind !== "merge") return reopenWithInput(db, orderId, text, { ...attribution, carriedBy });
     if (!text.trim()) {
       throw new Error(`work order ${orderId} waits for your merge: to send it back, say what to change. Nothing was recorded`);
     }
@@ -33,7 +36,7 @@ export function addInput(db: Db, orderId: string, text: string, source?: "say" |
       throw new Error(`work order ${orderId} has a merge of yours that has not ended, and nothing was recorded`);
     }
     const { n } = db.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM tasks WHERE order_id = ?").get(orderId)!;
-    return reopenWithInput(db, orderId, text, { revisesAfter: Number(n), ...attribution });
+    return reopenWithInput(db, orderId, text, { revisesAfter: Number(n), ...attribution, carriedBy });
   });
 }
 
@@ -182,7 +185,10 @@ export function ownerGateRefusal(db: Db, orderId: string, needed: boolean): stri
 }
 
 /** Reopens the order if it is blocked, and gives it the owner's input. Call inside a transaction. */
-export function reopenWithInput(db: Db, orderId: string, text: string, extra?: GateInput | { revisesAfter?: number; say?: boolean }): string {
+export function reopenWithInput(
+  db: Db, orderId: string, text: string,
+  extra?: (GateInput | { revisesAfter?: number; say?: boolean }) & { carriedBy?: Carrier },
+): string {
   const { repo, state } = orderById(db, orderId);
   db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
     .run(now(), orderId);

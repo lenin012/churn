@@ -6,8 +6,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { FeatureDraft, OrderDraft } from "../../src/draft.ts";
 import {
-  answer, answered, asking, blocked, blockedOrder, clean, draft, ended, handedIn, handIn, listed, newestOrder, orderCount,
-  prompts, proposing, rows, say, slice, sliced, submit, wakes, woken,
+  answer, answered, asking, blocked, blockedOrder, clean, draft, ended, handedIn, handIn, listed, marked, newestOrder,
+  orderCount, prompts, proposing, rows, say, slice, sliced, submit, wakes, woken,
 } from "../curate-env.ts";
 import { churn, cli, finished, git, repo, root, started, worker } from "../env.ts";
 
@@ -157,6 +157,36 @@ test("a repeated say with the same key prints the first line and does nothing", 
   assert.equal(inputs(made.order, "other"), 0);
   assert.equal(rows("SELECT state FROM orders WHERE order_id = ?", made.order)[0].state, "blocked");
   assert.equal(reopened(made.order), 1);
+  assert.equal(await wakes(made), woke);
+  await blocked(made.slug);
+});
+
+test("a marked say records its carrier once, and an unmarked one records none", async () => {
+  const made = await blockedOrder();
+  const payloadOf = (text: string) =>
+    rows("SELECT payload FROM events WHERE order_id = ? AND kind = 'input'", made.order)
+      .map((event) => JSON.parse(event.payload)).find((payload) => payload.text === text);
+  const count = () => rows("SELECT 1 FROM events WHERE order_id = ?", made.order).length;
+
+  const plain = say(made.order, "plain");
+  assert.equal(plain.status, 0, plain.stderr);
+  await blocked(made.slug);
+  assert.ok(!("carriedBy" in payloadOf("plain")));
+
+  const first = marked(() => say(made.order, "carried", "--key", "carried"));
+  assert.equal(first.status, 0, first.stderr);
+  await blocked(made.slug);
+  const { text, say: said, carriedBy } = payloadOf("carried");
+  assert.deepEqual({ text, say: said, carriedBy }, { text: "carried", say: true, carriedBy: "driver" });
+  assert.equal(reopened(made.order), 2);
+  const woke = await wakes(made);
+  const before = { events: count(), payload: payloadOf("carried") };
+
+  const again = say(made.order, "carried", "--key", "carried");
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.stdout, first.stdout);
+  assert.deepEqual({ events: count(), payload: payloadOf("carried") }, before);
+  assert.equal(reopened(made.order), 2);
   assert.equal(await wakes(made), woke);
   await blocked(made.slug);
 });

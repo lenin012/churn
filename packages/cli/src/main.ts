@@ -340,7 +340,7 @@ async function main() {
     const { title, repo, slug, direct = false, lane } = values;
     await order({ title, goalFile: values["goal-file"], repo, slug, direct, lane });
   } else if (command === "say" && first && values["text-file"]) {
-    await say(first, values["text-file"], values.key);
+    await say(first, values["text-file"], values.key, carriedBy);
   } else if (command === "hold" && first && !second && values.until !== "") {
     await hold(first, values.until);
   } else if (releaseRoute?.kind === "releases") {

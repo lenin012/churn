@@ -5,8 +5,8 @@ import { createHcDriver } from "@churn/hc";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted } from "./admission.ts";
 import {
-  addAnswer, addInput, cancelOrder, cancelTargets, closePacket, createOrder, type Db, holdOrder, isRevision, locked,
-  nextEvent, once, openDb, orderById, ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork,
+  addAnswer, addInput, cancelOrder, cancelTargets, type Carrier, closePacket, createOrder, type Db, holdOrder,
+  isRevision, locked, nextEvent, once, openDb, orderById, ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork,
   retireTask, transaction,
 } from "./db.ts";
 import { startRun } from "./curate.ts";
@@ -65,7 +65,7 @@ export async function order(options: {
   db.close();
 }
 
-export async function say(orderId: string, textFile: string, key?: string): Promise<void> {
+export async function say(orderId: string, textFile: string, key?: string, carriedBy?: Carrier): Promise<void> {
   const text = readFileSync(textFile, "utf8");
   // A repeated key prints the first result even if it names no order, so the key is still looked up.
   // Keys are stored per database, so an unknown order is looked up where its project's would be.
@@ -78,7 +78,7 @@ export async function say(orderId: string, textFile: string, key?: string): Prom
   const db = openDb(paths.db);
   const authority = await replyAuthority(db, orderId);
   const { result, repeated } = once(db, "say", key, () => {
-    const event = addInput(db, orderId, text, "say");
+    const event = addInput(db, orderId, text, "say", carriedBy);
     releaseEnded(db, orderId, authority);
     return { order: orderId, slug: orderById(db, orderId).slug, event };
   });
