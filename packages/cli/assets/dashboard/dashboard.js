@@ -251,13 +251,64 @@ function el(tag, attrs = {}, ...children) {
       range ? el("p", {}, el("code", { text: `${range.from}..${range.to}` })) : null);
   }
 
-  function draw({ warnings, needs, runtimeUpdates, line, terminals, landed, allowance, next, release, fullChecks }) {
+  const RECAP_ITEMS = 20;
+  const price = (usd) => (usd == null ? "unavailable" : `$${usd.toFixed(usd < 1 ? 4 : 2)}`);
+  // A driver action may have no valid time, and then shows what is recorded.
+  const when = (at) => (Number.isNaN(Date.parse(at)) ? at : clock(at));
+  const entry = (...parts) => el("li", {}, ...parts.map((part) => (part ? text("span", part) : null)));
+
+  function recapPart(title, items, gaps, empty, show) {
+    return [
+      text("h4", title),
+      items.length ? el("ul", { class: "items" }, ...items.slice(0, RECAP_ITEMS).map(show)) : null,
+      items.length > RECAP_ITEMS ? text("p", `${items.length - RECAP_ITEMS} more not shown`, "quiet") : null,
+      ...gaps.map((gap) => text("p", `Gap: ${gap}`, "quiet")),
+      items.length || gaps.length ? null : text("p", empty, "quiet"),
+    ];
+  }
+
+  function recap({ project, needsYou, landed, reviewerNotes, doneInYourName, stopped, spend }) {
+    return el("article", { class: "entry" },
+      el("h3", { text: project }),
+      ...recapPart("Needs you", needsYou.items, needsYou.gaps, "Nothing waits for you.", (item) => entry(
+        item.action, item.title, item.id,
+        item.since && `since ${when(item.since)}`,
+        item.dependents.length && `holds up ${item.dependents.join(", ")}`,
+        item.protectedPaths.length && `protected: ${item.protectedPaths.join(", ")}`,
+        item.reason, `next: ${item.next}`)),
+      ...recapPart("Landed", landed.items, landed.gaps, "Nothing landed.", (item) => entry(
+        item.title, item.order, `landed ${when(item.at)}${item.restored ? " (restored)" : ""}`,
+        `commit ${known(item.commit, (commit) => commit.slice(0, 7))}`,
+        `changed lines: ${known(item.changedLines)}`,
+        `first pass: ${known(item.firstPass, (passed) => (passed ? "yes" : "no"))}`,
+        `lead time: ${known(item.leadMs, (ms) => minutes(Math.round(ms / 60_000)))}`,
+        `price: ${price(item.listPriceUsd)}${item.partial ? " (partial)" : ""}`)),
+      ...recapPart("Reviewer notes", reviewerNotes.items, reviewerNotes.gaps, "None.", (note) => entry(
+        note.order, `${note.file}:${note.startLine}-${note.endLine}`,
+        note.landing !== note.order && `landed by ${note.landing}`, note.text)),
+      ...recapPart("Done in your name", [...doneInYourName.items, ...doneInYourName.undated], doneInYourName.gaps,
+        "None.", (item) => entry(when(item.at), item.action, item.target, item.justification && `why: ${item.justification}`)),
+      ...recapPart("Stopped", stopped.items, stopped.gaps, "None.", (item) => entry(
+        when(item.at), item.label, `${item.kind} ${item.id}`, item.title, item.reason && `reason: ${item.reason}`)),
+      text("h4", "Spend"),
+      el("ul", { class: "items" },
+        entry(`list price: ${price(spend.listPriceUsd)}` +
+          (spend.partial ? ` (partial: ${count(spend.unpricedRuns, "run")} without a price)` : "")),
+        entry(`per landing: ${price(spend.listPriceUsdPerLanding)}`),
+        entry(`orders landed: ${known(spend.ordersLanded)}`),
+        entry(`first-pass share: ${known(spend.firstPassShare)} (${spend.firstPassUnknown} unknown)`)),
+      text("p", spend.basis, "quiet"),
+      ...spend.gaps.map((gap) => text("p", `Gap: ${gap}`, "quiet")));
+  }
+
+  function draw({ warnings, needs, runtimeUpdates, line, terminals, landed, allowance, next, release, fullChecks, recaps }) {
     // A dashboard that was started before this script still serves a snapshot without the field.
     const urgent = [...(runtimeUpdates ?? []).map(update), ...needs.map(need)];
     const sections = [
       warnings.length ? el("div", { class: "notice" }, ...warnings.map((warning) => text("p", warning))) : null,
       urgent.length ? section("Needs you", ...urgent) : null,
       section("The line", ...(line.length ? line.map(row) : [emptyLine(landed[0])])),
+      recaps ? section("Last 24 hours", ...recaps.map(recap)) : null,
       // A dashboard that was started before this script still serves a snapshot without these two.
       fullChecks?.length ? section("Full checks", ...fullChecks.map(fullCheck)) : null,
       terminals ? inventory(terminals) : null,
@@ -284,7 +335,9 @@ function el(tag, attrs = {}, ...children) {
       if (own.signal.aborted) return;
       navigate(snapshot.roadmaps);
       // A redraw would drop the owner's selection, so only a change makes one.
-      const content = JSON.stringify({ ...snapshot, at: undefined, roadmaps: undefined });
+      // A recap's window moves with every answer, and alone changes nothing that shows.
+      const recaps = snapshot.recaps?.map((found) => ({ ...found, from: undefined, to: undefined }));
+      const content = JSON.stringify({ ...snapshot, recaps, at: undefined, roadmaps: undefined });
       if (content !== drawn) {
         draw(snapshot);
         drawn = content;

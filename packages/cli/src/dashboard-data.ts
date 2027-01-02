@@ -17,7 +17,10 @@ import {
 import { slugOf } from "./order.ts";
 import { fullCheckStatus } from "./periodic-full-checks.ts";
 import { gatewayWarnings, workProblem } from "./pi.ts";
-import { homeProblems } from "./project-home.ts";
+import { configuredCard, type PriceCard } from "./list-price.ts";
+import { canonical, homeProblems } from "./project-home.ts";
+import { recapRead, recapSource, type RecapStore } from "./recap-records.ts";
+import { recapOf } from "./recap.ts";
 import { rosterOf } from "./roster.ts";
 import { loadFactory } from "./start.ts";
 import { firstOfEach, readDbs, type Unread } from "./state.ts";
@@ -273,12 +276,21 @@ export function lineRepos(listed: LineRepo[], rows: ReturnType<typeof rosterRows
   }));
 }
 
+/** Each project's recap of the 24 hours until `now` (ADR 0154). The rows of `stores` have their home patches set. */
+export function recapsOf(projects: Project[], stores: RecapStore[], unread: Unread[], now: Date, card: PriceCard | null) {
+  const to = now.getTime();
+  return projects.map(({ name, repo }) => ({
+    project: name,
+    ...recapOf(recapSource(canonical(repo), stores, unread), { from: to - 24 * 3_600_000, to, card }),
+  }));
+}
+
 /** Everything that the floor page shows. */
 export async function readFloor(now = new Date()) {
   const { found, unread } = readDbs((db) => (
     {
       rows: rosterRows(db, { retirement: true }), requests: requestRows(db), records: timingRecords(db), open: openRepos(db),
-      checked: fullCheckRecords(db), waits: runtimeWaits(db),
+      checked: fullCheckRecords(db), waits: runtimeWaits(db), recap: recapRead(db),
     }
   ));
   const waits = found.flatMap((database) => database.waits);
@@ -302,6 +314,9 @@ export async function readFloor(now = new Date()) {
   const allowance = await allowanceOf(projects, registered, waiting, top, now, config);
   const next = nextOf(projects);
   const fullChecks = await fullCheckStatus(projects, checked);
+  const card = await configuredCard().catch(() => null);
+  // `rosterOf` has set the home patches on these rows, so that no `git` runs twice.
+  const recaps = recapsOf(projects, found.map(({ recap, rows }) => ({ ...recap, rows })), unread, now, card);
 
   return {
     fullChecks,
@@ -314,6 +329,7 @@ export async function readFloor(now = new Date()) {
     allowance: allowance.allowance,
     next: next.next,
     roadmaps: next.roadmaps,
+    recaps,
     ...(release && { release }),
   };
 }
