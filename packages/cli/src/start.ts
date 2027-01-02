@@ -44,6 +44,7 @@ import { unfinishedRetrySection } from "./start-unfinished.ts";
 import { workerAdapter } from "./worker-adapter.ts";
 import { startAllowances } from "./worker-allowance.ts";
 import { onChosenHarness } from "./worker-harness.ts";
+import { type Locked, noRetry, StartLocked, type StartRetry } from "./attempt.ts";
 
 /** `attempt.json`: what `churn attempt` needs to run the agent and judge it. */
 export interface AttemptRecord {
@@ -105,6 +106,8 @@ export interface AttemptRecord {
   homeCommit?: string | null;
   /** The factory's merge target. A record of the earlier code has neither field. */
   target?: string;
+  /** What the start spent on a locked database before hc ran the terminal, which the wrapper's budget goes on from. */
+  lockedBefore?: Locked;
   /**
    * Only of an order that returns a patch of its home. Nothing is committed; the implementer `makes` the patch. With
    * `reviewed`, the patch is only proposed until the role `reviewRole` approves it.
@@ -428,12 +431,29 @@ export function compactBrief(kind: string, reviewing: boolean, patch: unknown): 
 }
 
 /**
+ * Writes down the terminal that hc has made, and gives its address. Its wrapper may be at work already, so a database
+ * that stays locked does not make this a start that failed: a later wake or reconcile finds the terminal by its labels.
+ */
+export async function recordTerminal(db: Db, retry: StartRetry, id: string, address: string): Promise<string> {
+  try {
+    await retry(() => setTerminal(db, id, address));
+  } catch (error) {
+    if (!(error instanceof StartLocked)) throw error;
+    console.error(`the database stayed locked, so the terminal ${address} of ${id} is not recorded`);
+  }
+  return address;
+}
+
+/**
  * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
- * `not_started` and is thrown. Returns the terminal, or null if the owner stopped the attempt meanwhile.
+ * `not_started` and is thrown, but `StartLocked` is thrown with the attempt still running. Returns the terminal, or null
+ * if the owner stopped the attempt meanwhile.
  */
 export async function launchAttempt(
-  { db, hc, paths, factory, bound = boundOf, adapterOf = workerAdapter }:
-    { db: Db; hc: HcDriver; paths: StatePaths; factory: Factory; bound?: typeof boundOf; adapterOf?: AdapterOf },
+  { db, hc, paths, factory, bound = boundOf, adapterOf = workerAdapter, retry = noRetry }: {
+    db: Db; hc: HcDriver; paths: StatePaths; factory: Factory; bound?: typeof boundOf; adapterOf?: AdapterOf;
+    retry?: StartRetry;
+  },
   attempt: ClaimedAttempt,
 ): Promise<string | null> {
   const { definition, hash, assertAccount } = factory;
@@ -512,7 +532,7 @@ export async function launchAttempt(
       if (rebased.status === "conflict") conflict = await wtDriver.leaveConflict(worktree.path, target);
     }
     const base = (await wtDriver.resolve(worktree.path, "HEAD"))!;
-    setBaseCommit(db, id, base);
+    await retry(() => setBaseCommit(db, id, base));
 
     // It exists already when a wake was killed here.
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
@@ -714,9 +734,9 @@ export async function launchAttempt(
       target: definition.merge.target,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
-    setSession(db, id, session?.sessionId,record.resumes !== undefined, role.harness.type, record.promptCacheTtl, {
+    await retry(() => setSession(db, id, session?.sessionId,record.resumes !== undefined, role.harness.type, record.promptCacheTtl, {
       model: role.harness.model, effort: role.harness.effort, account: definition.account,
-    });
+    }));
     writeShim(paths.churn);
 
     const request: HcRunRequest = {
@@ -745,10 +765,15 @@ export async function launchAttempt(
       const paid: Launch = { launchId: id, subjectId: orderId, kind: "worker" };
       // One that is held already is of a starter that ended before hc.run. The wrapper takes the one launch.
       refuseWaiting();
-      beginLaunch(db, paid, authority, { bound: bound(paid) });
+      await retry(() => beginLaunch(db, paid, authority, { bound: bound(paid) }));
     }
     if (isStopped(db, id)) return await giveUp();
     refuseWaiting();
+    // The last write that the wrapper can still read. A lock after hc.run is not in its budget.
+    const lockedBefore = retry.spent();
+    if (lockedBefore.locks) {
+      await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify({ ...record, lockedBefore }, null, 2)}\n`);
+    }
     // Tried before looking, so that no gap is left between a look and the start. name_taken means hc started nothing.
     const terminal = await hc.run(request).catch(async (error) => {
       if (!(error instanceof HcError && error.kind === "name_taken")) throw error;
@@ -756,12 +781,15 @@ export async function launchAttempt(
       if (!holder || !ofAnotherProject(holder, paths.root)) throw error;
       return hc.run({ ...request, name: terminalName(order, role.name, paths.root) });
     });
-    setTerminal(db, id, terminal.address);
+    // Only this write is retried: hc.run has made the terminal.
+    await recordTerminal(db, retry, id, terminal.address);
     if (isStopped(db, id)) return await giveUp();
     return terminal.address;
   } catch (error) {
+    // The caller settles it, with the database's own instructions.
+    if (error instanceof StartLocked) throw error;
     // A start that an event asked for goes back to the queue. Without one, it is not started like any other failure.
-    if (error instanceof RuntimeUpdatePending && putBack(db, id, error.message, null)) {
+    if (error instanceof RuntimeUpdatePending && await retry(() => putBack(db, id, error.message, null))) {
       console.error(`did not start ${id}: ${error.message}`);
       return null;
     }

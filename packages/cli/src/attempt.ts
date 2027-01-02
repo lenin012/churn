@@ -732,20 +732,25 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
 /** SQLite's busy, by its primary code, so that the extended ones count too. */
 const isLocked = (error: unknown) => (((error as { errcode?: number }).errcode ?? 0) & 0xff) === 5;
 
-class StartLocked extends Error {
+export class StartLocked extends Error {
   constructor(ms: number) {
     super("the factory database was locked: this start gave up after 4 tries, having spent " +
       `${Math.round(ms / 1000)} seconds waiting for SQLite and between tries, and no agent was started`);
   }
 }
 
-type Clock = { now: () => number; sleep: (ms: number) => Promise<unknown> };
+export type Clock = { now: () => number; sleep: (ms: number) => Promise<unknown> };
+export const systemClock: Clock = { now: () => performance.now(), sleep: (ms) => sleep(ms) };
+export type Locked = { locks: number; ms: number };
+/** `run` must be safe to repeat, and hold nothing open once it throws. */
+export type StartRetry = { <T>(run: () => T): Promise<T>; spent: () => Locked };
+/** For a start that is not retried. */
+export const noRetry: StartRetry = Object.assign(async <T>(run: () => T) => run(), { spent: () => ({ locks: 0, ms: 0 }) });
 
-/** One budget of three retries for a whole start. `run` must be safe to repeat, and hold nothing open once it throws. */
-function startRetries({ now, sleep }: Clock) {
-  let locks = 0;
-  let spent = 0;
-  return async <T>(run: () => T): Promise<T> => {
+/** One budget of three retries for a whole start. `used` is what an earlier process of the start has spent of it. */
+export function startRetries({ now, sleep }: Clock, used: Locked = { locks: 0, ms: 0 }): StartRetry {
+  let { locks, ms: spent } = used;
+  const retry = async <T>(run: () => T): Promise<T> => {
     while (true) {
       const tried = now();
       try {
@@ -760,11 +765,12 @@ function startRetries({ now, sleep }: Clock) {
       }
     }
   };
+  return Object.assign(retry, { spent: () => ({ locks, ms: spent }) });
 }
 
 export async function attempt(
   runDir: string,
-  { adapterOf = workerAdapter, open = openDb, clock = { now: () => performance.now(), sleep: (ms) => sleep(ms) } }:
+  { adapterOf = workerAdapter, open = openDb, clock = systemClock }:
     { adapterOf?: AdapterOf; open?: typeof openDb; clock?: Clock } = {},
 ): Promise<void> {
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
@@ -778,7 +784,7 @@ export async function attempt(
       db.close();
     }
   };
-  const retry = startRetries(clock);
+  const retry = startRetries(clock, record.lockedBefore);
   /** One database operation before the spawn. The owner may stop the attempt while it waits. */
   const startup = <T>(use: (db: Db) => T) =>
     retry(() => withDb((db) => {

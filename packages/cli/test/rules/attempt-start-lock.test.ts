@@ -7,20 +7,27 @@ import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { attempt } from "../../src/attempt.ts";
+import { wakeRun } from "../../src/wake.ts";
 import {
   claimTask, isLaunched, linkWork, markStopped, nextEvent, openDb, orderHistory,
 } from "../../src/db.ts";
 import { currentAuthority } from "../../src/delegated-spend.ts";
 import { issueGrant } from "../../src/delegation.ts";
 
-/** What the next spawns of an agent do. An agent that starts reports that it is done. */
-const agents = { spawned: 0, error: undefined as Error | undefined };
+/** What the next spawns of an agent do. An agent that starts reports that it is done. `terminals` counts those hc made. */
+const agents = { spawned: 0, terminals: 0, error: undefined as Error | undefined };
 const others = childProcess.spawn as (...args: any[]) => unknown;
 Object.assign(childProcess, {
   spawn(file: string, args: string[], options: { stdio?: unknown }) {
-    if (file === "hc" || options.stdio !== "inherit") return others(file, args, options);
+    if (file === "hc") {
+      const hc = others(file, args, options) as { stdin: EventEmitter };
+      hc.stdin.on("data", (data) => (agents.terminals += String(data).split('"terminal.run"').length - 1));
+      return hc;
+    }
+    if (options.stdio !== "inherit") return others(file, args, options);
     if (agents.error) throw agents.error;
     agents.spawned++;
     const child = Object.assign(new EventEmitter(), { pid: newPid() });
@@ -44,13 +51,15 @@ function faults(locked: number[], { errcode = 5, during = () => {} } = {}) {
   let time = 0;
   let calls = 0;
   const waits: number[] = [];
+  /** A try that fails after 5 seconds. */
+  const fail = (): never => {
+    time += 5_000;
+    throw Object.assign(new Error("database is locked"), { errcode });
+  };
   return {
     waits,
-    open: (path: string) => {
-      if (!locked.includes(++calls)) return openDb(path);
-      time += 5_000;
-      throw Object.assign(new Error("database is locked"), { errcode });
-    },
+    fail,
+    open: (path: string) => (locked.includes(++calls) ? fail() : openDb(path)),
     clock: {
       now: () => time,
       sleep: async (ms: number) => {
@@ -62,9 +71,10 @@ function faults(locked: number[], { errcode = 5, during = () => {} } = {}) {
   };
 }
 
-/** An implementer's attempt whose terminal is made, and whose wrapper has not run. */
-async function launched(t: TestContext) {
+/** An implementer's attempt that is claimed, and has no terminal yet. */
+function claimedStart(t: TestContext) {
   agents.spawned = 0;
+  agents.terminals = 0;
   agents.error = undefined;
   const made = station(t);
   const { db, orderId, ask, wake, paths, all } = made;
@@ -77,10 +87,9 @@ async function launched(t: TestContext) {
   });
   assert.ok("attemptId" in claimed, JSON.stringify(claimed));
   const id = claimed.attemptId;
-  await wake();
   const runDir = paths.attempt(id);
   return {
-    ...made, id,
+    ...made, id, runDir,
     /** Runs the wrapper, and gives its exit code. */
     async run(options: Pick<ReturnType<typeof faults>, "open" | "clock">) {
       // The wrapper listens until its process ends, which here is the process of the tests.
@@ -101,6 +110,154 @@ async function launched(t: TestContext) {
     }),
   };
 }
+
+/** An implementer's attempt whose terminal is made, and whose wrapper has not run. */
+async function launched(t: TestContext) {
+  const made = claimedStart(t);
+  await made.wake();
+  return made;
+}
+
+/** Fails statements with these words. "BEGIN IMMEDIATE" only after the session write: a delegated launch's reservation. */
+function lockWrites(t: TestContext, writes: Record<string, number>, fault: ReturnType<typeof faults>) {
+  const left = { ...writes };
+  let sessionWritten = false;
+  const check = (sql: string) => {
+    const words = Object.keys(left).find((words) => left[words]! > 0 && sql.includes(words));
+    if (!words || (words === "BEGIN IMMEDIATE" && !sessionWritten)) return;
+    left[words]!--;
+    fault.fail();
+  };
+  for (const method of ["prepare", "exec"] as const) {
+    const real = DatabaseSync.prototype[method] as (this: DatabaseSync, sql: string) => any;
+    t.mock.method(DatabaseSync.prototype, method, function (this: DatabaseSync, sql: string) {
+      check(sql);
+      sessionWritten ||= sql.includes(writeSql.session);
+      return real.call(this, sql);
+    });
+  }
+}
+
+const writeSql = {
+  starter: "SET starter_pid", recheck: "SELECT order_id, task_id FROM attempts WHERE attempt_id = ?",
+  base: "SET base_commit = ?", session: "SET session_id = ?, resumed", terminal: "SET terminal = ?",
+  notStarted: "SET result = 'not_started'",
+};
+
+const woken = (orderId: string, { clock }: ReturnType<typeof faults>) => exitCode(() => wakeRun(orderId, { clock }));
+
+/** Delegates the order, so that its launch reserves its spending and is claimed. */
+async function delegate({ db, dir, repo, orderId }: ReturnType<typeof claimedStart>, t: TestContext) {
+  // The foreman of an installation with a side needs a sign-in, which is only looked for.
+  const piSignInDir = join(dir, "pi");
+  mkdirSync(piSignInDir);
+  writeFileSync(join(piSignInDir, "auth.json"), "{}");
+  writeFileSync(join(dir, "config", "config.yaml"), JSON.stringify({
+    accounts: { personal: { piSignInDir } }, side: "personal", factories: [{ path: repo }],
+    trees: [{ path: dir, accounts: ["personal"] }],
+  }));
+  const authority = await currentAuthority(repo, { account: "personal" });
+  const { grantId } = issueGrant(db, authority, "issue", {
+    level: "outcome", outcome: "it works", criteria: [{ id: "o1", text: "it works", check: "test", evidence: "automated" }],
+    scope: { paths: ["src/**"], leave: [] }, actions: ["retry"], choices: [],
+    limits: { retries: 0, concurrent: 9, ceilingMicros: null }, expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  });
+  linkWork(db, { subjectId: orderId, repo: authority.repo, kind: "order", grantId, scope: { paths: ["src/**"], leave: [] } });
+  const from = process.cwd();
+  t.after(() => process.chdir(from));
+  process.chdir(join(dir, "repo.a"));
+}
+
+test("one lock at each write of the wake that starts a worker is retried", async (t) => {
+  const writes = { ...writeSql, reservation: "BEGIN IMMEDIATE" };
+  for (const name of ["starter", "recheck", "base", "session", "reservation", "terminal"] as const) {
+    await t.test(name, async (t) => {
+      const made = claimedStart(t);
+      if (name === "reservation") await delegate(made, t);
+      const fault = faults([]);
+      lockWrites(t, { [writes[name]]: 1 }, fault);
+      assert.equal(await woken(made.orderId, fault), 0);
+      assert.deepEqual(fault.waits, [2_000]);
+      assert.equal(agents.terminals, 1);
+      assert.deepEqual(made.all("SELECT result, terminal FROM attempts WHERE attempt_id = ?", made.id),
+        [{ result: "running", terminal: "t1" }]);
+      assert.equal(made.state().blocked, 0);
+    });
+  }
+});
+
+test("four locks in the wake settle the start once, uncharged, with the database's instructions", async (t) => {
+  const { orderId, state, written, reconciled } = claimedStart(t);
+  const fault = faults([]);
+  lockWrites(t, { [writeSql.base]: 4 }, fault);
+  assert.equal(await woken(orderId, fault), 0);
+  assert.deepEqual(fault.waits, [2_000, 4_000, 8_000]);
+  assert.equal(agents.terminals, 0);
+  const settled = state();
+  assert.deepEqual(settled.attempts.map(({ result }) => result), ["not_started"]);
+  assert.deepEqual([settled.order.state, settled.task.used, settled.blocked], ["blocked", 0, 1]);
+  assert.match(String(settled.order.reason), /^the factory database was locked:.* 34 seconds /);
+  assert.equal(nextStep(settled.order), databaseStep(orderId));
+  assert.equal(written().startCause, "database_locked");
+  await reconciled();
+  assert.deepEqual(state(), settled);
+});
+
+test("a wake whose settlement is locked leaves the diagnosis, and the start is not queued again", async (t) => {
+  const { db, id, orderId, state, reconciled } = claimedStart(t);
+  const fault = faults([]);
+  lockWrites(t, { [writeSql.base]: 4, [writeSql.notStarted]: 1 }, fault);
+  assert.equal(await woken(orderId, fault), 1);
+  assert.deepEqual([state().attempts[0]!.result, state().blocked], ["running", 0]);
+  // The wake has ended.
+  const ended = newPid();
+  live.delete(ended);
+  db.prepare("UPDATE attempts SET starter_pid = ? WHERE attempt_id = ?").run(ended, id);
+  await reconciled();
+  const settled = state();
+  assert.deepEqual([settled.attempts[0]!.result, settled.task.used, settled.blocked], ["not_started", 0, 1]);
+  assert.equal(nextStep(settled.order), databaseStep(orderId));
+});
+
+test("an owner stop while the wake waits makes no terminal", async (t) => {
+  const { db, id, orderId, state } = claimedStart(t);
+  const fault = faults([], { during: () => void markStopped(db, id, "hold") });
+  lockWrites(t, { [writeSql.base]: 1 }, fault);
+  assert.equal(await woken(orderId, fault), 0);
+  assert.deepEqual([fault.waits, agents.terminals], [[2_000], 0]);
+  assert.deepEqual([state().attempts[0]!.result, state().blocked], ["stopped", 0]);
+});
+
+test("a terminal that stays unrecorded is not made again, and its start is not settled", async (t) => {
+  const { orderId, id, all, state } = claimedStart(t);
+  const fault = faults([]);
+  lockWrites(t, { [writeSql.terminal]: 4 }, fault);
+  assert.equal(await woken(orderId, fault), 0);
+  assert.deepEqual([fault.waits, agents.terminals], [[2_000, 4_000, 8_000], 1]);
+  assert.deepEqual(all("SELECT result, terminal FROM attempts WHERE attempt_id = ?", id),
+    [{ result: "running", terminal: null }]);
+  assert.equal(state().blocked, 0);
+});
+
+test("the wrapper goes on from the wake's budget", async (t) => {
+  const { orderId, run, runDir } = claimedStart(t);
+  const wake = faults([]);
+  lockWrites(t, { [writeSql.base]: 2 }, wake);
+  assert.equal(await woken(orderId, wake), 0);
+  assert.equal(JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8")).lockedBefore.locks, 2);
+  const wrapper = faults([1, 2]);
+  assert.equal(await run(wrapper), 1);
+  assert.deepEqual([wrapper.waits, agents.spawned], [[8_000], 0]);
+});
+
+test("an unrelated error of the wake keeps its advice", async (t) => {
+  const { orderId, state } = claimedStart(t);
+  const fault = faults([], { errcode: 8 });
+  lockWrites(t, { [writeSql.base]: 1 }, fault);
+  assert.equal(await woken(orderId, fault), 0);
+  assert.deepEqual([fault.waits, agents.terminals], [[], 0]);
+  assert.match(nextStep(state().order), /the factory, the worktree or the launcher/);
+});
 
 const nextStep = (order: Record<string, unknown>) => JSON.parse(order.owner_action as string).next as string;
 
@@ -180,25 +337,9 @@ test("an owner stop during a wait prevents the launch", async (t) => {
 });
 
 test("a retry after the launch is claimed does not claim again", async (t) => {
-  const { db, dir, repo, orderId, id, run } = await launched(t);
-  // The foreman of an installation with a side needs a sign-in, which is only looked for.
-  const piSignInDir = join(dir, "pi");
-  mkdirSync(piSignInDir);
-  writeFileSync(join(piSignInDir, "auth.json"), "{}");
-  writeFileSync(join(dir, "config", "config.yaml"), JSON.stringify({
-    accounts: { personal: { piSignInDir } }, side: "personal", factories: [{ path: repo }],
-    trees: [{ path: dir, accounts: ["personal"] }],
-  }));
-  const authority = await currentAuthority(repo, { account: "personal" });
-  const { grantId } = issueGrant(db, authority, "issue", {
-    level: "outcome", outcome: "it works", criteria: [{ id: "o1", text: "it works", check: "test", evidence: "automated" }],
-    scope: { paths: ["src/**"], leave: [] }, actions: ["retry"], choices: [],
-    limits: { retries: 0, concurrent: 9, ceilingMicros: null }, expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-  });
-  linkWork(db, { subjectId: orderId, repo: authority.repo, kind: "order", grantId, scope: { paths: ["src/**"], leave: [] } });
-  const from = process.cwd();
-  t.after(() => process.chdir(from));
-  process.chdir(join(dir, "repo.a"));
+  const made = await launched(t);
+  const { db, id, run } = made;
+  await delegate(made, t);
   // The first open after that of the claim.
   const fault = faults([4]);
   await run(fault);

@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { FactoryDefinition, HcDriver, HcTerminal } from "@churn/contracts";
 import { LaneError } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
-import { type BriefSections, lastRunDir, type StatePaths } from "@churn/journal";
+import { type BriefSections, lastRunDir, type StatePaths, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted } from "./admission.ts";
 import { type BriefFiles, briefFiles } from "./brief-files.ts";
@@ -18,8 +18,8 @@ import {
   HELD, heldForLead, openOwnerGate, ownerDirections, settleEvent, homePatchOf, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
   openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, putBack, queuedStart, recheckClaim,
   removeForemanRun,
-  referencedOrderLandings, repairStep, reviewReport, runtimeWait, setNotStarted, setStarter, setTerminal, settleUnlessHeld, stageReports,
-  unstartedAttempt, waitsFor, wasDecided, workerHarness,
+  referencedOrderLandings, repairStep, reviewReport, runtimeWait, setNotStarted, setStarter, settleNotStarted, settleUnlessHeld, stageReports,
+  unstartedAttempt, waitsFor, wasDecided, workerHarness, isStopped,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
@@ -36,11 +36,12 @@ import { changeId, reviewRole, verifyRole } from "./review.ts";
 import { findingLines } from "./review-findings.ts";
 import {
   compactBrief, type Factory, launchAttempt, loadFactory, newestPlan, ofAnotherProject, previousReview, terminalName,
-  testForemanPi,
+  testForemanPi, recordTerminal,
 } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { startAllowances, workerRoles } from "./worker-allowance.ts";
 import { onChosenHarness } from "./worker-harness.ts";
+import { type Clock, StartLocked, type StartRetry, startRetries, systemClock } from "./attempt.ts";
 
 const CLOSING_MS = 30_000;
 const LOG_LINES = 40;
@@ -230,25 +231,60 @@ function stageSections(
   return { sections, shown };
 }
 
+/**
+ * Settles a start that a locked database stopped before its terminal was made. The diagnosis is written first, so that a
+ * reconcile settles it the same way if the database stays locked.
+ */
+async function settleLockedStart(
+  db: Db,
+  paths: StatePaths,
+  { orderId }: Order,
+  { attemptId: id, runDir, startedAt }: { attemptId: string; runDir: string; startedAt: string },
+  reason: string,
+) {
+  const diagnosis = { result: "not_started", summary: reason, startCause: "database_locked", startedAt };
+  try {
+    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    const text = `${JSON.stringify({ ...diagnosis, endedAt: new Date().toISOString() }, null, 2)}\n`;
+    await writeFileAtomic(join(runDir, "attempt-result.json"), text);
+  } catch (error) {
+    log((error as Error).message);
+  }
+  if (!settleNotStarted(db, id, reason, "not_started", "database_locked")) return;
+  log(`could not start ${id}: ${reason}`);
+  await wakeQueued(db, paths, { except: [orderId] });
+}
+
 /** Starts the worker of the attempt that the event claimed, unless it has been started. */
-async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Order, event: Event) {
+async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Order, event: Event, clock: Clock) {
   const attempt = unstartedAttempt(db, event.eventId);
   if (!attempt) return;
   const { attemptId: id, role, checks, runDir, startedAt } = attempt;
+  const budget = startRetries(clock);
   // A wake killed after hc made the terminal did not write it down.
   const [made] = await hc.list({ "churn.state": paths.root, "churn.attempt": id }, { all: true });
-  if (made) return setTerminal(db, id, made.address);
+  if (made) return void await recordTerminal(db, budget, id, made.address);
 
-  setStarter(db, id);
+  /** One database operation before the terminal is made. The owner may stop the attempt while it waits. */
+  const startup: StartRetry = Object.assign(<T>(run: () => T) => {
+    let waited = false;
+    return budget(() => {
+      if (waited && isStopped(db, id)) throw new Error(`attempt ${id} was stopped by the owner`);
+      waited = true;
+      return run();
+    });
+  }, { spent: budget.spent });
   /** Puts the start back in the queue if the project waits for a release, which is no failure of the order. */
-  const heldBack = () => {
+  const heldBack = async () => {
     const wait = runtimeWait(db, order.repo);
-    if (!wait || !putBack(db, id, waitMessage(wait), null)) return false;
+    if (!wait || !(await startup(() => putBack(db, id, waitMessage(wait), null)))) return false;
     log(`did not start ${id}: ${waitMessage(wait)}`);
     return true;
   };
-  if (heldBack()) return;
   try {
+    // No stop check: a stopped attempt is settled by the process that is its starter.
+    await budget(() => setStarter(db, id));
+    if (await heldBack()) return;
     const factory = onChosenHarness(
       await loadFactory(order.repo, order.homeCommit, { lane: order.lane }), workerHarness(db, order.repo)?.harness,
     );
@@ -320,10 +356,10 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     await freeName(hc, order.slug, role, paths.root);
     // Read again, because the claim may be old by now.
     const allowance = (await startAllowances(factory, order.repo, paths.top, [role]))[role];
-    const refusal = allowance && recheckClaim(db, id, allowance);
+    const refusal = allowance && await startup(() => recheckClaim(db, id, allowance));
     if (refusal) {
       // One that could not be put back must not stay running. One that the owner stopped is left to the stop.
-      if (unstartedAttempt(db, event.eventId)?.attemptId === id) setNotStarted(db, id, refusal);
+      if (unstartedAttempt(db, event.eventId)?.attemptId === id) await startup(() => setNotStarted(db, id, refusal));
       log(`did not start ${id}: ${refusal}`);
       // Not this order, whose wake would only be refused again. A locked one too: its wake may be past its own start.
       await wakeQueued(db, paths, { except: [order.orderId] });
@@ -333,20 +369,28 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       id, order: order.slug, role, repo: order.repo, title: order.title, brief: attempt.brief, sections, checks, runDir,
       startedAt, shown: staged?.shown, files,
     };
-    const terminal = await launchAttempt({ db, hc, paths, factory }, claimed);
+    const terminal = await launchAttempt({ db, hc, paths, factory, retry: startup }, claimed);
     if (terminal !== null) log(`started ${id} on terminal ${terminal}`);
   } catch (error) {
-    if (heldBack()) return;
-    const reason = (error as Error).message;
-    // launchAttempt has marked it, unless the failure came before it. One that the owner stopped is no failure.
-    if (!setNotStarted(db, id, reason)) return log(`${id} was stopped by the owner before it started: ${reason}`);
-    const step = error instanceof DelegationError
-      ? error.step
-      : repairStep(order.orderId, "the factory, the worktree or the launcher");
-    blockOrder(db, order.orderId, reason, step, error instanceof DelegationError ? "grant" : "not_started");
-    log(`could not start ${id}: ${reason}`);
-    // The claimed place is free again, and no attempt end will say so.
-    await wakeQueued(db, paths, { except: [order.orderId] });
+    if (error instanceof StartLocked) return settleLockedStart(db, paths, order, attempt, error.message);
+    try {
+      if (await heldBack()) return;
+      const reason = (error as Error).message;
+      // launchAttempt has marked it, unless the failure came before it. One that the owner stopped is no failure.
+      if (!(await startup(() => setNotStarted(db, id, reason)))) {
+        return log(`${id} was stopped by the owner before it started: ${reason}`);
+      }
+      const step = error instanceof DelegationError
+        ? error.step
+        : repairStep(order.orderId, "the factory, the worktree or the launcher");
+      blockOrder(db, order.orderId, reason, step, error instanceof DelegationError ? "grant" : "not_started");
+      log(`could not start ${id}: ${reason}`);
+      // The claimed place is free again, and no attempt end will say so.
+      await wakeQueued(db, paths, { except: [order.orderId] });
+    } catch (locked) {
+      if (!(locked instanceof StartLocked)) throw locked;
+      await settleLockedStart(db, paths, order, attempt, locked.message);
+    }
   }
 }
 
@@ -361,7 +405,7 @@ async function giveUpStopped(db: Db, hc: HcDriver, paths: StatePaths) {
 }
 
 /** Claims and starts the order's queued start, if a worker is free for it. */
-async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: string) {
+async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: string, clock: Clock) {
   const queued = queuedStart(db, orderId);
   if (!queued) return;
   const order = orderById(db, orderId);
@@ -404,7 +448,7 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
   });
   if ("refused" in claim) return giveUp(claim.refused);
   if ("queued" in claim) return log(`task ${queued.n} still waits for ${claim.why ?? "a free worker"}`);
-  await startClaimed(db, hc, paths, order, queued.event);
+  await startClaimed(db, hc, paths, order, queued.event, clock);
 }
 
 export async function wake(orderId: string): Promise<void> {
@@ -418,7 +462,7 @@ export async function wake(orderId: string): Promise<void> {
   console.log(JSON.stringify({ order: orderId, slug, started }));
 }
 
-export async function wakeRun(orderId: string): Promise<void> {
+export async function wakeRun(orderId: string, { clock = systemClock }: { clock?: Clock } = {}): Promise<void> {
   const paths = pathsOfOrder(orderId);
   await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
@@ -443,7 +487,7 @@ export async function wakeRun(orderId: string): Promise<void> {
           : state === "blocked" && blockFacts(db, orderId).cause === "foreman_run"
             ? `${orderId} is blocked by a failed foreman run`
             : wait && waitMessage(wait);
-    if (stays === undefined) await startQueued(db, hc, paths, orderId);
+    if (stays === undefined) await startQueued(db, hc, paths, orderId, clock);
     // After the own start, whose place in the queue is its own to take. A wake that failed fills nothing.
     await wakeQueued(db, paths, { except: [orderId], skipLocked: !freed });
     if (stays !== undefined) return log(stays);
@@ -497,7 +541,7 @@ export async function wakeRun(orderId: string): Promise<void> {
         }
         log(`the foreman says: ${said}`);
       }
-      await startClaimed(db, hc, paths, order, event);
+      await startClaimed(db, hc, paths, order, event, clock);
       // The merge takes the order's lock, so it runs once this wake has ended.
       if (landing || approved || mergeDecided(db, event.eventId)) {
         if (runtimeWait(db, repo)) break;

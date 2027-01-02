@@ -190,8 +190,11 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
   const lost: string[] = [];
   for (const { attemptId, terminal, runDir } of gone) {
     if (live.has(attemptId)) continue;
-    // A finished terminal too would mean that the worker was launched.
-    if (terminal === null && !(await hc.list({ "churn.state": paths.root, "churn.attempt": attemptId }, { all: true })).length) {
+    const locked = lockedStart(runDir);
+    // A finished terminal too would mean that the worker was launched. A start that a locked database stopped is not
+    // queued again: it has had its tries, and waits for the owner.
+    if (terminal === null && locked === undefined &&
+      !(await hc.list({ "churn.state": paths.root, "churn.attempt": attemptId }, { all: true })).length) {
       if (putBack(db, attemptId, "its starter ended before it made a terminal", null)) {
         freed = true;
         continue;
@@ -229,7 +232,7 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
       console.error(`could not settle ${attemptId}: ${(error as Error).message}`);
       continue;
     }
-    const settled = settleUnbegun(db, attemptId, lockedStart(runDir));
+    const settled = settleUnbegun(db, attemptId, locked);
     if (!settled) {
       if (settleLost(db, attemptId, usage)) {
         lost.push(attemptId);
