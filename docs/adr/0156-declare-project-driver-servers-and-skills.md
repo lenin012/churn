@@ -19,7 +19,7 @@ The owner wants one project's driver session to use MCP servers and skills of it
 
 **Claude Code gets the servers beside `churn` in the launch's MCP configuration, an exact `mcp__<server>__<tool>` allow rule for each listed tool, and copies of the skills in a plugin outside the checkout.** `--strict-mcp-config` stays.
 
-**Codex gets each server as a session setting, with each listed tool approved by name.** Per-tool approval is unverified: `spikes/codex-workers/REPORT.md` section 4 lists it as not tried on 0.180.0. The owner's fallback, for a version that ignores the setting, is that the tools follow Codex's normal permissions. Codex cannot load extra skills for one session, so they are left out and one notice names their folders. Codex merges a server recursively with one of the same name in the Codex home.
+**Codex gets each server as a session setting, under Codex's normal permissions.** The owner allows exact approval of the listed tools only where it is verified for the supported Codex. It is not: `spikes/codex-workers/REPORT.md` section 4 lists per-tool approval as unverified on 0.180.0, and a version that ignored the setting would say nothing. So Churn sets no approval and no tool list. Codex cannot load extra skills for one session, so they are left out. One notice of names only gives the omitted skill folders and the servers whose listed tools are not pre-approved. Codex merges a server recursively with one of the same name in the Codex home.
 
 **The guide's `project` page (0155) lists names only.** Grants and the relay do not change.
 

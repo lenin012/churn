@@ -214,7 +214,8 @@ export async function driver(dir = process.cwd(), args: string[] = [], harness: 
     const input = await driverInput(project);
     const { churn } = input;
     const instructions = codexDriverPrompt(input);
-    launchCodexDriver({ repo, config, account, churn, instructions, args, db: statePaths(process.env, id).db },
+    launchCodexDriver({ repo, config, account, churn, instructions, args, resources: project.resources,
+      db: statePaths(process.env, id).db },
       { writeShim, chdir: (path) => process.chdir(path), replace: replaceProcess });
     return;
   }

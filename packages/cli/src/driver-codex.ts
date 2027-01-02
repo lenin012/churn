@@ -2,10 +2,10 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
-import { delimiter, isAbsolute, resolve } from "node:path";
+import { basename, delimiter, isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { codexHome, codexProblem, launchEnvironment } from "@churn/agents";
-import type { UserConfig } from "@churn/contracts";
+import type { DriverResources, McpServer, UserConfig } from "@churn/contracts";
 import { now, openDb, recordDriverSession } from "./db.ts";
 import { quoted } from "./project-home.ts";
 
@@ -79,8 +79,10 @@ export function launchCodexDriver(input: Parameters<typeof prepareCodexDriver>[0
   executable?: (env: Environment, repo: string) => string;
   writeShim: (path: string) => void; chdir: (path: string) => void;
   replace: (argv: string[], env: Environment) => void;
+  notice?: (line: string) => void;
 }) {
   const launch = prepareCodexDriver(input, dependencies);
+  if (launch.notice) (dependencies.notice ?? console.error)(launch.notice);
   dependencies.writeShim(input.churn);
   dependencies.chdir(input.repo);
   recordCodexDriverObservation({ db: input.db, repo: input.repo, sessionId: `churn-launch-${randomUUID()}`, at: now() });
@@ -104,9 +106,35 @@ function codexExecutable(env: Environment, repo: string): string {
   throw new Error("Codex executable not found in PATH");
 }
 
+/** A TOML basic string: JSON's escapes are TOML's, but TOML also refuses a raw U+007F. */
+const toml = (value: string) => JSON.stringify(value).replaceAll("\u007f", "\\u007f");
+const tomlTable = (values: Record<string, string>) =>
+  `{${Object.entries(values).map(([key, value]) => `${toml(key)}=${toml(value)}`).join(",")}}`;
+
+/** No `tools` approval: it is unverified for the supported Codex (ADR 0156). A server name is a bare TOML key. */
+function serverSetting(name: string, server: McpServer): string {
+  const fields = "url" in server
+    ? [`url=${toml(server.url)}`, ...(server.headers ? [`http_headers=${tomlTable(server.headers)}`] : [])]
+    : [`command=${toml(server.command)}`, ...(server.args ? [`args=[${server.args.map(toml).join(",")}]`] : []),
+      ...(server.env ? [`env=${tomlTable(server.env)}`] : [])];
+  return `mcp_servers.${name}={${[...fields, "enabled=true"].join(",")}}`;
+}
+
+/** One line of names only, for what the owner declared and Codex does not get. */
+function leftOut({ mcpServers = {}, skills = [] }: DriverResources): string | undefined {
+  const listed = Object.entries(mcpServers).filter(([, server]) => server.tools.length > 0).map(([name]) => name);
+  const limits = [
+    ...(skills.length > 0
+      ? [`cannot load the project's skills: ${skills.map((skill) => JSON.stringify(basename(skill))).join(", ")}`] : []),
+    ...(listed.length > 0
+      ? [`does not pre-approve the listed tools, which follow Codex's normal permissions, of: ${listed.join(", ")}`] : []),
+  ];
+  return limits.length > 0 ? `The Codex driver ${limits.join("; and ")}` : undefined;
+}
+
 export function prepareCodexDriver(input: {
   repo: string; config: UserConfig; account: string; churn: string; instructions: string; args: string[];
-  inherited?: Environment;
+  inherited?: Environment; resources?: DriverResources;
 }, dependencies: { problem?: typeof codexProblem; signedIn?: (env: Environment, executable: string, repo: string) => boolean;
   executable?: (env: Environment, repo: string) => string } = {}) {
   const { repo, config, account, churn, instructions, args } = input;
@@ -130,11 +158,13 @@ export function prepareCodexDriver(input: {
   if (!(dependencies.signedIn ?? signedIn)(env, executable, repo)) throw new Error("Codex requires a ChatGPT sign-in in the selected Codex home");
   const settings = [
     `mcp_servers.churn={command=${JSON.stringify(churn)},args=${JSON.stringify(["driver-mcp", "--repo", repo])},enabled=true}`,
+    ...Object.entries(input.resources?.mcpServers ?? {}).map(([name, server]) => serverSetting(name, server)),
     `developer_instructions=${JSON.stringify(instructions)}`,
   ];
   return {
     argv: [executable, "--cd", repo, ...(config.driver?.codexModel ? ["--model", config.driver.codexModel] : []),
       ...settings.flatMap((setting) => ["-c", setting])],
     env,
+    notice: leftOut(input.resources ?? {}),
   };
 }

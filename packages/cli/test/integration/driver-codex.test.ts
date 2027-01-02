@@ -1,7 +1,7 @@
 import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, cli, git, HOME, makeRepo, repo, root, TEST_LIMIT_MS } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
@@ -97,4 +97,33 @@ test("churn driver --harness codex launches the signed-in Codex in the main chec
     assert.match(refused.stderr, diagnostic);
     for (const path of [probe, launched, churn]) assert.equal(existsSync(path), false, path);
   }
+});
+
+test("a project's servers reach Codex, and its skills are named as left out", { timeout: TEST_LIMIT_MS }, () => {
+  const skill = join(root, "review");
+  mkdirSync(skill);
+  writeFileSync(join(skill, "SKILL.md"), "# Review\n");
+  const configFile = join(CHURN_CONFIG_DIR!, "config.yaml");
+  const original = readFileSync(configFile, "utf8");
+  writeFileSync(configFile, JSON.stringify({
+    ...JSON.parse(original),
+    factories: [{ path: repo, driver: { skills: [skill], mcpServers: {
+      docs: { command: "docs-server", tools: ["search"] },
+      web: { url: "https://example.test/mcp", tools: [] },
+    } } }],
+  }));
+  try {
+    const state = () => [readdirSync(codexHome, { recursive: true }), git(repo, "status", "--porcelain", "--ignored")];
+    const before = state();
+    const result = run([], repo);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, `The Codex driver cannot load the project's skills: "review"; and ` +
+      "does not pre-approve the listed tools, which follow Codex's normal permissions, of: docs\n");
+    const { argv } = captured(launched);
+    assert.deepEqual(argv.filter((arg: string) => arg.startsWith("mcp_servers.")).slice(1), [
+      'mcp_servers.docs={command="docs-server",enabled=true}',
+      'mcp_servers.web={url="https://example.test/mcp",enabled=true}',
+    ]);
+    assert.deepEqual(state(), before);
+  } finally { writeFileSync(configFile, original); }
 });

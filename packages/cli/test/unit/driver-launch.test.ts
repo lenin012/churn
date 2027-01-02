@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -77,6 +77,85 @@ test("the only server override enables the project's Churn server", () => {
   const result = prepareCodexDriver(input(), { executable, problem: () => undefined, signedIn: () => true });
   const overrides = result.argv.filter((arg) => arg.startsWith("mcp_servers."));
   assert.deepEqual(overrides, ['mcp_servers.churn={command="/state/bin/churn",args=["driver-mcp","--repo","/repo"],enabled=true}']);
+});
+
+const ready = { executable, problem: () => undefined, signedIn: () => true };
+
+test("declared servers register for the Codex session under its normal permissions", () => {
+  const value = input();
+  value.config.accounts.owner!.mcpServers = { account: { command: "account-server", tools: ["read"] } };
+  const resources = { mcpServers: {
+    docs: { command: "docs-server", args: ["--flag", "a\"b\u007f"], env: { "A B": "c\nd" }, tools: ["search"] },
+    web: { url: "https://example.test/mcp", headers: { "X-Key": "v\"\u007f" }, tools: [] },
+    bare: { command: "bare-server", tools: [] },
+  } };
+  const plain = prepareCodexDriver(input(), ready);
+  assert.deepEqual(prepareCodexDriver({ ...input(), resources: {} }, ready).argv, plain.argv);
+  assert.equal(plain.notice, undefined);
+  const result = prepareCodexDriver({ ...value, resources }, ready);
+  assert.deepEqual(result.argv.filter((arg) => arg.startsWith("mcp_servers.")), [
+    'mcp_servers.churn={command="/state/bin/churn",args=["driver-mcp","--repo","/repo"],enabled=true}',
+    String.raw`mcp_servers.docs={command="docs-server",args=["--flag","a\"b\u007f"],env={"A B"="c\nd"},enabled=true}`,
+    String.raw`mcp_servers.web={url="https://example.test/mcp",http_headers={"X-Key"="v\"\u007f"},enabled=true}`,
+    'mcp_servers.bare={command="bare-server",enabled=true}',
+  ]);
+  assert.equal(result.notice,
+    "The Codex driver does not pre-approve the listed tools, which follow Codex's normal permissions, of: docs");
+});
+
+test("omitted skills give one notice without values", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-codex-notice-"));
+  try {
+    const notices: string[] = [];
+    const steps: string[] = [];
+    const deps = { ...ready, writeShim: () => { steps.push("shim"); }, chdir: () => {}, replace: () => {},
+      notice: (line: string) => { notices.push(line); steps.push("notice"); } };
+    const value = { ...input(), db: join(root, "project.sqlite") };
+    const resources = { skills: ["/private/skills/review", "/private/skills/two\nlines"],
+      mcpServers: { docs: { command: "secret-command", env: { KEY: "secret-value" }, tools: ["search"] } } };
+
+    assert.throws(() => launchCodexDriver({ ...value, resources, args: ["--bad"] }, deps), /passthrough/);
+    assert.throws(() => launchCodexDriver({ ...value, resources }, { ...deps, signedIn: () => false }), /sign-in/);
+    assert.deepEqual(notices, []);
+    launchCodexDriver({ ...value, resources: { mcpServers: {}, skills: [] } }, deps);
+    assert.deepEqual(notices, []);
+    steps.length = 0;
+
+    launchCodexDriver({ ...value, resources: { skills: resources.skills } }, deps);
+    assert.deepEqual(notices, [String.raw`The Codex driver cannot load the project's skills: "review", "two\nlines"`]);
+    assert.deepEqual(steps, ["notice", "shim"]);
+    notices.length = 0;
+
+    launchCodexDriver({ ...value, resources }, deps);
+    assert.deepEqual(notices, [
+      String.raw`The Codex driver cannot load the project's skills: "review", "two\nlines"; and ` +
+      "does not pre-approve the listed tools, which follow Codex's normal permissions, of: docs",
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a credential in a declaration reaches only the launch arguments", () => {
+  const root = mkdtempSync(join(tmpdir(), "churn-codex-credential-"));
+  try {
+    const sentinel = "sentinel-credential-7f3a";
+    const dbPath = join(root, "project.sqlite");
+    const notices: string[] = [];
+    let argv: string[] = [];
+    const resources = { skills: ["/skills/review"],
+      mcpServers: { web: { url: `https://user:${sentinel}@example.test/mcp`, tools: ["read"] } } };
+    launchCodexDriver({ ...input(), db: dbPath, resources }, { ...ready, writeShim: () => {}, chdir: () => {},
+      replace: (value) => { argv = value; }, notice: (line) => { notices.push(line); } });
+    assert.equal(argv.filter((arg) => arg.includes(sentinel)).length, 1);
+    assert.equal(notices.length, 1);
+    assert.ok(!notices[0]!.includes(sentinel));
+    const files = readdirSync(root);
+    assert.ok(files.includes("project.sqlite"));
+    for (const file of files) assert.ok(!readFileSync(join(root, file)).includes(sentinel), file);
+    const db = openDb(dbPath);
+    try {
+      assert.ok(!JSON.stringify(driverSessionsOf(db, "/repo")).includes(sentinel));
+    } finally { db.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("Codex instructions use a foreground wait and the absolute shim", () => {
