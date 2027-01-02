@@ -231,6 +231,7 @@ test("orders-48 the tools of a foreman whose wake has ended refuse every call an
   const tools = new Map<string, (id: string, params: object) => Promise<{ content: { text: string }[] }>>();
   process.env.CHURN_FOREMAN = JSON.stringify({
     state: l.paths.root, order: l.orderId, slug: "a", event: eventId, wakePid,
+    repo: orderById(l.db, l.orderId).repo, run: "run",
     roles: { implementer: { minutes: 1, checks: [] } }, attempts: 2, workers: 3, merge: true,
   });
   t.after(() => delete process.env.CHURN_FOREMAN);
@@ -241,6 +242,7 @@ test("orders-48 the tools of a foreman whose wake has ended refuse every call an
     ["merge", {}, /the merge starts when you stop/],
     ["add_task", { role: "implementer", brief: "# More" }, /added task 2/],
     ["start_attempt", { task: 2 }, /starts when you stop/],
+    ["feedback", { text: "WISH: a note" }, /feedback recorded/],
     ["block", { reason: "Stuck." }, /the work order is blocked/],
   ];
   assert.deepEqual([...tools.keys()].sort(), calls.map(([tool]) => tool).sort());
