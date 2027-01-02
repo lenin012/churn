@@ -12,7 +12,7 @@ export const topics: { topic: string; when: string }[] = [
   { topic: "reports", when: "what happened, what it cost, or a dashboard" },
   { topic: "skill-evaluation", when: "measuring whether a skill helps" },
   { topic: "driver-authority", when: "what the driver may do for the owner" },
-  { topic: "project", when: "this project's live configuration: roles, checks, lanes, protected paths and grant" },
+  { topic: "project", when: "this project's live configuration: roles, checks, lanes, protected paths, driver resources and grant" },
 ];
 
 const marks = [
@@ -175,6 +175,9 @@ export const pages: Record<string, string> = {
     "- `churn move-state` [owner's word]: move a project's records from the shared state folder to its own.",
     "- `churn driver <repo>`: a driver session in the main checkout. `--harness codex` picks Codex.",
     "- `churn console <repo>` [owner only]: the owner console, a Pi session.",
+    "",
+    "The user config can give one project's driver MCP servers and skills, under `factories[].driver`. The topic",
+    "`project` lists their names.",
   ),
 
   "worker-harness": page(

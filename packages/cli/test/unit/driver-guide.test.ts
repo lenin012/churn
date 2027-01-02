@@ -96,17 +96,24 @@ test("a large project stays within 80 lines and names every entry", () => {
   const checks = numbered(40, (n) => `check-${n}`);
   const lanes = numbered(30, (n) => `lane-${n}`);
   const paths = numbered(50, (n) => `dir-${n}/**`);
+  const servers = numbered(20, (n) => ({ name: `server-${n}`, tools: [`tool-${n}`] }));
+  const skills = numbered(20, (n) => `skill-${n}`);
   const page = projectPage(project({
     roles: Object.fromEntries(roles.map((name) => role(name))),
     checks: Object.fromEntries(checks.map((name) => [name, check("merge")])),
     lanes: Object.fromEntries(lanes.map((name) => [name, lane({ [`added-${name}`]: check("full") })])),
-    protectedPaths: paths,
+    protectedPaths: [...paths, "/etc/hidden"],
     layeredChecks: { enabled: true, fullEveryMerges: 7 },
   }, {
     release: { id: "r1", version: "v1.2.3" },
     harness: { harness: "codex", changedAt: "2027-01-01T00:00:00.000Z" },
     grant: { state: "active", expiresAt: "2099-01-01T00:00:00.000Z", actions: ["answer", "hand_in"] },
+    resources: { servers, skills },
   }, { homeCommit: "a".repeat(40) }));
+  for (const name of [...servers.map(({ name, tools }) => `${name} (${tools[0]})`), ...skills]) {
+    assert.ok(page.includes(name), name);
+  }
+  assert.match(page, /^Protected patterns not shown: 1$/m);
   assert.ok(page.split("\n").length <= 80, String(page.split("\n").length));
   for (const name of [...roles, ...checks, ...lanes, ...paths, ...lanes.map((entry) => `added-${entry}`)]) {
     assert.ok(page.includes(name), name);
@@ -129,6 +136,7 @@ test("each grant state, layered checks off and a runtime without a version show"
   assert.match(plain, /^Latest driver grant: none$/m);
   assert.match(plain, /^- implementer: claude-code, sonnet$/m);
   assert.match(plain, /^- fixed \(no level\)$/m);
+  assert.match(plain, /^Declared driver MCP servers .*not proof of what a harness loaded:\n- none declared\nDeclared driver skills:\n- none declared$/m);
   assert.match(projectPage(project({}, { release: { id: "r1" } })), /^Selected runtime: r1, no recorded version$/m);
   for (const state of ["active", "expired", "revoked"] as const) {
     const page = projectPage(project({}, {
@@ -150,7 +158,10 @@ test("unsafe names and hidden patterns are not printed, and unswitched roles are
     protectedPaths: [
       "docs/**", "!docs/free.md", "/etc/hidden", "~/hidden", "a/../hidden", "!/hidden", "hidden\nline", "hidden `x`",
     ],
-  }, {}, { unswitched: { implementer: "SECRET-RULE" } }));
+  }, { resources: { servers: [{ name: "docs", tools: [] }], skills: ["run this skill", "triage"] } },
+  { unswitched: { implementer: "SECRET-RULE" } }));
+  assert.match(page, /^- docs \(no tools listed\)$/m);
+  assert.match(page, /^Declared driver skills:\n- not shown\n- triage$/m);
   assert.match(page, /^- implementer: claude-code, not shown, effort high, cannot run on Codex$/m);
   assert.match(page, /^- planner: codex, not shown$/m);
   assert.match(page, /^- not shown \(no level\)$/m);

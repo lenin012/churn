@@ -166,6 +166,35 @@ accounts:
 
 **One limit on a work installation:** your own Claude settings files still load in the driver session. Churn pins the gateway address above them, but it does not search them for an `apiKeyHelper` or a `CLAUDE_CODE_USE_*`.
 
+### MCP servers and skills for one project's driver
+
+A project's entry under `factories:` can give that project's driver session MCP servers and skills of its own ([ADR 0156](adr/0156-declare-project-driver-servers-and-skills.md), proposed). Every name and value here is made up:
+
+```yaml
+factories:
+  - path: ~/code/your-repository
+    driver:
+      mcpServers:
+        example-docs:
+          url: https://mcp.example.invalid/mcp
+          tools: [search, read-page]
+        example-local:
+          command: example-mcp
+          args: [--read-only]
+          tools: []
+      skills:
+        - ~/example-skills/release-notes
+        - skills/triage   # from the folder of config.yaml
+```
+
+- **Servers** have the shape of an [account's servers](#mcp-servers-for-an-accounts-workers): the same transports and names, and `tools` is required. The name `churn` is reserved.
+- **Skills** are folders, each with a readable `SKILL.md`, and with a folder name of its own within the project. A path may be absolute, start with `~/`, or be relative to the folder of `config.yaml`.
+- **Who gets them:** only the driver session of this project, from its next launch. Not its workers, checks or owner console, and not another project. Churn installs and fetches nothing, and writes nothing to harness or repository settings. A checkout that declares these must have one entry.
+- **Values are plain text** in `config.yaml` and in the harness's process arguments, which other local processes can see. Churn does not expand `${NAME}`.
+- **Claude Code** gets the servers beside `churn`, an exact allow rule for each listed tool, and a copy of each skill, as `project:<folder name>`, in a plugin outside the checkout.
+- **Codex** gets the servers under its normal permissions: no tool is pre-approved. It cannot load the skills. At launch, one notice names the servers that list tools, and the skills that are left out. Use a server name that your Codex home does not already use, because Codex merges the two.
+- **A missing `SKILL.md` stops the whole config from loading,** so the commands of every project refuse until it is fixed.
+
 ### Without a side
 
 An installation without `side` works as before: a repository needs no registration, any account may run outside all trees, `pi` uses the sign-in in `~/.pi/agent`, and workers inherit the three variables. A successful command of yours prints one warning on stderr, which the dashboard shows too:
@@ -666,6 +695,8 @@ A config with one of these does not load. `churn factories --json` shows the mes
 | `/driver/env <variable> is not the owner's to set` | Remove the variable. |
 | `/driver/settings/<key> is not the owner's to set` | Remove the key. |
 | `/accounts/<name>/mcpServers/…` | Correct the field at that path: one transport, a `tools` list, and plain names. |
+| `/factories/<n>/driver/… (project "<path>") …` | Correct that field of that project's declaration: a server like an account's, not named `churn`, or a skill folder with a readable `SKILL.md` and a folder name of its own. |
+| `not valid YAML at line <l>, column <c> (<code>)` or `not valid YAML: an alias cannot be resolved` | Correct the file there, or the alias. The message does not quote the text. |
 
 `churn driver` refuses these before it starts Claude Code. It also gives the refusals above of a repository, a home and a work account's gateway.
 
@@ -677,6 +708,8 @@ A config with one of these does not load. `churn factories --json` shows the mes
 | `` `churn driver` does not take <flag> `` | Leave the flag out. It would change the model, prompt, settings, folder or sign-in, or start no interactive session. |
 | `` `churn driver` runs no claude subcommand "<word>": … `` | Write a value as `--flag=value`, and put a prompt after a second `--`. |
 | `` `churn driver <word>` is not a command yet; … `` | `start`, `stop` and `status` are reserved. For a folder of that name, write `./<word>`. |
+| `Two entries of factories: name the checkout <repo>. …` | One of them declares `driver`. Keep one entry for the checkout. |
+| `the driver skill "<name>" cannot be copied` or `the driver skills cannot be copied` | Remove dangling links, links to a parent folder and special files from the skill, and check that Churn's state folder can be written. |
 
 When onboarding refuses, follow the remedy that it prints. If Claude Code does not trust the repository, run the exact command that it prints, which may set the account's config folder. Accept the trust question, exit, then run the onboarding command that it printed.
 

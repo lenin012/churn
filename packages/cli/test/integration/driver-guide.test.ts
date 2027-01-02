@@ -137,6 +137,34 @@ test("a project that cannot be read gives a fixed diagnostic without paths", () 
   refusedProject(message);
   config(`  - path: ${repo}\n`, `trees:\n  - { path: ${root}, accounts: [work] }\n`);
   refusedProject(message);
+  const invalid = { mcpServers: { docs: { url: "https://SECRET-URL.invalid", tools: "SECRET-TOOLS" } } };
+  config(`  - path: ${repo}\n    driver: ${JSON.stringify(invalid)}\n`);
+  refusedProject(message);
+});
+
+test("the project page names this project's driver resources and nothing else of them", () => {
+  const skill = (name: string) => {
+    const folder = join(root, "SECRET-FOLDER", name);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "SKILL.md"), "SECRET-SKILL-TEXT\n");
+    return folder;
+  };
+  const mine = {
+    mcpServers: {
+      "my-web": { url: "https://SECRET-URL.invalid", headers: { "X-SECRET-HEADER": "SECRET-VALUE" }, tools: ["search"] },
+      "my-local": { command: "SECRET-COMMAND", args: ["SECRET-ARG"], env: { SECRET_NAME: "SECRET-ENV" }, tools: [] },
+    },
+    skills: [skill("my-skill")],
+  };
+  const theirs = { mcpServers: { "their-server": { command: "true", tools: ["their-tool"] } }, skills: [skill("their-skill")] };
+  config(`  - path: ${repo}\n    driver: ${JSON.stringify(mine)}\n` +
+    `  - path: ${outside}\n    driver: ${JSON.stringify(theirs)}\n`);
+  const page = projectGuide();
+  assert.match(page, /^- my-web \(search\)\n- my-local \(no tools listed\)\nDeclared driver skills:\n- my-skill$/m);
+  assert.ok(!page.includes("SECRET"), page);
+  assert.ok(!page.includes(root), page);
+  assert.ok(!page.includes("their"), page);
+  register();
 });
 
 test("the project page shows the live definition and creates no database", async () => {
