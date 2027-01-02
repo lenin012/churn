@@ -322,6 +322,7 @@ async function main() {
     ? first as "issue" | "revoke"
     : undefined;
   if (grantAction) assertOwnerSwitches(`churn driver-grant ${grantAction}`);
+  const carriedBy = process.env.CHURN_DRIVER === undefined ? undefined : "driver";
   if (releaseRoute?.kind === "cut") assertCutOwner();
   // The dashboard serves until it is stopped, and a full check is long and takes the guard again only for each of its
   // writes: neither may keep a switch waiting. An update is the switch.
@@ -397,10 +398,11 @@ async function main() {
     await curateBacklogImport(positionals[3]!, values.file);
   } else if (command === "curate" && first === "new" && values["text-file"]) {
     const { repo, external, key } = values;
-    await curateNew({ textFile: values["text-file"], repo, external, assumeDefaults: values["assume-defaults"], key });
+    const assumeDefaults = values["assume-defaults"];
+    await curateNew({ textFile: values["text-file"], repo, external, assumeDefaults, key, carriedBy });
   } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
     const { repo, key } = values;
-    await curateAnswer(second, values["text-file"], { repo, ifCurrent: values["if-current"], key });
+    await curateAnswer(second, values["text-file"], { repo, ifCurrent: values["if-current"], key, carriedBy });
   } else if (command === "curate" && first === "hand-in" && second) {
     const { repo, key, lane } = values;
     await curateHandIn(second, { repo, ifCurrent: values["if-current"], key, lane });

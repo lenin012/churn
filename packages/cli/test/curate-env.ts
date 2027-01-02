@@ -70,6 +70,16 @@ export const curateNew = (script: object, ...args: string[]) => {
   return churn(["curate", "new", "--text-file", file, ...args]);
 };
 
+/** Runs one synchronous command as a driver session's shell would, with its mark. */
+export function marked<T>(run: () => T): T {
+  process.env.CHURN_DRIVER = "1";
+  try {
+    return run();
+  } finally {
+    delete process.env.CHURN_DRIVER;
+  }
+}
+
 export function submit(script: object, ...args: string[]): string {
   const result = curateNew(script, ...args);
   assert.equal(result.status, 0, result.stderr);

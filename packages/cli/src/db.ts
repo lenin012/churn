@@ -76,8 +76,9 @@ export {
   setWorkerHarness, type WorkerHarness, workerHarness,
 } from "./db/repository-records.ts";
 export {
-  addAnswer, createRequest, type DelegatedAnswer, failRequest, finishRequest, hasRequest, laneDefinitionOf, refreshDraft,
-  type Request, requestById, requestEntries, requestRevision, type RequestRow, requestRows, setRunner,
+  addAnswer, type Carrier, createRequest, type DelegatedAnswer, failRequest, finishRequest, hasRequest,
+  laneDefinitionOf, refreshDraft, type Request, requestById, requestEntries, requestRevision, type RequestRow,
+  requestRows, setRunner,
   storeTakenDefaults, takenDefaults, discardRequest, clearRunner,
 } from "./db/requests.ts";
 export {

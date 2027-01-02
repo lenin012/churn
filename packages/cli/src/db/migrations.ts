@@ -815,4 +815,6 @@ export const migrations = [
    );`,
   // What a committed driver action still has to start or end; NULL once nothing is left (ADR 0145).
   `ALTER TABLE operations ADD COLUMN follow_up TEXT;`,
+  // Who passed on the owner's words of a request (ADR 0157). NULL is unmarked or not recorded; nothing is backfilled.
+  `ALTER TABLE requests ADD COLUMN carried_by TEXT CHECK (carried_by IN ('driver'));`,
 ];

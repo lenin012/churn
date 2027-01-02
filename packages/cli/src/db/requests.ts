@@ -21,6 +21,9 @@ export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
   });
 }
 
+/** Who passed on words that a record holds as the owner's, where it was not the owner's own terminal (ADR 0157). */
+export type Carrier = "driver";
+
 export interface Request {
   requestId: string;
   repo: string;
@@ -39,6 +42,8 @@ export interface RequestRow extends Request {
   runnerPid: number;
   createdAt: string;
   updatedAt: string;
+  /** Set when the request was made from a marked shell. */
+  carriedBy?: Carrier;
   entries: { kind: "questions" | "answer" | "order" | "feature"; at: string; [field: string]: unknown }[];
   /** The work orders of a handed-in or discarded request. Set only when asked for. */
   orderIds?: string[];
@@ -48,16 +53,17 @@ export interface RequestRow extends Request {
 export function createRequest(
   db: Db,
   request: { repo: string; text: string; origin?: Request["origin"]; assumeDefaults?: boolean; requestId?: string;
-    backlogSource?: Request["backlogSource"] },
+    backlogSource?: Request["backlogSource"]; carriedBy?: Carrier },
 ): string {
   const requestId = request.requestId ?? randomUUID();
   const at = now();
   db.prepare(
-    `INSERT INTO requests (request_id, repo, text, origin, assume_defaults, backlog_source, state, runner_pid, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+    `INSERT INTO requests (request_id, repo, text, origin, assume_defaults, backlog_source, carried_by, state, runner_pid,
+     created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
   ).run(
     requestId, request.repo, request.text, request.origin ?? "owner", request.assumeDefaults ? 1 : 0,
-    request.backlogSource ? JSON.stringify(request.backlogSource) : null, process.pid, at, at,
+    request.backlogSource ? JSON.stringify(request.backlogSource) : null, request.carriedBy ?? null, process.pid, at, at,
   );
   return requestId;
 }
@@ -105,7 +111,9 @@ export interface DelegatedAnswer {
  * Stores an answer, the owner's unless `delegated` says whose, and makes the request running again with this process as
  * its runner.
  */
-export function addAnswer(db: Db, requestId: string, text: string, delegated?: DelegatedAnswer) {
+export function addAnswer(
+  db: Db, requestId: string, text: string, delegated?: DelegatedAnswer, carriedBy?: Carrier,
+) {
   transaction(db, () => {
     const { state } = requestById(db, requestId);
     if (state !== "asked" && state !== "drafted" && state !== "failed") throw new Error(`request ${requestId} is ${state}`);
@@ -115,7 +123,7 @@ export function addAnswer(db: Db, requestId: string, text: string, delegated?: D
        WHERE request_id = ?`,
     ).run(process.pid, at, requestId);
     db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'answer', ?, ?)").run(
-      requestId, JSON.stringify({ text, delegated }), at);
+      requestId, JSON.stringify({ text, delegated, carriedBy }), at);
   });
 }
 
@@ -238,14 +246,16 @@ export function requestRevision({ repo, requestId, state, reason, updatedAt, ent
 export function requestRows(db: Db, { orderIds = false } = {}): RequestRow[] {
   const requests = db.prepare(
     `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults, reason, lane,
-     runner_pid AS runnerPid, created_at AS createdAt, updated_at AS updatedAt, backlog_source AS backlogSource
+     runner_pid AS runnerPid, created_at AS createdAt, updated_at AS updatedAt, backlog_source AS backlogSource,
+     carried_by AS carriedBy
      FROM requests ORDER BY created_at DESC, rowid DESC`,
   );
   // One transaction, so that a state and its entries agree.
   return transaction(db, () =>
-    requests.all().map(({ backlogSource, ...request }) => ({
+    requests.all().map(({ backlogSource, carriedBy, ...request }) => ({
       ...(request as unknown as Omit<RequestRow, "entries">),
       ...(backlogSource !== null && { backlogSource: JSON.parse(backlogSource as string) }),
+      ...(carriedBy !== null && { carriedBy: carriedBy as Carrier }),
       assumeDefaults: Boolean(request.assumeDefaults),
       entries: requestEntries(db, request.requestId as string),
       ...(orderIds && (request.state === "handed_in" || request.state === "discarded") &&

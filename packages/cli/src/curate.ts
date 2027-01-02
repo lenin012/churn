@@ -10,7 +10,7 @@ import { findBacklogEntry, parseBacklog, readBacklogSnapshot, validateBacklogPat
 import { mergeTaken } from "./curator-defaults.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
-  addAnswer, alive, createRequest, type Db, type DelegatedAnswer, discardRequest, type DraftFeature, type DraftOrder,
+  addAnswer, alive, type Carrier, createRequest, type Db, type DelegatedAnswer, discardRequest, type DraftFeature, type DraftOrder,
   failRequest,
   addPiRun, finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, ordersInLane, type Provenance, refreshDraft,
   requestById, requestEntries, requestRevision, type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner,
@@ -77,7 +77,9 @@ export function failKilled(db: Db, of?: string) {
 }
 
 export async function curateNew(
-  options: { textFile: string; repo?: string; external?: boolean; assumeDefaults?: boolean; key?: string },
+  options: {
+    textFile: string; repo?: string; external?: boolean; assumeDefaults?: boolean; key?: string; carriedBy?: Carrier;
+  },
 ): Promise<void> {
   let repo = mainCheckout(options.repo ?? process.cwd());
   // With a side, a repeated key is judged by the repository of the request it made, and prints from that database.
@@ -102,9 +104,9 @@ export async function curateNew(
   const paths = saved ?? pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
   const origin = options.external ? "external" : "owner";
-  const { assumeDefaults } = options;
+  const { assumeDefaults, carriedBy } = options;
   const { result, repeated } = once(db, "curate new", options.key, () => (
-    { request: createRequest(db, { repo, text, origin, assumeDefaults }) }
+    { request: createRequest(db, { repo, text, origin, assumeDefaults, carriedBy }) }
   ));
   console.log(JSON.stringify(result));
   if (!repeated) startRun(paths, db, result.request);
@@ -164,10 +166,22 @@ export function assertGuard(db: Db, requestId: string, { repo, ifCurrent }: Guar
   }
 }
 
+/** A new public name is the owner's to type, so a marked shell may answer no part of a batch that asks for one. */
+function assertMayCarry(db: Db, requestId: string) {
+  if (requestById(db, requestId).state !== "asked") return;
+  const newest = requestEntries(db, requestId).at(-1);
+  if (newest?.kind !== "questions") return;
+  if (!(newest.questions as Questions["questions"]).some((question) => question.kind === "public_name")) return;
+  throw new Error(
+    `request ${requestId} asks a public_name question: answer it in a terminal of your own (CHURN_DRIVER is set). ` +
+      "Nothing was recorded",
+  );
+}
+
 export async function curateAnswer(
   requestId: string,
   textFile: string,
-  { key, ...guard }: Guard & { key?: string } = {},
+  { key, carriedBy, ...guard }: Guard & { key?: string; carriedBy?: Carrier } = {},
 ): Promise<void> {
   if (guard.repo !== undefined) guard.repo = mainCheckout(guard.repo);
   const guarded = guard.repo !== undefined || guard.ifCurrent !== undefined;
@@ -185,7 +199,8 @@ export async function curateAnswer(
   const authority = await replyAuthority(db, requestId);
   const { result, repeated } = once(db, "curate answer", key, () => {
     assertGuard(db, requestId, guard);
-    addAnswer(db, requestId, text);
+    if (carriedBy) assertMayCarry(db, requestId);
+    addAnswer(db, requestId, text, undefined, carriedBy);
     releaseEnded(db, requestId, authority);
     return { request: requestId };
   });
@@ -196,8 +211,13 @@ export async function curateAnswer(
 
 const delegatedOf = (entry: RequestRow["entries"][number]) => entry.delegated as DelegatedAnswer | undefined;
 
-function answerIntro(delegated: DelegatedAnswer | undefined): string {
-  if (!delegated) return "The owner answered:";
+function answerIntro(entry: RequestRow["entries"][number]): string {
+  const delegated = delegatedOf(entry);
+  if (!delegated) {
+    return entry.carriedBy
+      ? "The driver carried this answer, and the records do not show who typed it. Take it as the owner's:"
+      : "The owner answered:";
+  }
   if (delegated.retry) return "Started again under the owner's grant, not by the owner:";
   return delegated.confirmationId
     ? "Written by the assistant and confirmed by the owner:"
@@ -244,7 +264,7 @@ function promptFor(
   return [
     ...request,
     ...(grant ? [approved(grant)] : []),
-    ...unanswered.map((entry) => `${answerIntro(delegatedOf(entry))}\n\n${entry.text}`),
+    ...unanswered.map((entry) => `${answerIntro(entry)}\n\n${entry.text}`),
   ].join("\n\n");
 }
 
@@ -358,11 +378,12 @@ const section = (heading: string, value: unknown) => `## ${heading}\n\n${JSON.st
 
 /**
  * What was settled: the draft's `decided`, then the questions and answers as they were stored, each under who answered.
- * The curator does not say whose answer a `decided` entry rests on, so with a delegated answer it is not called the
- * owner's.
+ * The curator does not say whose answer a `decided` entry rests on, so with a delegated or carried answer it is not
+ * called the owner's.
  */
 function decisionsOf(decided: OrderDraft["decided"], entries: RequestRow["entries"]): string[] {
   const owner: string[] = [];
+  const carried: string[] = [];
   const granted: string[] = [];
   const confirmed: string[] = [];
   // Questions go with the answer that follows them.
@@ -371,7 +392,7 @@ function decisionsOf(decided: OrderDraft["decided"], entries: RequestRow["entrie
     // A retry decided nothing.
     if (entry.kind === "answer" && !delegatedOf(entry)?.retry) {
       const delegated = delegatedOf(entry);
-      const answered = !delegated ? owner : delegated.confirmationId ? confirmed : granted;
+      const answered = !delegated ? (entry.carriedBy ? carried : owner) : delegated.confirmationId ? confirmed : granted;
       answered.push(...asked, entry.text as string);
       asked = [];
     } else if (entry.kind === "questions") {
@@ -381,18 +402,22 @@ function decisionsOf(decided: OrderDraft["decided"], entries: RequestRow["entrie
   }
   owner.push(...asked);
   const summary = decided.length ? [JSON.stringify(decided, null, 2)] : [];
-  const mixed = granted.length + confirmed.length > 0;
+  const delegatedAny = granted.length + confirmed.length > 0;
+  const mixed = delegatedAny || carried.length > 0;
   if (!mixed) owner.unshift(...summary);
   const under = (heading: string, note: string, parts: string[]) =>
     parts.length ? [[`## ${heading}`, note, ...parts].join("\n\n")] : [];
   const follow = "Follow them; do not reopen them.";
   return [
     ...under("The owner's decisions", follow, owner),
+    ...under("Carried by the driver", `The records do not show who typed these answers. ${follow}`, carried),
     ...under("Decided under the owner's grant", `The owner did not make these decisions. ${follow}`, granted),
     ...under("Written by the assistant and confirmed by the owner", follow, confirmed),
     ...under(
       "The curator's summary of the answers",
-      "Not all of these answers are the owner's own; the headings above say which.",
+      delegatedAny
+        ? "Not all of these answers are the owner's own; the headings above say which."
+        : "The headings above say how each answer came.",
       mixed ? summary : [],
     ),
   ];
@@ -710,7 +735,11 @@ export function fullRequest(
 }
 
 export function detailRequest(row: RequestRow) {
-  return { ...fullRequest(row), ...(row.backlogSource && { backlogSource: row.backlogSource }) };
+  return {
+    ...fullRequest(row),
+    ...(row.backlogSource && { backlogSource: row.backlogSource }),
+    ...(row.carriedBy && { carriedBy: row.carriedBy }),
+  };
 }
 
 /** A finished request says little more, so that a long history stays a short answer. */

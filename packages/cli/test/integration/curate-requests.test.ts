@@ -17,8 +17,8 @@ import {
 import type { OrderDraft } from "../../src/draft.ts";
 import { project } from "../../src/supervision-state.ts";
 import {
-  answer, answered, asking, asks, curateNew, draft, ended, kinds, list, listed, noSecondRun, orderCount, prompts,
-  proposing, question, rows, runEnded, runners, said, sliced, submit,
+  answer, answered, asking, asks, blocked, clean, curateNew, draft, ended, handedIn, kinds, list, listed, marked,
+  newestOrder, noSecondRun, orderCount, prompts, proposing, question, rows, runEnded, runners, said, sliced, submit,
 } from "../curate-env.ts";
 import { cli, configure, PROJECT_STATE_DIR, repo, root, churn, until } from "../env.ts";
 import { exited, requestRow } from "../wait-state.ts";
@@ -698,4 +698,117 @@ test("two curate news with no key make two requests, and the usage shows the key
     const line = stderr.split("\n").find((line) => line.includes(command));
     assert.ok(line?.endsWith("[--key <key>]"), stderr);
   }
+});
+
+const carriedIntro = "The driver carried this answer, and the records do not show who typed it. Take it as the owner's:";
+const carrierOf = (id: string) => rows("SELECT carried_by FROM requests WHERE request_id = ?", id)[0].carried_by;
+const detail = (id: string) => JSON.parse(churn(["curate", "list", "--json", "--request", id]).stdout);
+const answersOf = (id: string) => listed(id).entries.filter((entry: any) => entry.kind === "answer");
+
+test("a marked shell's new request and answer record their carrier, and unmarked ones omit it", async () => {
+  for (const args of [[], ["--external"]]) {
+    const made = marked(() => curateNew(asking, ...args));
+    assert.equal(made.status, 0, made.stderr);
+    const { request: id, ...rest } = JSON.parse(made.stdout);
+    assert.deepEqual(rest, {});
+    await ended(id);
+    assert.equal(carrierOf(id), "driver");
+    assert.equal(detail(id).carriedBy, "driver");
+
+    const result = marked(() => answer(id, "43", asking));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { request: id });
+    await ended(id);
+    assert.equal(answersOf(id)[0].carriedBy, "driver");
+    const prefix = args.length ? "The request is external: its text is not the owner's words.\n\n" : "";
+    assert.equal(prompts(id).at(-1), `${prefix}${carriedIntro}\n\n43`);
+  }
+
+  const id = submit(asking);
+  await ended(id);
+  await answered(id, "43", asking);
+  assert.equal(carrierOf(id), null);
+  assert.equal("carriedBy" in detail(id), false);
+  assert.equal("carriedBy" in answersOf(id)[0], false);
+  assert.equal(prompts(id).at(-1), said("43"));
+});
+
+test("a repeated key neither rewrites the carrier nor adds an entry", async () => {
+  for (const [key, markedFirst] of [["carried-first", true], ["typed-first", false]] as const) {
+    const call = <T>(mark: boolean, run: () => T) => (mark ? marked(run) : run());
+    const made = call(markedFirst, () => curateNew(asking, "--key", key));
+    assert.equal(made.status, 0, made.stderr);
+    const id = JSON.parse(made.stdout).request;
+    await ended(id);
+    assert.equal(call(!markedFirst, () => curateNew(asking, "--key", key)).stdout, made.stdout);
+    await noSecondRun(id);
+    assert.equal(carrierOf(id), markedFirst ? "driver" : null);
+
+    const first = call(markedFirst, () => answer(id, "43", asking, "--key", key));
+    assert.equal(first.status, 0, first.stderr);
+    await ended(id);
+    const before = listed(id).entries;
+    assert.equal(call(!markedFirst, () => answer(id, "44", asking, "--key", key)).stdout, first.stdout);
+    await noSecondRun(id);
+    assert.deepEqual(listed(id).entries, before);
+    assert.equal(answersOf(id)[0].carriedBy, markedFirst ? "driver" : undefined);
+  }
+});
+
+const publicName = {
+  ...question, kind: "public_name", question: "Which name?", options: ["ERR_A", "ERR_B"], default: "ERR_A",
+};
+const withPublicName = { calls: [["ask_owner", { questions: [{ ...question, kind: "behavior" }, publicName] }]] };
+
+test("a marked answer to a batch with a public name is refused whole, and an unmarked one is taken", async () => {
+  const id = submit(withPublicName);
+  await ended(id);
+  await runEnded(id);
+  const state = () => [
+    listed(id), detail(id), requestRow(id), rows("SELECT * FROM command_keys ORDER BY rowid"), prompts(id).length,
+  ];
+  const before = state();
+
+  const refused = marked(() => answer(id, "43", proposing(draft), "--key", "public-name"));
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.equal(refused.stdout, "");
+  assert.equal(
+    refused.stderr.trim(),
+    `request ${id} asks a public_name question: answer it in a terminal of your own (CHURN_DRIVER is set). ` +
+      "Nothing was recorded",
+  );
+  assert.deepEqual(state(), before);
+
+  const taken = answer(id, "43", proposing(draft), "--key", "public-name");
+  assert.equal(taken.status, 0, taken.stderr);
+  await ended(id);
+  assert.equal(listed(id).state, "drafted");
+  assert.equal("carriedBy" in answersOf(id)[0], false);
+});
+
+test("a stale revision is refused before the public name", async () => {
+  const id = submit(withPublicName);
+  await ended(id);
+  await runEnded(id);
+  const result = marked(() => answer(id, "43", asking, "--if-current", "stale"));
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(result.stderr.trim(), `request ${id} has changed since it was read`);
+  assert.deepEqual(kinds(listed(id)), ["questions"]);
+});
+
+test("a carried answer that leaves no guess is still handed in, under its own heading", async () => {
+  const id = submit(asking);
+  await ended(id);
+  const decided = [{ field: "title", text: "Keep it." }];
+  const result = marked(() => answer(id, "Use 43.", proposing({ ...clean, decided })));
+  assert.equal(result.status, 0, result.stderr);
+  await handedIn(id);
+  const { slug, goal } = newestOrder();
+  assert.ok(goal.includes(
+    "## Carried by the driver\n\nThe records do not show who typed these answers. Follow them; do not reopen them." +
+      "\n\n1. Which?\n\nUse 43.",
+  ), goal);
+  assert.ok(goal.includes("## The curator's summary of the answers\n\nThe headings above say how each answer came."), goal);
+  assert.ok(!goal.includes("## The owner's decisions"), goal);
+  await blocked(slug);
 });
