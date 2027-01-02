@@ -334,6 +334,7 @@ export async function curateRun(requestId: string): Promise<void> {
         () => currentAuthority(repo, definition));
       try {
         result = await runCurator(role, definition.curator, run, {
+          runId,
           command: process.env.CHURN_PI,
           spend,
           record: (use) => addPiRun(db, { ...use, runId, kind: "curator", requestId }),

@@ -122,6 +122,7 @@ test("nothing planted or hidden reaches the curator's model", { skip: withoutPi,
           ["read", { path: outside }],
           // Matches ignored.txt and denied.txt, and nothing else.
           ["grep", { pattern: "zqcanary-", glob: "*ed.txt" }],
+          ["feedback", { text: "WISH: qzfeedback-of-the-first-run" }],
         ]
       : [["ask_owner", { questions: [question] }]];
   const run = (prompt: string, answers: string[]) =>
@@ -130,19 +131,23 @@ test("nothing planted or hidden reaches the curator's model", { skip: withoutPi,
 
   await assert.rejects(run("Request from the owner:\n\nChange the thing.", []), /ended without a draft or a question/);
   const results = messages().filter((m) => m.role === "tool").map((m) => JSON.stringify(m.content));
-  assert.equal(results.length, 4);
+  assert.equal(results.length, 5);
+  assert.match(results[4]!, /feedback recorded/);
   // Our refusals and our words for no match; pi's own tools would answer otherwise.
   assert.match(results[0]!, /ignored\.txt is ignored by git/);
   assert.match(results[1]!, /denied\.txt is denied by the rule Read\(denied\.txt\)/);
   assert.match(results[2]!, /outside\.txt is outside the repository/);
   assert.match(results[3]!, /no matches/);
 
+  const firstRun = model.bodies.length;
   assert.deepEqual(await run("The owner answered:\n\nThis.", ["This."]), { kind: "questions", questions: [question] });
+  assert.ok(model.bodies.length > firstRun);
+  assert.deepEqual(model.bodies.slice(firstRun).filter((body) => body.includes("qzfeedback")), []);
   assert.match(JSON.stringify(messages()), /Request from the owner:\\n\\nChange the thing\./);
 
   assert.deepEqual(found(), []);
   for (const body of model.bodies) {
     const names = JSON.parse(body).tools.map((t: { function: { name: string } }) => t.function.name);
-    assert.deepEqual(names.sort(), ["ask_owner", "find", "grep", "ls", "propose_feature", "propose_order", "read"]);
+    assert.deepEqual(names.sort(), ["ask_owner", "feedback", "find", "grep", "ls", "propose_feature", "propose_order", "read"]);
   }
 });

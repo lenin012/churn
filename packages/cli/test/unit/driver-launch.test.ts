@@ -192,12 +192,12 @@ test("Codex launch records a project observation after validation and before han
           steps.push("replace");
           const records = driverSessionsOf(db, "/repo");
           assert.equal(records.length, steps.length === 3 ? 1 : 2);
-          const record = records[records.length - 1]!;
+          // By id: two launches of one millisecond are listed in the order of their random ids.
+          const record = records.find(({ sessionId }) => sessionId === JSON.parse(env.CHURN_LAUNCH!).id)!;
           assert.equal(record.harness, "codex");
           assert.equal(record.repo, "/repo");
           assert.equal(record.transcriptPath, null);
           assert.match(record.sessionId, /^churn-launch-/);
-          assert.equal(record.sessionId, JSON.parse(env.CHURN_LAUNCH!).id);
           assert.ok(Date.parse(record.startedAt) >= before && Date.parse(record.startedAt) <= Date.now());
         },
       };

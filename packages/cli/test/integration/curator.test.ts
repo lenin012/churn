@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +9,7 @@ import type { CuratorRules, Role } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
 import { runCurator } from "../../src/curator-pi.ts";
 import curator, { type CuratorContext } from "../../src/curator.ts";
+import { feedbackNotesOf, openDb } from "../../src/db.ts";
 import type { FeatureDraft, OrderDraft } from "../../src/draft.ts";
 import { glob, reader } from "../../src/reader.ts";
 
@@ -148,17 +149,90 @@ let runs = 0;
 /** The tools of one run, and what it wrote. */
 function run(more: Partial<CuratorContext> = {}) {
   const context: CuratorContext = {
+    state: join(temp, "feedback"), project: app, requestId: "r1", run: `run-${runs + 1}`, runPid: process.pid,
     repo: app, result: join(temp, `result-${++runs}.json`), deny: ["Read(*.key)"],
     mustAsk: [], publicNames: ["ERR_[A-Z]+"], answers: "", ...more,
   };
   process.env.CHURN_CURATOR = JSON.stringify(context);
   const tools: Record<string, (args: object) => Promise<string>> = {};
+  let filter: Parameters<Parameters<typeof curator>[0]["on"]>[1];
   curator({
     registerTool: ({ name, execute }) => (tools[name] = async (args) => (await execute("c", args)).content[0]!.text),
+    on: (_event, handler) => void (filter = handler),
   });
   const written = () => (existsSync(context.result) ? JSON.parse(readFileSync(context.result, "utf8")) : undefined);
-  return { call: (name: string, args: object = {}) => tools[name]!(args), written };
+  return { call: (name: string, args: object = {}) => tools[name]!(args), written, filter: filter! };
 }
+
+/** The curator's stored notes, as this file's direct runs leave them. */
+function notes() {
+  const db = openDb(statePaths({ CHURN_STATE_DIR: join(temp, "feedback") }).db);
+  try {
+    return feedbackNotesOf(db, app);
+  } finally {
+    db.close();
+  }
+}
+
+test("feedback replaces this run's note and ends nothing", async () => {
+  const { call, written } = run({ run: "replaced" });
+  assert.equal(await call("feedback", { text: "WISH: first-note" }), "feedback recorded");
+  assert.equal(await call("feedback", { text: "WISH: second-note" }), "feedback recorded");
+  assert.equal(written(), undefined);
+  assert.deepEqual(
+    notes().filter(({ runId }) => runId === "replaced").map(({ role, requestId, note }) => [role, requestId, note]),
+    [["curator", "r1", "WISH: second-note"]],
+  );
+
+  await call("propose_order", order);
+  assert.deepEqual(written(), { kind: "order", order });
+});
+
+test("feedback of an ended run writes nothing", async () => {
+  const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+  const { call } = run({ run: "ended", runPid: ended });
+  await assert.rejects(call("feedback", { text: "WISH: late" }), /the run that started this has ended/);
+  assert.deepEqual(notes().filter(({ runId }) => runId === "ended"), []);
+});
+
+test("feedback without a recognized value keeps the earlier note", async () => {
+  const { call } = run({ run: "kept" });
+  await call("feedback", { text: "WISH: kept-note" });
+  await assert.rejects(call("feedback", { text: "no label" }), /no feedback was recorded/);
+  assert.deepEqual(notes().filter(({ runId }) => runId === "kept").map(({ note }) => note), ["WISH: kept-note"]);
+});
+
+test("an earlier run's feedback is taken out of the context", () => {
+  const { filter } = run();
+  const said = (text: string) => ({ type: "text", text });
+  const toolCall = (name: string) => ({ type: "toolCall", name });
+  const result = (toolName: string) => ({ role: "toolResult", toolName, content: [said(toolName)] });
+  const assistant = (...content: { type: string; name?: string; text?: string }[]) => ({ role: "assistant", content });
+  const earlier = [
+    { role: "user", content: "first" },
+    assistant(toolCall("feedback")),
+    result("feedback"),
+    assistant({ type: "thinking" }, toolCall("feedback")),
+    result("feedback"),
+    assistant(said("noted"), toolCall("feedback")),
+    result("feedback"),
+    assistant(toolCall("feedback"), toolCall("read")),
+    result("feedback"),
+    result("read"),
+  ];
+  const current = [{ role: "user", content: "second" }, assistant(toolCall("feedback")), result("feedback")];
+
+  assert.deepEqual(filter({ messages: [...earlier, ...current] }), {
+    messages: [
+      { role: "user", content: "first" },
+      assistant(said("noted")),
+      assistant(toolCall("read")),
+      result("read"),
+      ...current,
+    ],
+  });
+  assert.equal(filter({ messages: current }), undefined);
+});
 
 const order: OrderDraft = {
   title: "Change the answer",
@@ -269,7 +343,7 @@ const args = process.argv.slice(2);
 const tools = {};
 const results = [];
 const extension = await import(args[args.indexOf("-e") + 1]);
-extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
+extension.default({ registerTool: (tool) => (tools[tool.name] = tool), on: () => {} });
 for (const [name, params] of script.calls ?? []) {
   try {
     results.push((await tools[name].execute("c", params)).content[0].text);
@@ -320,7 +394,7 @@ test("pi gets what the role declares, and nothing of the caller's", async () => 
   assert.deepEqual(seen.args, [
     "--mode", "json", "-p",
     "--no-extensions", "-e", fileURLToPath(new URL("../../src/curator.ts", import.meta.url)),
-    "--no-builtin-tools", "--tools", "read,grep,find,ls,propose_order,propose_feature,ask_owner",
+    "--no-builtin-tools", "--tools", "read,grep,find,ls,propose_order,propose_feature,ask_owner,feedback",
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
     "--offline",
     "--system-prompt", "Curate.",

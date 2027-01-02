@@ -12,7 +12,7 @@ import { isolation, type PiAccess, type PiUse, type Spend, spawnPi, withAgentDir
 import { reader } from "./reader.ts";
 
 const LIMIT_MS = 5 * 60_000;
-const TOOLS = ["read", "grep", "find", "ls", "propose_order", "propose_feature", "ask_owner"];
+const TOOLS = ["read", "grep", "find", "ls", "propose_order", "propose_feature", "ask_owner", "feedback"];
 
 const extension = fileURLToPath(new URL("./curator.ts", import.meta.url));
 
@@ -54,7 +54,8 @@ export async function runCurator(
     /** Only for a request that takes defaults. */
     defaults?: CuratorContext["defaults"];
   } & PiAccess,
-  { command, limitMs = LIMIT_MS, spend, record }: {
+  { command, limitMs = LIMIT_MS, spend, record, runId = randomUUID() }: {
+    runId?: string;
     command?: string;
     limitMs?: number;
     spend?: Spend;
@@ -69,6 +70,11 @@ export async function runCurator(
   const sessionDir = run.paths.request(run.id);
   const runs = join(sessionDir, "runs");
   const context: CuratorContext = {
+    state: run.paths.root,
+    project: run.repo,
+    requestId: run.id,
+    run: runId,
+    runPid: process.pid,
     repo,
     result: join(runs, `${randomUUID()}.result.json`),
     deny: role.permissions.deny,

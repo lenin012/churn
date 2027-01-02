@@ -1,7 +1,9 @@
 // The pi extension of the curator: its only tools (ADR 0032). It takes what it needs from CHURN_CURATOR.
 import { realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { statePaths } from "@churn/journal";
 import { mergeTaken, splitQuestions, takenLines, withDefaults, withRevisions } from "./curator-defaults.ts";
+import { feedbackUse, openDb, putRunNote } from "./db.ts";
 import {
   type DefinitionFacts, featureDraft, groundFeature, groundOrder, orderDraft, questions, type FeatureDraft,
   type OrderDraft, type Questions, type Rules, type TakenDefault, withLane, withLaneDefinition,
@@ -9,6 +11,12 @@ import {
 import { glob, reader } from "./reader.ts";
 
 export interface CuratorContext {
+  /** Where feedback is stored: the state directory, the project as recorded, the request and this run (ADR 0158). */
+  state: string;
+  project: string;
+  requestId: string;
+  run: string;
+  runPid: number;
   repo: string;
   /** The file the result is written to. */
   result: string;
@@ -47,6 +55,13 @@ interface Pi {
       params: any,
     ): Promise<{ content: { type: "text"; text: string }[]; details: object; terminate?: boolean }>;
   }): void;
+  on(event: "context", handler: (event: { messages: Message[] }) => { messages: Message[] } | undefined): void;
+}
+
+export interface Message {
+  role: string;
+  content: string | { type: string; name?: string; text?: string }[];
+  toolName?: string;
 }
 
 const MAX_LINES = 2000;
@@ -270,5 +285,44 @@ export default function curator(pi: Pi) {
     save(mergeTaken(taken, split.taken, split.asked));
     if (split.asked.length) return accept({ kind: "questions", questions: split.asked });
     return `No question is left to ask the owner. Churn took these defaults:\n${takenLines(split.taken)}\nGo on to a draft now.`;
+  });
+
+  tool("feedback", feedbackUse, schema({ text }, "text"), (params) => {
+    // A killed run can leave its pi behind.
+    try {
+      process.kill(context.runPid, 0);
+    } catch {
+      throw new Error("the run that started this has ended");
+    }
+    const db = openDb(statePaths({ CHURN_STATE_DIR: context.state }).db);
+    try {
+      const { project: repo, run: runId, requestId } = context;
+      putRunNote(db, { role: "curator", repo, runId, requestId, text: params.text });
+    } finally {
+      db.close();
+    }
+    return "feedback recorded";
+  });
+
+  // A request's runs resume one session, and an earlier run's note must not reach this one.
+  pi.on("context", ({ messages }) => {
+    const prompt = messages.findLastIndex(({ role }) => role === "user");
+    let changed = false;
+    const kept = messages.flatMap((message, i) => {
+      if (i >= prompt) return [message];
+      if (message.role === "toolResult" && message.toolName === "feedback") {
+        changed = true;
+        return [];
+      }
+      const { content } = message;
+      if (message.role !== "assistant" || typeof content === "string") return [message];
+      const rest = content.filter(({ type, name }) => type !== "toolCall" || name !== "feedback");
+      if (rest.length === content.length) return [message];
+      changed = true;
+      const says = rest.some(({ type }) => type === "text" || type === "toolCall");
+      return says ? [{ ...message, content: rest }] : [];
+    });
+    // Nothing returned keeps the cached prefix.
+    if (changed) return { messages: kept };
   });
 }

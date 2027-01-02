@@ -47,7 +47,7 @@ const script = JSON.parse(existsSync(session + ".json")
   : args.at(-1).split("\\n\\n")[1].replace(/^> /gm, ""));
 const tools = {};
 const extension = await import(args[args.indexOf("-e") + 1]);
-extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
+extension.default({ registerTool: (tool) => (tools[tool.name] = tool), on: () => {} });
 let refused;
 for (const [name, params] of script.calls) {
   await tools[name].execute("c", params).catch((error) => (refused = { stopReason: "error", errorMessage: error.message }));

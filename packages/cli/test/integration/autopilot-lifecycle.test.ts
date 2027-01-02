@@ -161,7 +161,7 @@ import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const tools = {};
 const extension = await import(args[args.indexOf("-e") + 1]);
-extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
+extension.default({ registerTool: (tool) => (tools[tool.name] = tool), on: () => {} });
 const prompt = args.at(-1);
 appendFileSync(${JSON.stringify(prompts)}, prompt);
 if (prompt.includes("ASK")) await tools.ask_owner.execute("c", ${JSON.stringify({ questions: [question] })});

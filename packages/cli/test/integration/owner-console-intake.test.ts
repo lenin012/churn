@@ -65,7 +65,7 @@ writeFileSync(standIn, `#!/usr/bin/env node
 const args = process.argv.slice(2);
 const tools = {};
 const extension = await import(args[args.indexOf("-e") + 1]);
-extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
+extension.default({ registerTool: (tool) => (tools[tool.name] = tool), on: () => {} });
 if (args.at(-1).includes("FEATURE")) await tools.propose_feature.execute("c", ${JSON.stringify(feature)});
 else if (args.at(-1).includes("DRAFT")) await tools.propose_order.execute("c", ${JSON.stringify(draft)});
 else await tools.ask_owner.execute("c", ${JSON.stringify({

@@ -40,7 +40,7 @@ function curatorChild({ env, stdio }: { env: Record<string, string>; stdio: [str
     const tools = new Map<string, any>();
     process.env.CHURN_CURATOR = env.CHURN_CURATOR;
     try {
-      curatorTools({ registerTool: (tool: any) => void tools.set(tool.name, tool) } as any);
+      curatorTools({ registerTool: (tool: any) => void tools.set(tool.name, tool), on: () => {} } as any);
     } finally {
       delete process.env.CHURN_CURATOR;
     }
