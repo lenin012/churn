@@ -57,6 +57,7 @@ test("cuts annotated releases from pinned Git history and leaves refs alone on r
     git("init", "-q", "-b", "main");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.invalid");
+    git("config", "commit.gpgsign", "false");
     git("config", "tag.gpgSign", "false");
     const first = commit("baseline");
     mkdirSync(join(state, "releases"), { recursive: true });
@@ -139,6 +140,7 @@ test("first cut uses the executing checkout without selecting a runtime", async 
     git("init", "-q", "-b", "main");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.invalid");
+    git("config", "commit.gpgsign", "false");
     git("config", "tag.gpgSign", "false");
     git("commit", "--allow-empty", "-qm", "baseline");
     const target = git("rev-parse", "refs/heads/main");
@@ -170,6 +172,7 @@ test("reads annotated and lightweight tags reachable from a pinned commit", () =
     git("init", "-q");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.invalid");
+    git("config", "commit.gpgsign", "false");
     git("commit", "--allow-empty", "-qm", "first");
     const first = git("rev-parse", "HEAD");
     git("tag", "v1.0.0");
