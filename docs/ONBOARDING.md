@@ -925,10 +925,11 @@ After `churn update`, you can check this on one **new** order with a Sonnet impl
 - **Landed:** the groups that landed in the window, with their metrics.
 - **Reviewer notes:** the optional findings of the reviews of those landings, each open in the review that gave it. A later review may have marked it fixed.
 - **Done in your name:** what the driver did under your grant.
+- **Carried by the driver:** the requests, answers and replies that came through the driver's shell ([ADR 0157](adr/0157-limit-and-attribute-marked-driver-shell-commands.md), proposed). Only the text has this section.
 - **Stopped:** blocks, cancellations, failed requests and discards, with a reason only where the records tie one to that stop.
 - **Spend:** the list price of the runs that ended in the window. Driver sessions are not counted.
 
-The text shows at most 20 items in each section, and `--json` shows all. Where the records cannot show something, such as a database that cannot be read, the recap names the gap instead of showing nothing.
+The text shows at most 20 items in each section, and `--json` shows all. The exception is **Carried by the driver**: the text shows all its items, and `--json` leaves them out. Where the records cannot show something, such as a database that cannot be read, the recap names the gap instead of showing nothing.
 
 ### Ask for a lane
 
