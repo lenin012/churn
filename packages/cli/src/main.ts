@@ -38,6 +38,7 @@ import { installedReleases, schemaOf } from "./release-state.ts";
 import { update } from "./release-update.ts";
 import { validateDefinition } from "./validate-definition.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
+import { recapCommand, windowFlagsMisused } from "./recap-command.ts";
 import { reconcile } from "./reconcile.ts";
 import { report } from "./report.ts";
 import { restoreLandings } from "./restore-landings.ts";
@@ -102,6 +103,7 @@ const usage = `usage:
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]
   churn report [--repo <path>] [--days <n>] [--previous] [--json]
+  churn recap [--repo <path>] [--since <timestamp> | --hours <n>] [--json]
   churn restore-usage
   churn restore-landings`;
 
@@ -282,6 +284,7 @@ async function main() {
   }
   if (command !== "dashboard" && values.port !== undefined) throw new Error(usage);
   if (command !== "report" && (values.days !== undefined || values.previous !== undefined)) throw new Error(usage);
+  if (windowFlagsMisused(command, values)) throw new Error(usage);
   if (command !== "console" && values.continue !== undefined) throw new Error(usage);
   if (command !== "driver-floor" && values.details !== undefined) throw new Error(usage);
   const curateListing = command === "curate" && first === "list";
@@ -469,6 +472,11 @@ async function main() {
     Object.keys(values).every((name) => ["repo", "days", "json", "previous"].includes(name))
   ) {
     await report({ repo: values.repo, days: values.days, json: values.json, previous: values.previous });
+  } else if (
+    command === "recap" && positionals.length === 1 && values.repo !== "" &&
+    Object.keys(values).every((name) => ["repo", "since", "hours", "json"].includes(name))
+  ) {
+    await recapCommand({ repo: values.repo, since: values.since, hours: values.hours, json: values.json });
   } else if (command === "restore-usage" && positionals.length === 1 && !Object.keys(values).length) {
     await restoreUsage();
   } else if (command === "restore-landings" && positionals.length === 1 && !Object.keys(values).length) {

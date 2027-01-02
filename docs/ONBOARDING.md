@@ -759,7 +759,7 @@ It replaces no observed or restored value, a worker may not run it, and if the d
 
 What stays unknown: a time or line count whose commit is gone or not on the default branch; a line count whose history does not show where the landing started, as after a conflict folded commits into one, a merge commit among them, a commit in an attempt's range that nothing ties to the work, or an empty merge; and a first-pass result where a failed merge may be hidden.
 
-A restored time is an estimate: the commit was made before its checks ran and it landed, so lead times are slightly short. Only the report uses it. In `usage.window` and `previous.usage.window`, `restoredLandingTimes` counts the landings in that window that only a restored time dates, also where the landed count is not recorded. A landing that could not be restored keeps no time: it is counted in `undatedGroups`, and the windows that may hold it have no landed count and no price per landing.
+A restored time is an estimate: the commit was made before its checks ran and it landed, so lead times are slightly short. Only the report and the [recap](#recap) use it. In `usage.window` and `previous.usage.window`, `restoredLandingTimes` counts the landings in that window that only a restored time dates, also where the landed count is not recorded. A landing that could not be restored keeps no time: it is counted in `undatedGroups`, and the windows that may hold it have no landed count and no price per landing.
 
 #### Usage and list price
 
@@ -881,6 +881,19 @@ After `churn update`, you can check this on one **new** order with a Sonnet impl
 
    Expect none of the six, and no tool of the `claude-artifacts` server. Empty output is not a pass: no request shape was recorded.
 3. If the first fails, report both cache counts. If the second fails, report the full tool list.
+
+### Recap
+
+`churn recap [--repo <path>] [--since <timestamp> | --hours <n>] [--json]` only reads and stores nothing ([ADR 0154](adr/0154-show-a-read-only-project-recap.md), proposed). It shows one project for a window that ends now: the last 24 hours, or the last `n` hours with `--hours`, or from `--since`, a date and time with its timezone such as `2026-01-31T09:00:00Z`. The sections are:
+
+- **Needs you:** what waits for you now, whatever the window.
+- **Landed:** the groups that landed in the window, with their metrics.
+- **Reviewer notes:** the optional findings still open of the reviews of those landings.
+- **Done in your name:** what the driver did under your grant.
+- **Stopped:** blocks, cancellations, failed requests and discards, with a reason only where the records tie one to that stop.
+- **Spend:** the list price of the runs that ended in the window. Driver sessions are not counted.
+
+The text shows at most 20 items in each section, and `--json` shows all. Where the records cannot show something, such as a database that cannot be read, the recap names the gap instead of showing nothing.
 
 ### Ask for a lane
 

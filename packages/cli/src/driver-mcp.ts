@@ -33,6 +33,7 @@ export const cliOptions = {
   until: { type: "string" }, reason: { type: "string" }, lane: { type: "string" }, id: { type: "string" },
   account: { type: "string" }, side: { type: "string" }, yes: { type: "boolean" }, commit: { type: "string" },
   home: { type: "string" }, from: { type: "string" }, port: { type: "string" }, days: { type: "string" },
+  since: { type: "string" }, hours: { type: "string" },
   previous: { type: "boolean" }, continue: { type: "boolean" }, details: { type: "boolean" },
   rollback: { type: "boolean" }, preview: { type: "boolean" }, "restore-backup": { type: "boolean" },
   short: { type: "boolean" }, request: { type: "string" },
