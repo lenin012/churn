@@ -8,62 +8,16 @@ import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import {
   addMerge as addChurnMerge, copyRecords, type Db, dropRecords, featureOf, handIn, joinLine, landingOf, lineTickets, lock,
-  moveRefusal, openDb, recordsOf, recordTables, restartMerge, setFeatureBase, setLanding, setMerged,
+  moveRefusal, openDb, restartMerge, setFeatureBase, setLanding, setMerged,
 } from "../../src/db.ts";
 import { fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
+import { addMerge, addOrder, addRepoRows, addRequest, addTask, at, dump, idsOf, insert } from "../move-records-fixtures.ts";
 import { waking } from "../wait-state.ts";
 
 makeRepo(foremanFactory());
 
 const newDb = () => openDb(join(mkdtempSync(join(root, "move-")), "churn.sqlite"));
-
-const insert = (db: Db, table: string, row: Record<string, string | number>) => {
-  const columns = Object.keys(row);
-  db.prepare(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
-    .run(...Object.values(row));
-};
-
-const at = "2026-01-01";
-
-function addOrder(db: Db, repo: string, slug: string, state = "merged", createdAt = at) {
-  const id = `t/${slug}`;
-  insert(db, "orders", {
-    order_id: id, factory: "t", repo, slug, title: slug, goal: "g", state, branch: `churn/${slug}`, definition_hash: "h",
-    created_at: createdAt, updated_at: at,
-  });
-  return id;
-}
-
-function addTask(db: Db, orderId: string, state = "passed", n = 1) {
-  insert(db, "tasks", {
-    task_id: `${orderId}#${n}`, order_id: orderId, n, role: "r", brief: "b", state, checks: "[]", created_at: at, updated_at: at,
-  });
-}
-
-function addRequest(db: Db, repo: string, id: string, state = "drafted", pid = process.pid, origin = "owner") {
-  insert(db, "requests", { request_id: id, repo, text: "x", state, origin, runner_pid: pid, created_at: at, updated_at: at });
-}
-
-function addMerge(db: Db, orderId: string, pid: number) {
-  insert(db, "merges", { order_id: orderId, pid, asked_at: at, doing: "waiting", asked_by: "owner" });
-}
-
-/** A row in every table that the repository owns by itself: its driver sessions and an isolated run. */
-function addRepoRows(db: Db, repo: string, name: string, state = "released") {
-  insert(db, "driver_sessions", {
-    repo, session_id: `${name}-claude`, started_at: at, transcript_path: `/old/${name}/claude.jsonl`,
-  });
-  insert(db, "codex_driver_sessions", {
-    repo, session_id: `${name}-codex`, started_at: at, transcript_path: `/old/${name}/codex.jsonl`,
-  });
-  insert(db, "isolated_runs", {
-    run_id: `${name}-isolated`, factory: "t", repo, state, created_at: at, ...(state === "released" && { released_at: at }),
-  });
-  insert(db, "isolated_run_lifecycle", {
-    run_id: `${name}-isolated`, owner_pid: 1, owner_started: at, checkout: `/old/${name}/checkout`, launch_state: "exited",
-  });
-}
 
 /** A row in every table, for a work order, a request, and the repository itself. */
 function fill(db: Db, repo: string, name: string, pid: number) {
@@ -110,6 +64,14 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "request_entries", { request_id: `${name}-request`, kind: "answer", body: "{}", at });
   insert(db, "pi_runs", { run_id: `${name}-curator`, kind: "curator", request_id: `${name}-request`, started_at: at, ended_at: at });
   insert(db, "pi_runs", { run_id: `${name}-foreman`, kind: "foreman", order_id: order, started_at: at, ended_at: at });
+  insert(db, "feedback_notes", {
+    note_id: `${name}-foreman-note`, repo, role: "foreman", run_id: `${name}-foreman`, order_id: order, recorded_at: at,
+    note: "WISH: x",
+  });
+  insert(db, "feedback_notes", {
+    note_id: `${name}-curator-note`, repo, role: "curator", run_id: `${name}-curator`, request_id: `${name}-request`,
+    recorded_at: at, note: "WISH: x",
+  });
   insert(db, "features", {
     request_id: `${name}-request`, repo, title: name, target: `churn/feature-${name}`, base_commit: "b", brief: "{}",
     created_at: at, landing_order_id: first,
@@ -173,23 +135,6 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   addRepoRows(db, repo, name);
 }
 
-/** Every row of every table, without the outbox numbers. */
-const dump = (db: Db) =>
-  Object.fromEntries(
-    recordTables.map(([table]) => [
-      table,
-      db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((row) => {
-        const { seq, ...rest } = row;
-        return rest;
-      }),
-    ]),
-  );
-
-const idsOf = (db: Db, repo: string) => {
-  const { orders, requests } = recordsOf(db, repo);
-  return [...orders.map((order) => order.orderId), ...requests];
-};
-
 const newPath = (path: string) => path.replace("/old/", "/new/");
 
 test("a feature's slices keep its base and landing commits, and their merges do not join the test line", () => {
@@ -236,24 +181,6 @@ test("a feature's slices keep its base and landing commits, and their merges do 
   assert.deepEqual(lineTickets(db, "/a"), []);
 });
 
-test("recordsOf says which slugs another repository has too", () => {
-  const db = newDb();
-  addOrder(db, "/a", "own");
-  addOrder(db, "/a", "both");
-  insert(db, "orders", {
-    order_id: "u/both", factory: "u", repo: "/b", slug: "both", title: "b", goal: "g", state: "merged", branch: "b",
-    definition_hash: "h", created_at: at, updated_at: at,
-  });
-  addRequest(db, "/a", "q");
-  assert.deepEqual(recordsOf(db, "/a"), {
-    orders: [
-      { orderId: "t/own", slug: "own", factory: "t", createdAt: at, sharedSlug: false },
-      { orderId: "t/both", slug: "both", factory: "t", createdAt: at, sharedSlug: true },
-    ],
-    requests: ["q"],
-  });
-});
-
 test("a copy and a drop move every row of one repository and no other", () => {
   const [from, to, expected, other] = [newDb(), newDb(), newDb(), newDb()];
   fill(from, "/a", "a", 1);
@@ -273,6 +200,9 @@ test("a copy and a drop move every row of one repository and no other", () => {
   dropRecords(from, ids, "/a");
   assert.deepEqual(dump(to), moved);
   assert.deepEqual(dump(from), dump(other));
+  const noteIds = (db: Db) => dump(db).feedback_notes!.map((row) => row.note_id);
+  assert.deepEqual(noteIds(to), ["a-foreman-note", "a-curator-note", "a-driver-note"]);
+  assert.deepEqual(noteIds(from), ["b-foreman-note", "b-curator-note", "b-driver-note"]);
   assert.deepEqual(to.prepare("SELECT event_id FROM events ORDER BY rowid").all().map((row) => row.event_id), ["a-z", "a-a"]);
 });
 
@@ -286,24 +216,6 @@ test("copying twice gives the same rows as copying once, and keeps rows of other
   copyRecords(from, to, ids, newPath, "/a");
   assert.deepEqual(dump(to), once);
   assert.ok(once.orders!.some((order) => order.order_id === "t/kept"));
-});
-
-test("copying a repository's own rows adds them once to the rows that the destination has", () => {
-  const [from, to] = [newDb(), newDb()];
-  addRepoRows(from, "/a", "a");
-  addRepoRows(to, "/a", "kept");
-  insert(to, "grants", {
-    grant_id: "kept-grant", repo: "/a", level: "outcome", side: "personal", account: "a", route: "r", criteria: "[]",
-    scope: "{}", actions: "[]", choices: "[]", limits: "{}", state: "active", version: 1, expires_at: at, created_at: at,
-    updated_at: at,
-  });
-  insert(to, "worker_harness", { repo: "/a", harness: "codex", changed_at: at });
-  const [source, kept] = [dump(from), dump(to)];
-  const expected = Object.fromEntries(Object.entries(kept).map(([table, rows]) => [table, [...rows, ...source[table]!]]));
-
-  copyRecords(from, to, [], newPath, "/a");
-  copyRecords(from, to, [], newPath, "/a");
-  assert.deepEqual(dump(to), expected);
 });
 
 test("a copy refuses another order under the same id and changes nothing", () => {
