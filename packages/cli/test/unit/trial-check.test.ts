@@ -37,6 +37,7 @@ function trial(t: TestContext, more: Partial<TrialChecks> = {}) {
   execFileSync("git", ["init", "-q", repo]);
   git("config", "user.email", "test@example.com");
   git("config", "user.name", "Test");
+  git("config", "commit.gpgsign", "false");
   mkdirSync(join(repo, "checks"));
   writeFileSync(join(repo, "checks/old.t"), "pass\n");
   git("add", "-A");

@@ -28,6 +28,7 @@ function repository(repo: string) {
   execFileSync("git", ["init", "-q", repo]);
   git("config", "user.email", "test@example.com");
   git("config", "user.name", "Test");
+  git("config", "commit.gpgsign", "false");
   writeFileSync(join(repo, "file"), "base\n");
   git("add", "file");
   git("commit", "-qm", "base");

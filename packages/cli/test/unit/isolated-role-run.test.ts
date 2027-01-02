@@ -241,6 +241,7 @@ test("the isolated runner releases its reservation before consuming and cleans i
     execFileSync("git", ["init", "-q", repo]);
     git("config", "user.email", "test@example.com");
     git("config", "user.name", "Test");
+    git("config", "commit.gpgsign", "false");
     writeFileSync(join(repo, "file"), "pinned");
     git("add", "file");
     git("commit", "-qm", "first");
@@ -354,6 +355,7 @@ test("isolated checkouts pin a commit and clean up after success and failure", a
     git("init", "-q");
     git("config", "user.email", "test@example.com");
     git("config", "user.name", "Test");
+    git("config", "commit.gpgsign", "false");
     writeFileSync(join(repo, "file"), "first");
     git("add", "file");
     git("commit", "-qm", "first");

@@ -59,6 +59,7 @@ test("cuts annotated releases from pinned Git history and leaves refs alone on r
     git("config", "user.email", "test@example.invalid");
     git("config", "commit.gpgsign", "false");
     git("config", "tag.gpgSign", "false");
+    git("config", "tag.forceSignAnnotated", "false");
     const first = commit("baseline");
     mkdirSync(join(state, "releases"), { recursive: true });
     writeFileSync(join(state, "releases", "current.json"), JSON.stringify({ version: 1, source: repo,
@@ -142,6 +143,7 @@ test("first cut uses the executing checkout without selecting a runtime", async 
     git("config", "user.email", "test@example.invalid");
     git("config", "commit.gpgsign", "false");
     git("config", "tag.gpgSign", "false");
+    git("config", "tag.forceSignAnnotated", "false");
     git("commit", "--allow-empty", "-qm", "baseline");
     const target = git("rev-parse", "refs/heads/main");
     const source = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -173,6 +175,8 @@ test("reads annotated and lightweight tags reachable from a pinned commit", () =
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.invalid");
     git("config", "commit.gpgsign", "false");
+    git("config", "tag.gpgSign", "false");
+    git("config", "tag.forceSignAnnotated", "false");
     git("commit", "--allow-empty", "-qm", "first");
     const first = git("rev-parse", "HEAD");
     git("tag", "v1.0.0");

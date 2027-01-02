@@ -179,6 +179,7 @@ test("available results receive one neutral read-only isolated review", async ()
     git("init", "-q");
     git("config", "user.name", "Fixture");
     git("config", "user.email", "fixture@example.test");
+    git("config", "commit.gpgsign", "false");
     await writeFile(join(dir, "file"), "base\n");
     git("add", "file");
     git("commit", "-qm", "base");
@@ -233,6 +234,7 @@ test("only a trial whose worker never started is refused, and says why", async (
     git("init", "-q");
     git("config", "user.name", "Fixture");
     git("config", "user.email", "fixture@example.test");
+    git("config", "commit.gpgsign", "false");
     await writeFile(join(dir, "file"), "base\n");
     git("add", "file");
     git("commit", "-qm", "base");
@@ -349,6 +351,7 @@ test("cold review input is arm-neutral and captures the complete working result"
     git(dir, "init", "-q");
     git(dir, "config", "user.name", "Fixture");
     git(dir, "config", "user.email", "fixture@example.test");
+    git(dir, "config", "commit.gpgsign", "false");
     await writeFile(join(dir, "tracked"), "base\n");
     git(dir, "add", "tracked");
     git(dir, "commit", "-qm", "base");

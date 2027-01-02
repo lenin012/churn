@@ -33,6 +33,9 @@ test("update candidates pin reachable stable tags and explicit commits", async (
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.com");
+  git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgSign", "false");
+  git("config", "tag.forceSignAnnotated", "false");
   git("commit", "-q", "--allow-empty", "-m", "first");
   const first = git("rev-parse", "HEAD");
   await assert.rejects(updateCandidate(dir), /--commit <rev>/);
@@ -116,6 +119,9 @@ test("same-commit version is recorded once on the exact copy", async (t) => {
   const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Test"); git("config", "user.email", "test@example.com");
+  git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgSign", "false");
+  git("config", "tag.forceSignAnnotated", "false");
   git("commit", "-q", "--allow-empty", "-m", "first");
   const commit = git("rev-parse", "HEAD");
   git("tag", "-a", "v1.0.0", "-m", "first notes");
@@ -164,6 +170,9 @@ test("plain update refuses older and diverged highest tags without fallback", as
   t.after(() => { for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(dir, { recursive: true, force: true }); });
   const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main"); git("config", "user.name", "Test"); git("config", "user.email", "test@example.com");
+  git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgSign", "false");
+  git("config", "tag.forceSignAnnotated", "false");
   git("commit", "-q", "--allow-empty", "-m", "base"); const base = git("rev-parse", "HEAD"); git("tag", "v9.0.0");
   git("commit", "-q", "--allow-empty", "-m", "selected"); const selected = git("rev-parse", "HEAD");
   git("commit", "-q", "--allow-empty", "-m", "descendant"); const descendant = git("rev-parse", "HEAD"); git("tag", "v1.0.0");
@@ -214,6 +223,9 @@ test("first update resolves its source from the executing checkout", async (t) =
   t.after(() => { process.chdir(cwd); for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(dir, { recursive: true, force: true }); });
   const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main"); git("config", "user.name", "Test"); git("config", "user.email", "test@example.com");
+  git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgSign", "false");
+  git("config", "tag.forceSignAnnotated", "false");
   git("commit", "-q", "--allow-empty", "-m", "first"); const commit = git("rev-parse", "HEAD"); git("tag", "v1.0.0");
   const root = fileURLToPath(new URL("../../../../", import.meta.url));
   mkdirSync(join(dir, "packages/cli"), { recursive: true }); cpSync(join(root, "packages/cli/src"), join(dir, "packages/cli/src"), { recursive: true });

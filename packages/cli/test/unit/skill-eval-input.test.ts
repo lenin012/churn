@@ -26,6 +26,7 @@ test("preview resolves the approved home and chosen harness without writing to e
       git(dir, "init", "-b", "main");
       git(dir, "config", "user.name", "Test");
       git(dir, "config", "user.email", "test@example.test");
+      git(dir, "config", "commit.gpgsign", "false");
     }
     write(join(home, ".factory/factory.yaml"), `schemaVersion: "0.2.0"
 name: test
@@ -157,6 +158,7 @@ test("only the candidate's own evals folder is left out of its delivery, whereve
     git("init", "-b", "main");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.test");
+    git("config", "commit.gpgsign", "false");
     git("commit", "--allow-empty", "-m", "first");
     const pin = git("rev-parse", "HEAD");
     const files = { "SKILL.md": "instructions", "reference.md": "reference", "reference/evals/x.md": "nested",
@@ -256,6 +258,7 @@ test("shipped scenarios resolve commits in the target repository and freeze chec
     git("init", "-b", "main");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.test");
+    git("config", "commit.gpgsign", "false");
     git("commit", "--allow-empty", "-m", "first");
     const first = git("rev-parse", "HEAD");
     git("config", "init.defaultBranch", "main");
@@ -298,6 +301,7 @@ test("saved sets are isolated, validated and published without replacement", asy
     git("init", "-b", "main");
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.test");
+    git("config", "commit.gpgsign", "false");
     git("commit", "--allow-empty", "-m", "first");
     git("config", "init.defaultBranch", "main");
     const head = git("rev-parse", "HEAD");
