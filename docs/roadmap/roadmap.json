@@ -233,11 +233,11 @@
     {
       "id": "code-bounded-driver",
       "title": "A driver that code can bound",
-      "stage": "evaluate",
+      "stage": "later",
       "theme": "product",
       "kind": "idea",
       "estimate": "A design first",
-      "summary": "Not sent; the owner wants to think about it first. A Claude Code driver's shell runs as the owner, so the driver mark is not a boundary. Pi roles have closed tool lists, and `churn console` is a pi owner console. Outside work intake comes after this, and the product must assess its exposure to prompt injection.",
+      "summary": "Parked by the owner on 2027-01-02 until the `ssl-web` project has run for a few days and its feedback is read. A Claude Code driver's shell runs as the owner, so the driver mark is not a boundary. Pi roles have closed tool lists, and `churn console` is a pi owner console. Outside work intake comes after this, and the product must assess its exposure to prompt injection.",
       "detail": "Why it is here: on 2027-01-02 a command run through `hc exec` from the driver's shell carried no driver mark, and the owner ruled out closing such routes one by one. Open: whether a Claude Code session stays as a workbench with no authority, and which driver actions the console lacks.",
       "sources": [
         {
