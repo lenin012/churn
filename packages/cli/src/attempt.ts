@@ -66,6 +66,8 @@ export type AgentEnd = {
   duplicate?: true;
   /** The caller refused admission immediately before spawn. */
   admissionRefused?: true;
+  /** A locked database stopped the start, so no agent ran. */
+  locked?: true;
   /** Set if the agent was ended because it had reported, then stayed quiet while hc showed no status. */
   endReason?: "transcript_quiet";
   /** Set if a late-bound agent ran and no session of it is recorded. */
@@ -217,7 +219,7 @@ export async function runAgent(
   hc: HcDriver,
   note: (reason: string | null) => void,
   grouped: (group: number) => void,
-  setupFinished: (group: number) => void,
+  setupFinished: (group: number) => void | Promise<void>,
   claim: () => Promise<boolean>,
   admit: () => Promise<boolean>,
   late?: LateBinding,
@@ -265,7 +267,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
   hc: HcDriver;
   note: (reason: string | null) => void;
   grouped: (group: number) => void;
-  setupFinished?: (group: number) => void;
+  setupFinished?: (group: number) => void | Promise<void>;
   claim: () => Promise<boolean>;
   admit: () => Promise<boolean>;
   late?: LateBinding;
@@ -475,7 +477,7 @@ export async function executeRoleProcess({ record, runId, runDir, hc, note, grou
           },
         });
         signalGroup = () => {};
-        if (setupGroup !== undefined) setupFinished(setupGroup);
+        if (setupGroup !== undefined) await setupFinished(setupGroup);
         if (closed || timedOut) return unrun();
         if (!passed) throw new Error(`setup command ${i + 1} of ${setup.length} failed; its log is ${log}`);
       }
@@ -727,22 +729,81 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   return passed;
 }
 
-export async function attempt(runDir: string, { adapterOf = workerAdapter }: { adapterOf?: AdapterOf } = {}): Promise<void> {
+/** SQLite's busy, by its primary code, so that the extended ones count too. */
+const isLocked = (error: unknown) => (((error as { errcode?: number }).errcode ?? 0) & 0xff) === 5;
+
+class StartLocked extends Error {
+  constructor(ms: number) {
+    super("the factory database was locked: this start gave up after 4 tries, having spent " +
+      `${Math.round(ms / 1000)} seconds waiting for SQLite and between tries, and no agent was started`);
+  }
+}
+
+type Clock = { now: () => number; sleep: (ms: number) => Promise<unknown> };
+
+/** One budget of three retries for a whole start. `run` must be safe to repeat, and hold nothing open once it throws. */
+function startRetries({ now, sleep }: Clock) {
+  let locks = 0;
+  let spent = 0;
+  return async <T>(run: () => T): Promise<T> => {
+    while (true) {
+      const tried = now();
+      try {
+        return run();
+      } catch (error) {
+        if (!isLocked(error)) throw error;
+        spent += now() - tried;
+        if (++locks > 3) throw new StartLocked(spent);
+        const waited = now();
+        await sleep(1_000 * 2 ** locks);
+        spent += now() - waited;
+      }
+    }
+  };
+}
+
+export async function attempt(
+  runDir: string,
+  { adapterOf = workerAdapter, open = openDb, clock = { now: () => performance.now(), sleep: (ms) => sleep(ms) } }:
+    { adapterOf?: AdapterOf; open?: typeof openDb; clock?: Clock } = {},
+): Promise<void> {
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
   const startedAt = new Date().toISOString();
   const paths = pathsOfRun(runDir);
   const withDb = <T>(use: (db: Db) => T): T => {
-    const db = openDb(paths.db);
+    const db = open(paths.db);
     try {
       return use(db);
     } finally {
       db.close();
     }
   };
-  // A stop may come before the wrapper does.
-  if (withDb((db) => isStopped(db, record.id))) {
-    process.exitCode = 1;
-    return;
+  const retry = startRetries(clock);
+  /** One database operation before the spawn. The owner may stop the attempt while it waits. */
+  const startup = <T>(use: (db: Db) => T) =>
+    retry(() => withDb((db) => {
+      if (isStopped(db, record.id)) throw new Error(`attempt ${record.id} was stopped by the owner`);
+      return use(db);
+    }));
+  let ungranted = false;
+  const failed = (error: Error): AgentEnd => {
+    ungranted = error instanceof DelegationError;
+    console.error(error.message);
+    const locked = error instanceof StartLocked;
+    const failure = locked ? error.message : startFailure(error);
+    return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, preTurn: true, failure,
+      ...(locked && { locked: true as const }) };
+  };
+  let unstarted: AgentEnd | undefined;
+  try {
+    // A stop may come before the wrapper does.
+    if (await retry(() => withDb((db) => isStopped(db, record.id)))) {
+      process.exitCode = 1;
+      return;
+    }
+  } catch (error) {
+    if (!(error instanceof StartLocked)) throw error;
+    unstarted = failed(error);
   }
   const hc = createHcDriver();
   /** For what is kept while the agent runs, where a failure must not end the wrapper. */
@@ -755,35 +816,36 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
   };
   const note = (reason: string | null) => keep((db) => setPreTurn(db, record.id, reason));
   const grouped = (group: number) => keep((db) => setAttemptGroup(db, record.id, group));
-  const setupFinished = (group: number) => withDb((db) => clearSetupGroup(db, record.id, process.env.HC_TERMINAL_ID ?? null, group));
+  const setupFinished = (group: number) =>
+    startup((db) => clearSetupGroup(db, record.id, process.env.HC_TERMINAL_ID ?? null, group));
   // Taken right before the agent is spawned. Work that is not delegated has nothing to take.
   const claim = async () => {
     // A bound session says that the agent of this launch has run.
     if (record.sessionId !== undefined) return false;
-    const db = openDb(paths.db);
-    try {
+    const delegated = await startup((db) => {
       const orderId = attemptOrder(db, record.id);
-      if (orderId === undefined || !workOf(db, orderId)) return true;
-      const authority = await currentAuthority(record.repo, record);
-      return claimLaunch(db, { attemptId: record.id, orderId }, authority);
-    } finally {
-      db.close();
-    }
+      return orderId !== undefined && workOf(db, orderId) ? orderId : undefined;
+    });
+    if (delegated === undefined) return true;
+    const authority = await currentAuthority(record.repo, record);
+    return startup((db) => claimLaunch(db, { attemptId: record.id, orderId: delegated }, authority));
   };
   const admit = async () => {
-    const db = openDb(paths.db);
+    const lane = await startup((db) => orderOfAttempt(db, record.id).lane);
+    const loaded = await loadFactory(record.repo, record.homeCommit, { wt: false, lane });
+    const factory = onChosenHarness(loaded, await startup((db) => workerHarness(db, record.repo)?.harness));
+    const allowance = (await startAllowances(factory, record.repo, paths.top, [record.role]))[record.role];
+    const refusal = allowance &&
+      await startup((db) => recheckClaim(db, record.id, allowance, process.env.HC_TERMINAL_ID ?? null));
+    if (!refusal) return true;
+    console.error(`did not start ${record.id}: ${refusal}`);
+    const db = open(paths.db);
     try {
-      const factory = onChosenHarness(await loadFactory(record.repo, record.homeCommit, { wt: false, lane: orderOfAttempt(db, record.id).lane }),
-        workerHarness(db, record.repo)?.harness);
-      const allowance = (await startAllowances(factory, record.repo, paths.top, [record.role]))[record.role];
-      const refusal = allowance && recheckClaim(db, record.id, allowance, process.env.HC_TERMINAL_ID ?? null);
-      if (!refusal) return true;
-      console.error(`did not start ${record.id}: ${refusal}`);
       await wakeQueued(db, paths, { except: [orderOfAttempt(db, record.id).orderId] });
-      return false;
     } finally {
       db.close();
     }
+    return false;
   };
   const lateBinding = (): LateBinding =>
     lateSessionBinding(adapterOf(record.harness!),
@@ -794,14 +856,9 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
         Object.assign(record, bound);
         keep((db) => setLateSession(db, record.id, { sessionId, transcriptPath }));
       });
-  let ungranted = false;
   const late = record.lateSession ? lateBinding() : undefined;
-  const ended = await runAgent(record, runDir, hc, note, grouped, setupFinished, claim, admit, late).catch((error: Error): AgentEnd => {
-    ungranted = error instanceof DelegationError;
-    console.error(error.message);
-    const failure = startFailure(error);
-    return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, preTurn: true, failure };
-  });
+  const ended = unstarted ??
+    await runAgent(record, runDir, hc, note, grouped, setupFinished, claim, admit, late).catch(failed);
   if (ended.duplicate || ended.admissionRefused) {
     if (ended.duplicate) console.error(`the agent of ${record.id} has been launched already`);
     await hc.close();
@@ -809,15 +866,38 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
     return;
   }
 
+  const writeResult = (value: object) =>
+    writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(value, null, 2)}\n`);
+  const diagnosis = ended.locked && { result: "not_started", summary: ended.failure!, startCause: "database_locked" as const };
+  // For a reconcile, if the database stays locked. Written before anything else opens it.
+  if (diagnosis) {
+    await writeResult({ ...diagnosis, startedAt, endedAt: new Date().toISOString() })
+      .catch((error: Error) => console.error(error.message));
+  }
+
   // Before the attempt is settled, so that the wake that follows sees the allowance reading.
   const { direction, feedback, commit, notStarted, result, summary } = await observeRoleSettlement(record, ended, startedAt,
     { observeAllowance: () => keepCodexMeter(paths.top, record) });
-  const db = openDb(paths.db);
+  let settled: { newlyBlocked?: string } | undefined;
+  let opened: Db | undefined;
+  if (diagnosis) {
+    try {
+      opened = open(paths.db);
+      settled = settleNotStarted(opened, record.id, diagnosis.summary, "not_started", diagnosis.startCause);
+    } catch (error) {
+      opened?.close();
+      if (!isLocked(error)) throw error;
+      console.error(`the database is still locked, so ${record.id} is left for the next reconcile`);
+      await hc.close();
+      process.exitCode = 1;
+      return;
+    }
+  }
+  const db = opened ?? open(paths.db);
   // In case the write of the row failed while the agent ran.
   const { sessionId, transcriptPath } = record;
   if (sessionId !== undefined) setLateSession(db, record.id, { sessionId, transcriptPath: transcriptPath! });
   const rejection = confirmedRejection(record, direction, result);
-  let settled: { newlyBlocked?: string } | undefined;
   if (rejection) {
     // `confirmedRejection` has admitted only these results. A failure leaves the attempt running, to be settled again.
     const ending = { ...summary, endReason: undefined, result: result as "no_report" | "over_minutes" };
@@ -825,7 +905,7 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
       console.error(error.message);
       return undefined;
     });
-  } else if (notStarted) {
+  } else if (notStarted && !diagnosis) {
     settled = settleNotStarted(db, record.id, notStarted, ungranted ? "grant" : "not_started");
   }
   if (!(rejection || notStarted ? settled : recordResult(db, record.id, { ...summary, feedback, usage: direction }))) {
@@ -839,7 +919,7 @@ export async function attempt(runDir: string, { adapterOf = workerAdapter }: { a
   const launch = { launchId: record.id, subjectId: attemptOrder(db, record.id)!, kind: "worker" as const };
   settleLaunch(db, record.id, direction?.tokens, { bound: boundOf(launch) });
   // `settleRejection` has written its own.
-  if (!rejection) await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
+  if (!rejection) await writeResult({ ...summary, ...diagnosis });
   let checked: boolean[] | undefined;
   let failure: string | undefined;
   let reviewed: string | undefined;
