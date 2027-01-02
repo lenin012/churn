@@ -183,14 +183,14 @@
       ]
     },
     {
-      "id": "owner-recap",
-      "title": "An account of what happened while the owner was away",
-      "stage": "running",
+      "id": "owner-recap-reasons",
+      "title": "The recap says why the driver acted",
+      "stage": "evaluate",
       "theme": "product",
-      "kind": "feature",
-      "estimate": "3 to 5 h",
-      "summary": "Running as `churn/give-the-owner-a-read-only-project-recap`: `churn recap` and a 24-hour recap on the dashboard, built by code from records.",
-      "detail": "Why it is here: the driver gathers reviewers' notes by hand, and nothing shows in one place what a driver did under a grant. Parts: what needs the owner, what landed, the reviewers' notes, what was done in the owner's name, what stopped, and the spend.",
+      "kind": "idea",
+      "estimate": "1 to 2 h",
+      "summary": "Not sent; it needs a field name from the owner. `churn recap` landed, but an action under a grant is shown with no reason, because the relay stores none.",
+      "detail": "Why it is here: an owner who delegates wants an account with reasons. Wanted: each relay action takes a short reason, stores it, and the recap shows it.",
       "sources": [
         {
           "label": "Backlog",

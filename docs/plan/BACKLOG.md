@@ -46,12 +46,12 @@ Not measured yet: how many orders fall into families that repeat in form. A join
 
 On 2027-01-01 the owner asked for features that a person who runs a factory would be glad to have, after the cost work. The test for an entry: it removes something the owner now does by hand or has to remember.
 
-1. **An account of what happened while the owner was away.** Running as the feature `churn/give-the-owner-a-read-only-project-recap`: `churn recap`, with a window by `--since` or `--hours`, and the same account for 24 hours on the dashboard. Its parts: what needs the owner, what landed, the reviewers' notes, what was done in the owner's name under a grant, what stopped, and the spend. Built by code from records; no model, no write. Why: the driver gathers reviewers' notes by hand today, and nothing shows in one place what a driver did under a grant.
+1. **The recap says why the driver acted.** Not sent; it needs a field name from the owner. `churn recap` landed (see below), but its part "Done in your name" shows an action under a grant with no reason: the driver's relay stores the grant and the operation only, and the one reason a driver gives today, for `retire-task`, is not read. Wanted: each relay action takes a short reason, stores it, and the recap shows it.
 2. **A notification when an order needs the owner.** Not sent. Nothing tells the owner today unless a console is open: no notifier key in the user config, no hook. Open: which channel, and quiet hours; a command that the user config names, run once for each new item that waits for the owner, would leave the channel to the owner.
 3. **A forecast at Hand in.** Not sent. `churn report` and `churn timing` hold the time and list price of past orders by lane; a draft could show the middle half of both for its lane, and the share approved at the first review. Why: the owner decides on a draft without knowing what orders like it took.
 4. **Bring back cancelled or discarded work.** Not sent. Cancelled and discarded are final, and `churn curate new` needs the text again.
 
-Landed: `churn release` and the driver's `release` say what they lifted and what still holds the order (`e3b4e93f`, ADR 0153 proposed); it reaches the floor with the owner's next `churn update`.
+Landed, both reaching the floor with the owner's next `churn update`: `churn release` and the driver's `release` say what they lifted and what still holds the order (`e3b4e93f`, ADR 0153 proposed); `churn recap` gives one project's account for a window, with the same account for 24 hours on the dashboard, and the driver skill reads a landing's review notes from it (`06f2c1ce`). Still open on the recap: each dashboard poll runs the report's timing read once for each recorded path.
 
 ### Two to six hours each
 
