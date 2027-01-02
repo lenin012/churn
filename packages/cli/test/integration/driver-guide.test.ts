@@ -1,22 +1,66 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { pages, topics } from "../../src/driver-guide-pages.ts";
+import { createOrder, openDb, setWorkerHarness } from "../../src/db.ts";
+import { pages } from "../../src/driver-guide-pages.ts";
 import { guideText } from "../../src/driver-guide.ts";
-import { churn, cli, makeRepo, root } from "../env.ts";
+import {
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, git, makeRepo, PROJECT_STATE_DIR, repo, root, worker,
+} from "../env.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { auditGuide } from "../guide-usage.ts";
 import { pin } from "../release-env.ts";
 
-makeRepo(foremanFactory());
+const alternate = (model: string) => `x-churn:\n  alternateHarness: { type: codex, model: ${model}, effort: high }\n`;
+
+/** A factory on Claude Code, whose planner and implementer can be switched. */
+function factoryFiles(): Record<string, string> {
+  const files = foremanFactory();
+  files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!
+    .replace("    type: stub\n    model: none\n", "    type: claude-code\n    model: sonnet\n");
+  files[".factory/workers/planner/worker.md"] = worker("spec", alternate("gpt-6.2-sol"));
+  files[".factory/workers/implementer/worker.md"] = worker("implement", alternate("gpt-6.1-terra"));
+  return files;
+}
+
+const files = factoryFiles();
+makeRepo(files);
 
 const outside = join(root, "outside");
 mkdirSync(outside);
 
+const configFile = join(CHURN_CONFIG_DIR!, "config.yaml");
+const records = join(PROJECT_STATE_DIR, "churn.sqlite");
+const factoryFile = join(repo, ".factory/factory.yaml");
+const definition = files[".factory/factory.yaml"]!;
+/** The same with one more protected pattern. */
+const edited = definition.replace("  limits:\n", "  protectedPaths: [\"later/**\"]\n  limits:\n");
+
+const config = (factories: string, extra = "", account = "{}") =>
+  writeFileSync(configFile, `accounts:\n  personal: ${account}\n  work: {}\n${extra}factories:\n${factories}`);
+const register = () => config(`  - path: ${repo}\n`);
+
+function projectGuide() {
+  const result = churn(["guide", "project"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  return result.stdout;
+}
+
+function refusedProject(message: RegExp, cwd = repo) {
+  const result = spawnSync(process.execPath, [cli, "guide", "project"], { cwd, encoding: "utf8" });
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, message);
+  assert.ok(!result.stderr.includes(root), result.stderr);
+  assert.ok(!result.stderr.includes("SECRET"), result.stderr);
+}
+
 test("the index and each page print as the reader gives them, also outside a repository", async () => {
-  for (const topic of [undefined, ...topics.map((entry) => entry.topic)]) {
+  for (const topic of [undefined, ...Object.keys(pages)]) {
     const args = topic === undefined ? ["guide"] : ["guide", topic];
     const inside = churn(args);
     assert.equal(inside.status, 0, inside.stderr);
@@ -72,4 +116,137 @@ test("the selected release prints its own pages", async () => {
   const result = churn(["guide", "workflow"], { CHURN_STATE_DIR: state });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^# Workflow of the release\n/);
+  register();
+  const live = churn(["guide", "project"], { CHURN_STATE_DIR: state });
+  assert.equal(live.status, 0, live.stderr);
+  assert.match(live.stdout, /^Selected runtime: guide, no recorded version$/m);
+});
+
+test("a project that cannot be read gives a fixed diagnostic without paths", () => {
+  const message = /^the project here is not registered or not admitted; `churn driver-floor/;
+  register();
+  refusedProject(message, outside);
+  config("  []\n");
+  refusedProject(message);
+  config(`  - path: ${repo}\n`, `trees:\n  - { path: ${root}, accounts: [work] }\n`);
+  refusedProject(message);
+});
+
+test("the project page shows the live definition and creates no database", async () => {
+  register();
+  const page = projectGuide();
+  assert.match(page, /^Definition: the checkout$/m);
+  assert.match(page, /^Latest driver grant: none$/m);
+  assert.match(page, /^- implementer: claude-code, sonnet$/m);
+  assert.equal(page, `${await guideText("project", repo)}\n`);
+  assert.equal(churn(["guide", "project", "--repo", repo]).stdout, page);
+  assert.equal(existsSync(records), false);
+  assert.equal(existsSync(join(CHURN_STATE_DIR!, "churn.sqlite")), false);
+
+  writeFileSync(factoryFile, edited);
+  assert.match(projectGuide(), /^- later\/\*\*$/m);
+  writeFileSync(factoryFile, definition);
+  assert.ok(!projectGuide().includes("later"));
+});
+
+test("an invalid definition is refused without its text", () => {
+  register();
+  writeFileSync(factoryFile, definition.replace("attempts: 2", "attempts: SECRET-VALUE"));
+  refusedProject(/^the factory definition does not load; `churn worker-harness` shows why\n$/);
+  writeFileSync(factoryFile, definition);
+});
+
+test("the owner's choice shows the effective Codex models, and reading leaves the database as it is", () => {
+  register();
+  const db = openDb(records);
+  setWorkerHarness(db, repo, "codex");
+  db.close();
+  const before = readFileSync(records);
+  const page = projectGuide();
+  assert.match(page, /^Owner's worker harness choice: codex, chosen \d{4}-/m);
+  assert.match(page, /^- planner: codex, gpt-6\.2-sol, effort high$/m);
+  assert.match(page, /^- implementer: codex, gpt-6\.1-terra, effort high$/m);
+  assert.deepEqual(readFileSync(records), before);
+});
+
+test("a live grant shows its actions and expiry", () => {
+  // Only an installation with a side can grant.
+  config(`  - path: ${repo}\n`, `side: personal\ntrees:\n  - { path: ${root}, accounts: [personal] }\n`);
+  const issued = churn(["driver-grant", "issue", "--repo", repo, "--until", "2099-01-01T00:00:00Z"]);
+  assert.equal(issued.status, 0, issued.stderr);
+  const page = projectGuide();
+  assert.match(page, /^Latest driver grant: active, expiry 2099-01-01T00:00:00\.000Z$/m);
+  assert.match(page, /^Granted relay operations: answer, hand-in, reply, hold, release, retire-task$/m);
+});
+
+test("account values, secrets, commands and paths stay out of the page", () => {
+  config(`  - path: ${repo}\n`, "secrets:\n  token: { command: [echo, SECRET-COMMAND] }\n",
+    "{ env: { MY_TOKEN: SECRET-ENV } }");
+  writeFileSync(factoryFile, definition
+    .replace(/fixed: \{ run: .*\}$/m, "fixed: { run: \"echo SECRET-RUN\" }")
+    .replace("  limits:\n", "  protectedPaths: [\"docs/**\", /etc/SECRET-PATH]\n  limits:\n"));
+  const page = projectGuide();
+  assert.match(page, /^- docs\/\*\*\nProtected patterns not shown: 1$/m);
+  assert.ok(!page.includes("SECRET"), page);
+  assert.ok(!page.includes(root), page);
+  writeFileSync(factoryFile, definition);
+  register();
+});
+
+test("with a project home, only an approved commit shows", () => {
+  const home = join(root, "home");
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(home, name)), { recursive: true });
+    writeFileSync(join(home, name), text);
+  }
+  git(home, "init", "-q", "-b", "main");
+  const commit = (message: string) => {
+    git(home, "add", ".");
+    git(home, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+      "commit", "-q", "-m", message);
+    return git(home, "rev-parse", "HEAD");
+  };
+  const approve = (sha: string) => config(`  - path: ${repo}\n    home: { path: ${home}, commit: ${sha} }\n`);
+  const first = commit("factory");
+  writeFileSync(join(home, ".factory/factory.yaml"), edited);
+  const second = commit("later");
+
+  approve(first);
+  const before = projectGuide();
+  assert.match(before, new RegExp(`^Definition: project home at approved commit ${first}$`, "m"));
+  assert.ok(!before.includes("later"));
+  assert.ok(!before.includes(home));
+  approve(second);
+  assert.match(projectGuide(), /^- later\/\*\*$/m);
+  register();
+});
+
+test("a shared database with records of the project is the one read", () => {
+  register();
+  const path = join(CHURN_STATE_DIR!, "churn.sqlite");
+  const shared = openDb(path);
+  createOrder(shared, {
+    factory: "t", repo, slug: "shared", title: "Shared order", goal: "goal", direct: true, definitionHash: "hash",
+  });
+  setWorkerHarness(shared, repo, "claude-code");
+  shared.close();
+  // The project's own database says codex.
+  assert.match(projectGuide(), /^Owner's worker harness choice: claude-code, /m);
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
+});
+
+test("unreadable records are refused without a migration", () => {
+  register();
+  const message = /^the project's records cannot be read; run `churn reconcile`, then try again\n$/;
+  const db = new DatabaseSync(records);
+  db.exec("UPDATE schema_version SET version = 1");
+  db.close();
+  const before = readFileSync(records);
+  refusedProject(message);
+  assert.deepEqual(readFileSync(records), before);
+
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(`${records}${suffix}`, { force: true });
+  writeFileSync(records, "not a database, SECRET-BYTES");
+  refusedProject(message);
+  assert.equal(readFileSync(records, "utf8"), "not a database, SECRET-BYTES");
 });

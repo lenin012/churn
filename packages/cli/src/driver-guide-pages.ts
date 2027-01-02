@@ -12,6 +12,7 @@ export const topics: { topic: string; when: string }[] = [
   { topic: "reports", when: "what happened, what it cost, or a dashboard" },
   { topic: "skill-evaluation", when: "measuring whether a skill helps" },
   { topic: "driver-authority", when: "what the driver may do for the owner" },
+  { topic: "project", when: "this project's live configuration: roles, checks, lanes, protected paths and grant" },
 ];
 
 const marks = [
