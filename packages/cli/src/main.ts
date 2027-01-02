@@ -21,6 +21,7 @@ import { cliOptions, driverMcp, enterDriverMcp } from "./driver-mcp.ts";
 import { driverGrantCommand } from "./driver-grant.ts";
 import { fullCheck, fullCheckRun } from "./full-check.ts";
 import { grantRun } from "./grant-run.ts";
+import { guideCommand } from "./driver-guide.ts";
 import { leadRun } from "./lead-run.ts";
 import { approve, migrate, relink } from "./home.ts";
 import { merge, mergeRun } from "./merge.ts";
@@ -99,6 +100,7 @@ const usage = `usage:
   churn driver-mcp --repo <repo>
   churn driver-grant issue --repo <repo> --until <future time>
   churn driver-grant revoke --repo <repo>
+  churn guide [topic] [--repo <path>]
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]
@@ -451,6 +453,9 @@ async function main() {
     ((first === "issue" && values.until?.trim() && Object.keys(values).every((name) => ["repo", "until"].includes(name))) ||
      (first === "revoke" && Object.keys(values).length === 1))) {
     await driverGrantCommand(first as "issue" | "revoke", values.repo, values.until);
+  } else if (command === "guide" && positionals.length <= 2 && Object.keys(values).every((name) => name === "repo") &&
+    (values.repo === undefined || values.repo.trim())) {
+    await guideCommand(first, values.repo);
   } else if (command === "console" && !second && Object.keys(values).every((name) => name === "continue")) {
     await ownerConsole(first, { continue: values.continue });
   } else if (
@@ -485,7 +490,7 @@ async function main() {
     throw new Error(usage);
   }
   // Not for what a worker or the factory runs by itself, nor for the dashboard, which shows its own.
-  const quiet = ["attempt", "check", "rm", "dashboard", "driver-floor", "driver-mcp", "release-info", "definition-info", "validate-definition"];
+  const quiet = ["attempt", "check", "rm", "dashboard", "driver-floor", "driver-mcp", "release-info", "definition-info", "validate-definition", "guide"];
   const own = !quiet.includes(command!) && !command!.endsWith("-run");
   if (own && !process.exitCode) await warnNoSide();
 }

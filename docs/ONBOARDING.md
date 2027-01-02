@@ -713,6 +713,7 @@ Other commands:
 | `churn wake <order id>` | Asks the foreman to look at an order again. |
 | `hc read <terminal>` | Shows a worker's terminal. The roster names the terminal of each running attempt. |
 | `churn worker-harness [claude-code\|codex]` | Shows, or switches, the harness of this project's future workers ([section 9](#9-the-subscriptions-allowance)). |
+| `churn guide [topic]` | Shows a short page on how Churn works. Without a topic, lists the pages. |
 
 **A refused order cannot be held or cancelled.** When a side no longer admits a repository, `hold`, `release`, `cancel`, `retire-task`, `wake`, `merge` and `say` all refuse its orders, and nothing new starts for it. Its queued work and waiting merges stay. To act on an order, first make the repository admitted again, as the refusal says, then run the command; `churn reconcile` takes up the waiting work. To stop a worker that is still running without doing that, run `hc kill <terminal>` with the terminal that the roster names.
 
