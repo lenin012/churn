@@ -49,6 +49,7 @@ function factoryRepo(name: string) {
   const path = join(root, name);
   mkdirSync(join(path, ".factory"), { recursive: true });
   git(path, "init", "-q", "-b", "main");
+  git(path, "config", "commit.gpgsign", "false");
   writeFileSync(join(path, ".factory/factory.yaml"), "x-churn: { id: t, account: personal }\n");
   git(path, "add", ".");
   git(path, "commit", "-qm", "factory");

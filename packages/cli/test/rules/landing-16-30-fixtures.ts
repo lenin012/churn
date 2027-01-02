@@ -52,6 +52,7 @@ class Repository {
   useRealGit() {
     const git = (...args: string[]) => realGit("git", ["-C", this.worktree, ...args], { encoding: "utf8" });
     git("init", "-q");
+    git("config", "commit.gpgsign", "false");
     git("add", "-A");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
     this.real = true;

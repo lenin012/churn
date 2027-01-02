@@ -243,6 +243,7 @@ test("orders-18 detects an unstaged submodule checkout change", async (t) => {
   const id = await l.launch("spiker", ["lint", "next"]);
   const git = l.git.useRealGit();
   git("init", "-q", "sub");
+  git("-C", "sub", "config", "commit.gpgsign", "false");
   writeFileSync(join(l.git.worktree, "sub", "file"), "first");
   git("-C", "sub", "add", "file");
   git("-C", "sub", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first");
@@ -263,6 +264,7 @@ test("orders-18 detects a submodule checkout change at a non-UTF-8 path", async 
   const sub = join(l.git.worktree, "sub");
   const raw = Buffer.concat([Buffer.from(`${l.git.worktree}/sub-`), Buffer.from([255])]);
   git("init", "-q", "sub");
+  git("-C", "sub", "config", "commit.gpgsign", "false");
   writeFileSync(join(sub, "file"), "first");
   git("-C", "sub", "add", "file");
   git("-C", "sub", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first");

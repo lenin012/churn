@@ -192,6 +192,7 @@ test("an installation takes the release that the owner cuts, by its tag", { time
   const cutSource = sourceRepo(join(root, "cut-source"), factory());
   symlinkSync(fileURLToPath(new URL("../../../../node_modules", import.meta.url)), join(cutSource, "node_modules"));
   git(cutSource, "config", "tag.gpgSign", "false");
+  git(cutSource, "config", "tag.forceSignAnnotated", "false");
   mark(cutSource, "CUT");
   const tagged = commit(cutSource);
 

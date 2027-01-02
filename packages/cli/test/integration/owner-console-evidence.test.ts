@@ -47,6 +47,7 @@ function project(files: Record<string, string> = {}) {
     writeFileSync(join(repo, path), text);
   }
   git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "commit.gpgsign", "false");
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "files");
   writeFileSync(
