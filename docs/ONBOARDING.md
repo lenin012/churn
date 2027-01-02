@@ -888,7 +888,7 @@ After `churn update`, you can check this on one **new** order with a Sonnet impl
 
 - **Needs you:** what waits for you now, whatever the window.
 - **Landed:** the groups that landed in the window, with their metrics.
-- **Reviewer notes:** the optional findings still open of the reviews of those landings.
+- **Reviewer notes:** the optional findings of the reviews of those landings, each open in the review that gave it. A later review may have marked it fixed.
 - **Done in your name:** what the driver did under your grant.
 - **Stopped:** blocks, cancellations, failed requests and discards, with a reason only where the records tie one to that stop.
 - **Spend:** the list price of the runs that ended in the window. Driver sessions are not counted.

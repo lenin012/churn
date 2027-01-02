@@ -2,7 +2,7 @@
 import { requestList } from "./curate.ts";
 import { type LineRepo, type Need, needsOf } from "./dashboard-line.ts";
 import { SAME } from "./landing-first-pass.ts";
-import type { PriceCard } from "./list-price.ts";
+import { type PriceCard, RateError } from "./list-price.ts";
 import type { RecapSource } from "./recap-records.ts";
 import { BASIS, reworkStarts, usageWindow } from "./report-usage.ts";
 import { cancelledIn, firstPassShare, landingGroups, landingIn, leadOf } from "./report.ts";
@@ -106,7 +106,7 @@ function landedOf(source: RecapSource, from: number, to: number, card: PriceCard
   };
 }
 
-/** The optional findings still open of every review of the landed orders, also of reviews before the window. */
+/** The optional findings that each review of the landed orders gave as open, also of reviews before the window. */
 function reviewerNotesOf(source: RecapSource, landed: ReturnType<typeof landedOf>["landed"]) {
   const landingOf = new Map(landed.flatMap(({ group, landing }) =>
     group.orders.map(({ orderId }) => [orderId, landing!.orderId])));
@@ -182,8 +182,17 @@ function stoppedOf(source: RecapSource, from: number, to: number) {
   };
 }
 
-/** The window is `[from, to)`, in ms. */
-export function recapOf(source: RecapSource, { from, to, card }: Window) {
+/** The window is `[from, to)`, in ms. A card with a bad rate for one of the runs is taken as unavailable. */
+export function recapOf(source: RecapSource, window: Window) {
+  try {
+    return sectionsOf(source, window);
+  } catch (error) {
+    if (!(error instanceof RateError)) throw error;
+    return sectionsOf(source, { ...window, card: null });
+  }
+}
+
+function sectionsOf(source: RecapSource, { from, to, card }: Window) {
   // A card that lists no model prices nothing.
   const prices = card ?? { path: "", models: {} };
   const { landed, undated, items } = landedOf(source, from, to, prices);

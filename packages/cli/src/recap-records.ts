@@ -8,8 +8,13 @@ import { addHomePatches } from "./roster.ts";
 import { runsOf } from "./run-usage.ts";
 import { firstOfEach, readDbs, type Unread } from "./state.ts";
 
-/** One database, of the paths that name `project`, or of all paths without one, in one state of it. */
-export function recapRead(db: Db, project?: string) {
+/**
+ * One database, of the paths that name `project`, or of all paths without one, in one state of it. `known` is what the
+ * caller has read in that state already; its rows are kept, not copied.
+ */
+export function recapRead(
+  db: Db, project?: string, known?: { rows: ReturnType<typeof rosterRows>; requests: ReturnType<typeof requestRows> },
+) {
   const read = () => {
     // A driver grant may name a path that no order or request records.
     const paths = [...new Set([...recordRepos(db), ...grantRows(db).map((grant) => grant.repo)])]
@@ -17,8 +22,8 @@ export function recapRead(db: Db, project?: string) {
     const wanted = new Set(paths);
     return {
       repos: paths.map((repo) => ({ repo, report: reportRecords(db, repo), recap: recapRecords(db, repo) })),
-      rows: rosterRows(db, { retirement: true }).filter((row) => wanted.has(row.repo)),
-      requests: requestRows(db).filter((request) => wanted.has(request.repo)),
+      rows: (known?.rows ?? rosterRows(db, { retirement: true })).filter((row) => wanted.has(row.repo)),
+      requests: (known?.requests ?? requestRows(db)).filter((request) => wanted.has(request.repo)),
     };
   };
   return db.isTransaction ? read() : readSnapshot(db, read);
@@ -62,8 +67,8 @@ export function recapSource(project: string, stores: RecapStore[], unread: Unrea
     operations: firstOfEach(repos.flatMap(({ recap }) => recap.operations), (operation) => operation.id),
     /** What every section misses. */
     gaps: unread.map(({ path, kind }) => `The records in ${path} could not be read (${kind}), so they are missing.`),
-    patchGaps: rows.filter((row) => row.home_patch?.patch && !(row as { homePatch?: unknown }).homePatch).map((row) =>
-      `The home patch of ${row.order_id} is not listed: it is applied, no longer fits, or its project home cannot be used.`),
+    patchGaps: rows.filter((row) => (row as { homeUnusable?: boolean }).homeUnusable).map((row) =>
+      `The home patch of ${row.order_id} is not listed: its project home or the user config cannot be used.`),
   };
 }
 

@@ -14,6 +14,7 @@ import { canonical } from "../../src/project-home.ts";
 import { readRecap, recapRead, recapSource } from "../../src/recap-records.ts";
 import { recapOf } from "../../src/recap.ts";
 import { reportOf } from "../../src/report.ts";
+import { homePatchState } from "../../src/roster.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-recap-"));
 const previous = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR,
@@ -188,6 +189,26 @@ test("a ready patch without a usable home is disclosed as a gap", async () => {
   const found = await readRecap("/patched");
   assert.equal(found.patchGaps.length, 1);
   assert.match(found.patchGaps[0]!, /^The home patch of t\/patch is not listed/);
+});
+
+test("an applied or superseded patch is neither listed nor a gap", () => {
+  const db = openDb(join(root, "settled.sqlite"));
+  const orderId = order(db, "/settled", "patch", "patch", true);
+  setMerged(db, orderId, "c");
+  db.prepare("UPDATE home_patches SET patch_path = '/home.patch' WHERE order_id = ?").run(orderId);
+  const ready = { base: "home", patch: "/home.patch" };
+  const needsYou = (state: object) => {
+    const read = recapRead(db, "/settled");
+    Object.assign(read.rows[0]!, state);
+    const found = recapOf(recapSource("/settled", [read], []), { from, to, card }).needsYou;
+    return [found.items.map((item) => item.kind), found.gaps.length];
+  };
+  const home = { path: "/home", commit: "home" };
+  assert.deepEqual(needsYou(homePatchState(home, ready, () => false)), [["homePatch"], 0]);
+  assert.deepEqual(needsYou(homePatchState(home, ready, () => true)), [[], 0]);
+  assert.deepEqual(needsYou(homePatchState({ ...home, commit: "later" }, ready, () => false)), [[], 0]);
+  assert.deepEqual(needsYou(homePatchState(undefined, ready, () => false)), [[], 1]);
+  db.close();
 });
 
 const at = (hour: number, day = 1) => new Date(Date.UTC(2026, 2, day, hour)).toISOString();
@@ -472,6 +493,9 @@ test("missing prices are null or partial, not zero", () => {
   assert.deepEqual(none.landed.items.map((item) => item.listPriceUsd), [null, null]);
   assert.deepEqual([none.spend.listPriceUsd, none.spend.listPriceUsdPerLanding, none.spend.ordersLanded], [null, null, 2]);
   assert.match(none.spend.gaps.join(), /price card is unavailable/);
+
+  const bad = { path: "private card", models: { m: { ...card.models.m, input_cost_per_token: "3" } } };
+  assert.deepEqual(recapOf(source("/prices", db), { from, to, card: bad }), none);
   db.close();
 });
 

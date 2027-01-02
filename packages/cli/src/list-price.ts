@@ -84,6 +84,9 @@ export async function configuredCard(dir = process.env.CHURN_CONFIG_DIR!): Promi
   return path === undefined ? bundledCard() : loadPriceCard(path);
 }
 
+/** A rate of the card that is not a price. */
+export class RateError extends Error {}
+
 /** A split run has no price unless every part has one. */
 export function priceOf(run: RunTokens, card: PriceCard): Price {
   if (!run.modelParts) return priceOfModel(run, card);
@@ -120,7 +123,7 @@ function priceOfModel(run: RunTokens, { path, models }: PriceCard): Price {
       return 0;
     }
     if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0) {
-      throw new Error(`${path}: ${model} ${field} is not a price`);
+      throw new RateError(`${path}: ${model} ${field} is not a price`);
     }
     return tokens * rate;
   };

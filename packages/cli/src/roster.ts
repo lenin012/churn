@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { AccountAllowance, AllowanceWindow, UserConfig } from "@churn/contracts";
+import type { AccountAllowance, AllowanceWindow, ProjectHome, UserConfig } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import { codexHold, codexMeter, freshPercent } from "./codex-meter.ts";
@@ -93,9 +93,20 @@ function readingOf(entry: AccountAllowance | undefined, window: AllowanceWindow[
   return { usedPercent: row.usedPercent, readAt: reading!.readAt };
 }
 
+/** What `addHomePatches` sets for a ready patch. Nothing where a usable home has moved on or holds the patch already. */
+export function homePatchState(
+  home: ProjectHome | undefined,
+  { base, patch }: { base: string; patch: string },
+  applied: (home: ProjectHome) => boolean,
+) {
+  if (!home) return { homeUnusable: true };
+  if (home.commit !== base || applied(home)) return {};
+  return { homePatch: { patch, base, command: patchCommand(home.path, patch) } };
+}
+
 /**
  * Sets `homePatch` on the rows whose patch is ready, still fits (the approved commit of the home is its base), and is in
- * no commit of the home yet.
+ * no commit of the home yet. Sets `homeUnusable` where the home or the user config cannot be used to tell.
  */
 export async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promise<void> {
   const ready = (rows as any[]).filter((order) => order.home_patch?.patch);
@@ -104,6 +115,7 @@ export async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promi
   try {
     config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
   } catch {
+    for (const order of ready) order.homeUnusable = true;
     return;
   }
   for (const order of ready) {
@@ -112,12 +124,10 @@ export async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promi
       home = homeOf(config, order.repo);
     } catch {
       // The caller names a home that cannot be used, with its remedy.
-      continue;
     }
     const { base, patch } = order.home_patch;
-    if (home && home.commit === base && !isApplied(home, { orderId: order.order_id, base, patch })) {
-      order.homePatch = { patch, base, command: patchCommand(home.path, patch) };
-    }
+    Object.assign(order, homePatchState(home, { base, patch },
+      (usable) => isApplied(usable, { orderId: order.order_id, base, patch })));
   }
 }
 

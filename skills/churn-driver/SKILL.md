@@ -483,7 +483,7 @@ Keep the `reviewerNotes.items[]` whose `landing` is the landed order. If `review
 
 | Field of `churn recap --repo <path> --since <timestamp> --json` | Meaning |
 |---|---|
-| reviewerNotes.items[] | The optional findings still open of the reviews of what landed |
+| reviewerNotes.items[] | The optional findings of the reviews of what landed, each open in the review that gave it. A later review may have marked it fixed |
 | reviewerNotes.items[].landing | The order that landed the note |
 | reviewerNotes.items[].file | The file that the note is about |
 | reviewerNotes.items[].startLine | Its first line |

@@ -144,6 +144,14 @@ test("an unread store shows as unavailable, not as empty", async () => {
   }
 });
 
+test("a bad rate on the price card leaves the recap without prices, and does not fail the snapshot", () => {
+  const store = records("bad-rate");
+  const bad = { path: "private card", models: { m: { ...card.models.m, input_cost_per_token: "3" } } };
+  const recaps = recapsOf(projects, [store], [], now, bad);
+  assert.deepEqual(recaps, recapsOf(projects, [store], [], now, null));
+  assert.ok(!JSON.stringify(recaps).includes("private card"));
+});
+
 test("missing prices show as unavailable and the other sections remain", async () => {
   const { floor } = await draw(recapsOf(projects, [records("unpriced")], [], now, null));
   const text = articles(floor)[0]!.textContent;

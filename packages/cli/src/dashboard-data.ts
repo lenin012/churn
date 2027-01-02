@@ -287,12 +287,13 @@ export function recapsOf(projects: Project[], stores: RecapStore[], unread: Unre
 
 /** Everything that the floor page shows. */
 export async function readFloor(now = new Date()) {
-  const { found, unread } = readDbs((db) => (
-    {
-      rows: rosterRows(db, { retirement: true }), requests: requestRows(db), records: timingRecords(db), open: openRepos(db),
-      checked: fullCheckRecords(db), waits: runtimeWaits(db), recap: recapRead(db),
-    }
-  ));
+  const { found, unread } = readDbs((db) => {
+    const known = { rows: rosterRows(db, { retirement: true }), requests: requestRows(db) };
+    return {
+      ...known, records: timingRecords(db), open: openRepos(db),
+      checked: fullCheckRecords(db), waits: runtimeWaits(db), recap: recapRead(db, undefined, known),
+    };
+  });
   const waits = found.flatMap((database) => database.waits);
   const top = statePaths(process.env).top;
   const checked = found.flatMap((database) => database.checked);
@@ -315,8 +316,8 @@ export async function readFloor(now = new Date()) {
   const next = nextOf(projects);
   const fullChecks = await fullCheckStatus(projects, checked);
   const card = await configuredCard().catch(() => null);
-  // `rosterOf` has set the home patches on these rows, so that no `git` runs twice.
-  const recaps = recapsOf(projects, found.map(({ recap, rows }) => ({ ...recap, rows })), unread, now, card);
+  // `rosterOf` has set the home patches on the rows that these share, so that no `git` runs twice.
+  const recaps = recapsOf(projects, found.map(({ recap }) => recap), unread, now, card);
 
   return {
     fullChecks,
