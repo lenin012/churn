@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2027-01-01
 - Supersedes: [0082](0082-installations-run-owner-selected-releases.md) in part, for driver MCP guard duration.
+- Changed in part by [0155](0155-add-the-driver-guide-to-mcp.md) (proposed).
 
 ## Context
 

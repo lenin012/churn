@@ -20,6 +20,7 @@ import { finishStops, wakeInTurn } from "./order.ts";
 import { landingDefinition } from "./merge.ts";
 import { loadFactory } from "./start.ts";
 import { orderGit } from "./order-git.ts";
+import { guideText } from "./driver-guide.ts";
 import { enter, leave, share } from "./release-guard.ts";
 import { readSelection, releasesDir } from "./release-state.ts";
 
@@ -51,7 +52,7 @@ export function enterDriverMcp(top: string, args: string[]): void {
 }
 
 type Project = Awaited<ReturnType<typeof driverProject>>;
-type Name = "floor" | "order" | "request" | "diff" | "relay";
+type Name = "floor" | "order" | "request" | "diff" | "guide" | "relay";
 type Arguments = Record<string, string | boolean | number>;
 
 export function readDriverRequest(id: string, dirs = dbDirs()): RequestRow {
@@ -268,6 +269,7 @@ const schemas = {
   order: { properties: { id: "string", full: "boolean" }, required: ["id"] },
   request: { properties: { id: "string", full: "boolean" }, required: ["id"] },
   diff: { properties: { id: "string", file: "string" }, required: ["id"] },
+  guide: { properties: { topic: "string" }, required: [] },
   relay: { properties: { operation: "string", key: "string", id: "string", text: "string", revision: "string", until: "string", lane: "string", task: "number", reason: "string" }, required: ["operation", "key"] },
 } as const;
 
@@ -286,6 +288,7 @@ const descriptions: Record<Name, string> = {
   order: "Read an order in this project.",
   request: "Read a request in this project.",
   diff: "Read an order's changed files or one file's patch.",
+  guide: "Read how Churn works as plain text: the topic index, or one topic. The topic project shows the live configuration.",
   relay: "Relay an allowed operation under the project's live driver grant. " +
     Object.entries(relayFields).map(([operation, fields]) =>
       `${operation}: required ${[...schemas.relay.required, ...fields.required].join(", ")}; optional ${fields.optional.length ? fields.optional.join(", ") : "none"}.`).join(" "),
@@ -347,7 +350,9 @@ export function createDriverMcpHandler(project: Project, implementations: Driver
       const implementation = implementations[name];
       if (!implementation) throw new Error("This tool is not available yet");
       const value = await implementation(project, args as Arguments);
-      return answer({ id, result: { content: [{ type: "text", text: JSON.stringify(value) ?? "null" }] } });
+      // The guide is prose for the model; every other tool returns records.
+      const text = name === "guide" ? value as string : JSON.stringify(value) ?? "null";
+      return answer({ id, result: { content: [{ type: "text", text }] } });
     } catch (cause) {
       return answer({ id, result: { content: [{ type: "text", text: cause instanceof Error ? cause.message : String(cause) }], isError: true } });
     }
@@ -414,19 +419,23 @@ export async function guardedDriverMcpHandler(repo: string, top: string, impleme
       return read(bound, args);
     };
   }
+  /** Holds the shared guard for the call, and refuses once another runtime is selected. */
+  const guarded = (run: NonNullable<DriverTools[Name]>) => async (bound: Project, args: Arguments) => {
+    share(top);
+    try {
+      const selection = readSelection(top);
+      if (selection?.restoring) throw new Error("a rollback has not finished restoring the databases; run `churn update --rollback --restore-backup`");
+      if (selection?.current.id !== runtimeId) throw new Error("The runtime release changed; start a new driver session.");
+      return await run(bound, args);
+    } finally {
+      leave();
+    }
+  };
+  const { guide } = implementations;
   return createDriverMcpHandler(project, {
     ...reads,
-    relay: async (bound, args) => {
-      share(top);
-      try {
-        const selection = readSelection(top);
-        if (selection?.restoring) throw new Error("a rollback has not finished restoring the databases; run `churn update --rollback --restore-backup`");
-        if (selection?.current.id !== runtimeId) throw new Error("The runtime release changed; start a new driver session.");
-        return await implementations.relay!(bound, args);
-      } finally {
-        leave();
-      }
-    },
+    ...(guide && { guide: guarded(guide) }),
+    relay: guarded((bound, args) => implementations.relay!(bound, args)),
   });
 }
 
@@ -440,6 +449,7 @@ export async function driverMcp(repo: string, top: string): Promise<void> {
       driverOrderOwnership(project.repo, args.id as string);
       return driverDiff(await driverComparison(args.id as string, project.repo), args.file as string | undefined);
     },
+    guide: (project, args) => guideText(args.topic as string | undefined, project.repo, project.repo),
   });
   process.stdout.on("error", () => {});
   const lines = createInterface({ input: process.stdin });

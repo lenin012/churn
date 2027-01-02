@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2027-01-01
 - Supersedes: nothing. It adds to [0072](0072-start-a-claude-code-driver-session.md).
+- Changed in part by [0155](0155-add-the-driver-guide-to-mcp.md) (proposed).
 
 ## Context
 

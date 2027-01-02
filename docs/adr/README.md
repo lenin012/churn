@@ -64,6 +64,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | driver session | The owner's Claude Code or Codex session that `churn driver` starts in a project's main checkout (ADRs 0072, 0136). It is neither the driver nor a worker. |
 | owner console | The owner's Pi client that `churn console` starts in a project's main checkout (ADR 0075). It is not the driver, a driver session or a worker. |
 | direct edit | One exact displayed patch that the owner applies from the owner console to the main checkout, uncommitted, with no proof, review or landing (ADR 0077). |
+| driver guide | The text on how Churn works that the running release ships, by topic, and the live `project` page: `churn guide` and the driver MCP tool `guide` (ADR 0155). |
 | relay follow-up | What a committed driver action still has to start or end (ADR 0145). |
 | roster | The list of work orders and tasks, running and next, across repositories. |
 | mod | A herdr-app panel kept in this repository. |
@@ -284,3 +285,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0152](0152-cap-implementer-resume-context.md) | A Claude Code implementer starts cold when the step before it ended at 120,000 context tokens | proposed |
 | [0153](0153-record-order-release-results.md) | Record what an order release lifted and what remains in the driver operation's result | proposed |
 | [0154](0154-show-a-read-only-project-recap.md) | A project recap is read from the records and stored nowhere | proposed |
+| [0155](0155-add-the-driver-guide-to-mcp.md) | The driver MCP server serves the guide as plain text | proposed |

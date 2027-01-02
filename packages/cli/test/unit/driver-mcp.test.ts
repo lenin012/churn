@@ -28,16 +28,15 @@ test("driver MCP guards each relay and releases its startup guard", async () => 
   let refuse = false;
   let unblock: (() => void) | undefined;
   let started: (() => void) | undefined;
-  const implementations = {
-    floor: () => ({ ok: true }),
-    relay: async () => {
-      calls++;
-      started?.();
-      if (unblock) await new Promise<void>((resolve) => { unblock = resolve; });
-      if (refuse) throw new Error("refused");
-      return { ok: true };
-    },
+  const held = async () => {
+    calls++;
+    started?.();
+    if (unblock) await new Promise<void>((resolve) => { unblock = resolve; });
+    if (refuse) throw new Error("refused");
+    return "ok";
   };
+  const implementations = { floor: () => ({ ok: true }), relay: held, guide: held };
+  const guarded = ["relay", "guide"];
   const call = async (handle: Awaited<ReturnType<typeof guardedDriverMcpHandler>>, name: string) => JSON.parse((await handle(JSON.stringify({
     jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: name === "relay" ? { operation: "release", key: "k", id: "i", revision: "r" } : {} },
   })))!).result;
@@ -54,37 +53,44 @@ test("driver MCP guards each relay and releases its startup guard", async () => 
     });
     exclusive();
     await withSwitch(top, () => {});
-    const entered = new Promise<void>((resolve) => { started = resolve; });
-    unblock = () => {};
-    const pending = call(handle, "relay");
-    await entered;
-    assert.throws(exclusive);
-    unblock!();
-    assert.equal((await pending).isError, undefined);
-    exclusive();
-    unblock = undefined;
-    refuse = true;
-    assert.equal((await call(handle, "relay")).isError, true);
-    exclusive();
-    refuse = false;
+    for (const name of guarded) {
+      const entered = new Promise<void>((resolve) => { started = resolve; });
+      unblock = () => {};
+      const pending = call(handle, name);
+      await entered;
+      assert.throws(exclusive);
+      unblock!();
+      assert.equal((await pending).isError, undefined);
+      exclusive();
+      unblock = undefined;
+      refuse = true;
+      assert.equal((await call(handle, name)).isError, true);
+      exclusive();
+      refuse = false;
+    }
     await writeSelection(top, { ...selection, current: release("two") });
-    const changed = await call(handle, "relay");
-    assert.equal(changed.isError, true);
-    assert.match(changed.content[0].text, /start a new.*session/i);
-    assert.equal(calls, 2);
-    exclusive();
+    for (const name of guarded) {
+      const changed = await call(handle, name);
+      assert.equal(changed.isError, true);
+      assert.match(changed.content[0].text, /start a new.*session/i);
+      exclusive();
+    }
+    assert.equal(calls, 4);
     assert.equal((await call(handle, "floor")).isError, undefined);
     await writeSelection(top, { ...selection, restoring: { saved: "backup", databases: [] } });
-    assert.match((await call(handle, "relay")).content[0].text, /rollback has not finished/);
-    assert.match((await call(handle, "floor")).content[0].text, /rollback has not finished/);
-    exclusive();
+    for (const name of [...guarded, "floor"]) {
+      assert.match((await call(handle, name)).content[0].text, /rollback has not finished/);
+      exclusive();
+    }
     rmSync(join(releasesDir(top), "current.json"));
     share(top);
     const checkout = await guardedDriverMcpHandler(top, top, implementations, async () => project);
     await writeSelection(top, selection);
-    assert.match((await call(checkout, "relay")).content[0].text, /start a new.*session/i);
-    assert.equal(calls, 2);
-    exclusive();
+    for (const name of guarded) {
+      assert.match((await call(checkout, name)).content[0].text, /start a new.*session/i);
+      exclusive();
+    }
+    assert.equal(calls, 4);
   } finally {
     leave();
     for (const [key, value] of Object.entries(previous)) {
@@ -545,7 +551,7 @@ test("driver MCP speaks JSON-RPC and validates before dispatch", async () => {
   assert.deepEqual(initialized.result.capabilities, { tools: {} });
   assert.equal(await send({ jsonrpc: "2.0", method: "notifications/initialized" }), undefined);
   const listed = (await send(request("list", "tools/list"))).result.tools as { name: string; description: string; inputSchema: Record<string, unknown> }[];
-  assert.deepEqual(listed.map((tool) => tool.name), ["floor", "order", "request", "diff", "relay"]);
+  assert.deepEqual(listed.map((tool) => tool.name), ["floor", "order", "request", "diff", "guide", "relay"]);
   for (const tool of listed) {
     assert.equal(tool.inputSchema.type, "object");
     for (const keyword of ["oneOf", "anyOf", "allOf"]) assert.equal(Object.hasOwn(tool.inputSchema, keyword), false);
@@ -575,6 +581,27 @@ test("driver MCP speaks JSON-RPC and validates before dispatch", async () => {
   assert.deepEqual(JSON.parse(result.result.content[0].text), { id: "one" });
   assert.equal(calls, 1);
   assert.equal((await send(request(5, "tools/call", { name: "floor" }))).result.isError, true);
+});
+
+test("guide returns plain text and takes only a topic", async () => {
+  const text = "# Page\n- a \"quoted\" line";
+  const topics: unknown[] = [];
+  const project = { repo: "/project" } as Parameters<typeof createDriverMcpHandler>[0];
+  const handle = createDriverMcpHandler(project, {
+    guide: (_, args) => { topics.push(args.topic); return text; },
+    floor: () => "record",
+  });
+  const call = async (name: string, args: object) => JSON.parse((await handle(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+  })))!);
+  for (const args of [{}, { topic: "workflow" }]) {
+    assert.deepEqual((await call("guide", args)).result, { content: [{ type: "text", text }] });
+  }
+  assert.equal((await call("floor", {})).result.content[0].text, "\"record\"");
+  for (const args of [{ repo: "/other" }, { topic: 1 }, { topic: " " }, { topic: "" }]) {
+    assert.equal((await call("guide", args)).error.code, -32602, JSON.stringify(args));
+  }
+  assert.deepEqual(topics, [undefined, "workflow"]);
 });
 
 test("driver MCP ignores request metadata without loosening validation", async () => {
