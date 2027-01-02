@@ -164,7 +164,7 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
 }
 
 // Claude Code needs `type` to read a server with a `url`.
-const mcpServer = (server: McpServer) => ("url" in server ? { type: "http", ...server } : server);
+export const mcpServer = (server: McpServer) => ("url" in server ? { type: "http", ...server } : server);
 
 /** Each event's groups from every source, in the sources' order. */
 function hooks(sources: Role["hooks"]) {

@@ -1,4 +1,4 @@
-export { createClaudeCodeAdapter, fileDiffCommand } from "./claude-code.ts";
+export { createClaudeCodeAdapter, fileDiffCommand, mcpServer } from "./claude-code.ts";
 export { readClaudeUsage } from "./claude-usage.ts";
 export {
   mergeCodexWindows, readCodexDirection, readCodexSettlement, readCodexTranscript, readCodexWindows,

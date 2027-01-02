@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -247,6 +248,58 @@ test("a refused project starts nothing and writes no shim", () => {
     fresh(config);
     refused([repo], diagnostic);
     assert.equal(existsSync(statePaths(process.env).churn), false);
+  }
+});
+
+function skillSource(name: string) {
+  const path = join(root, randomUUID(), name);
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, "SKILL.md"), "# skill\n");
+  return path;
+}
+
+test("a project's skills load from a plugin outside the checkout", () => {
+  const source = skillSource("review");
+  mkdirSync(join(source, "notes"));
+  mkdirSync(join(source, ".git"));
+  writeFileSync(join(source, "notes/deep.md"), "deep\n");
+  writeFileSync(join(source, "../outside.md"), "outside\n");
+  symlinkSync("../outside.md", join(source, "link.md"));
+  const mcpServers = { docs: { url: "https://example.test/mcp", tools: ["search"] } };
+  fresh({ ...base, factories: [{ path: repo, driver: { mcpServers, skills: [source] } }, { path: other }] });
+  const read = () => [git(repo, "status", "--porcelain"), readdirSync(source, { recursive: true }).sort()];
+  const before = read();
+  const plugin = join(statePaths(process.env, "t").root, "driver/project");
+  const first = launch();
+  assert.equal(first.argv[first.argv.indexOf("--plugin-dir") + 1], plugin);
+  const copied = join(plugin, "skills/review");
+  assert.equal(readFileSync(join(copied, "notes/deep.md"), "utf8"), "deep\n");
+  assert.equal(existsSync(join(copied, ".git")), false);
+  assert.ok(lstatSync(join(copied, "link.md")).isFile());
+  assert.equal(readFileSync(join(copied, "link.md"), "utf8"), "outside\n");
+  assert.deepEqual(read(), before);
+  assert.equal(existsSync(join(root, ".claude/skills")), false);
+
+  rmSync(join(source, "notes/deep.md"));
+  launch();
+  assert.equal(existsSync(join(copied, "notes/deep.md")), false);
+  assert.deepEqual(readdirSync(dirname(plugin)), ["project"]);
+
+  const undeclared = launch([], other);
+  assert.ok(!undeclared.argv.includes("--plugin-dir"));
+  const mcp = JSON.parse(undeclared.argv[undeclared.argv.indexOf("--mcp-config") + 1]);
+  assert.deepEqual(Object.keys(mcp.mcpServers), ["churn"]);
+});
+
+test("a skill that cannot be copied starts nothing", () => {
+  for (const target of ["missing", "."]) {
+    const source = skillSource("broken");
+    symlinkSync(target, join(source, "link"));
+    fresh({ ...base, factories: [{ path: repo, driver: { skills: [source] } }] });
+    // No slash, so no path.
+    refused([repo], /^[^/]*the driver skill "broken" cannot be copied[^/]*$/);
+    assert.equal(existsSync(statePaths(process.env).churn), false);
+    assert.deepEqual(readdirSync(join(statePaths(process.env, "t").root, "driver")), []);
   }
 });
 

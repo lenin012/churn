@@ -378,11 +378,49 @@ test("driver registers its project MCP server and preserves launch settings and 
   assert.match(settings.hooks.SessionStart[1].hooks[0].command, /driver-floor --repo/);
   assert.deepEqual(argv.slice(-input.args.length - 2), ["--system-prompt-snapshot", "off", ...input.args]);
   assert.ok(!driverArguments({ ...input, args: [] }).includes("--system-prompt-snapshot"));
+  const resources = { mcpServers: { docs: { url: "https://example.test/mcp", tools: ["search"] } } };
   for (const flag of ["--mcp-config", "--strict-mcp-config"]) {
     for (const arg of [flag, `${flag}=value`]) {
-      assert.throws(() => driverArguments({ ...input, args: [arg] }), /does not take --/);
+      for (const value of [input, { ...input, resources }]) {
+        assert.throws(() => driverArguments({ ...value, args: [arg] }), /does not take --/);
+      }
     }
   }
+});
+
+test("a project's driver resources add only its servers, exact tool rules and plugin", () => {
+  const permissions = { allow: ["Read"], deny: ["Bash(rm *)"] };
+  const input = {
+    repo: "/project", churn: "/state/bin/churn", db: "/state/db", prompt: "prompt", model: "opus",
+    settings: { permissions }, args: [] as string[],
+  };
+  assert.deepEqual(driverArguments({ ...input, resources: {} }), driverArguments(input));
+  assert.deepEqual(driverArguments({ ...input, resources: { mcpServers: {}, skills: [] } }), driverArguments(input));
+  const none = driverArguments({ ...input, settings: {} });
+  assert.ok(!("permissions" in JSON.parse(none[none.indexOf("--settings") + 1]!)));
+
+  const resources = { mcpServers: {
+    docs: { url: "https://example.test/mcp", headers: { Authorization: "token" }, tools: ["search", "read-page"] },
+    local: { command: "server", args: ["--stdio"], env: { A: "b" }, tools: [] },
+  } };
+  const launched = (args: string[]) => {
+    const argv = driverArguments({ ...input, resources, plugin: "/state/driver/project", args });
+    const at = argv.indexOf("--plugin-dir");
+    assert.equal(argv[at + 2], "--mcp-config");
+    assert.equal(argv[at + 4], "--strict-mcp-config");
+    return { plugin: argv[at + 1], mcp: JSON.parse(argv[at + 3]!), settings: JSON.parse(argv[argv.indexOf("--settings") + 1]!) };
+  };
+  const fresh = launched([]);
+  assert.equal(fresh.plugin, "/state/driver/project");
+  assert.deepEqual(Object.keys(fresh.mcp.mcpServers), ["churn", "docs", "local"]);
+  assert.deepEqual(fresh.mcp.mcpServers.docs,
+    { type: "http", url: "https://example.test/mcp", headers: { Authorization: "token" } });
+  assert.deepEqual(fresh.mcp.mcpServers.local, { command: "server", args: ["--stdio"], env: { A: "b" } });
+  assert.deepEqual(fresh.settings.permissions,
+    { allow: ["Read", "mcp__docs__search", "mcp__docs__read-page"], deny: permissions.deny });
+  assert.deepEqual(permissions.allow, ["Read"]);
+  assert.deepEqual(launched(["--resume=x"]), fresh);
+  assert.deepEqual(launched(["--resume=x", "--fork-session"]), fresh);
 });
 
 test("diff handler returns a stat and changed files or one literal file's patch", async () => {
