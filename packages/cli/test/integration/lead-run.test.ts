@@ -1,13 +1,15 @@
 // One run of the lead (ADR 0037), on the launcher and on the extension itself.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { Role } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { blockOrder, claimAttempt, createOrder, openDb, setLeadWaits, waitsFor } from "../../src/db.ts";
+import {
+  blockOrder, claimAttempt, createOrder, feedbackNotesOf, openDb, queueDigest, setLeadWaits, waitsFor,
+} from "../../src/db.ts";
 import { runLead } from "../../src/lead-pi.ts";
 import lead, { type LeadContext, type LeadWait } from "../../src/lead.ts";
 import { fakeModel, withoutPi } from "../fake.ts";
@@ -69,7 +71,8 @@ test("the lead's waits are stored, from one request", { skip: withoutPi, timeout
   const requests = model.bodies.slice(before);
   assert.equal(requests.length, 1);
   const body = requests[0]!;
-  assert.deepEqual(JSON.parse(body).tools.map((tool: { function: { name: string } }) => tool.function.name), ["set_waits"]);
+  const offered = JSON.parse(body).tools.map((tool: { function: { name: string } }) => tool.function.name);
+  assert.deepEqual(offered, ["set_waits", "feedback"]);
   for (const part of ["Order the queue.", "# LEAD.md", "Prefer running.", blocked, `${"x".repeat(300)}…`]) {
     assert.ok(body.includes(part), part);
   }
@@ -139,26 +142,33 @@ test("a role whose harness is not pi rejects", async () => {
   await assert.rejects(runLead(db, other, { paths, repo: "/other" }), /harness must be pi, not claude/);
 });
 
-/** The extension's tool, on a context for these orders. */
+/** The extension's tools, on a context for these orders. */
 function tool(repo: string, orders: string[], runPid = process.pid) {
-  const context: LeadContext = { state, repo, runPid, orders, result: join(temp, `${repo.slice(1)}.result.json`) };
+  const result = join(temp, `${repo.slice(1)}.result.json`);
+  const context: LeadContext = { state, repo, runPid, run: `run-of-${repo.slice(1)}`, orders, result };
   process.env.CHURN_LEAD = JSON.stringify(context);
-  let call!: (waits: LeadWait[]) => Promise<unknown>;
-  lead({ registerTool: ({ execute }) => (call = (orders) => execute("c", { orders })) });
+  const tools = new Map<string, (params: object) => Promise<unknown>>();
+  lead({ registerTool: ({ name, execute }) => tools.set(name, (params) => execute("c", params)) });
   delete process.env.CHURN_LEAD;
-  return call;
+  return {
+    setWaits: (orders: LeadWait[]) => tools.get("set_waits")!({ orders }),
+    feedback: (text: string) => tools.get("feedback")!({ text }),
+    result,
+  };
 }
+
+const notesOf = (repo: string) => feedbackNotesOf(db, repo).map(({ role, runId, note }) => [role, runId, note]);
 
 test("set_waits wants an entry for every unstarted order that is not released", async () => {
   const repo = "/missing";
   const a = make(repo, "m-a");
   const b = make(repo, "m-b");
   const freed = make(repo, "m-freed");
-  const call = tool(repo, [a, b, freed]);
+  const { setWaits } = tool(repo, [a, b, freed]);
   release(freed);
 
-  await assert.rejects(call([entry(a)]), (error: Error) => error.message.endsWith(`no entry for ${b}`));
-  await call([entry(a), entry(b, [a])]);
+  await assert.rejects(setWaits([entry(a)]), (error: Error) => error.message.endsWith(`no entry for ${b}`));
+  await setWaits([entry(a), entry(b, [a])]);
   assert.deepEqual(waitsOf(b), [[a, "why"]]);
 });
 
@@ -168,7 +178,7 @@ test("set_waits cannot make a started order wait", async () => {
   const b = make(repo, "u-b");
   start(repo, "u-a");
 
-  await assert.rejects(tool(repo, [b])([entry(a, [b]), entry(b)]), /has started/);
+  await assert.rejects(tool(repo, [b]).setWaits([entry(a, [b]), entry(b)]), /has started/);
   assert.deepEqual(waitsOf(a), []);
 });
 
@@ -178,6 +188,60 @@ test("set_waits writes nothing once the run has ended", async () => {
   const b = make(repo, "x-b");
   const { pid } = spawnSync(process.execPath, ["-e", ""]);
 
-  await assert.rejects(tool(repo, [a, b], pid)([entry(a), entry(b, [a])]), /has ended/);
+  await assert.rejects(tool(repo, [a, b], pid).setWaits([entry(a), entry(b, [a])]), /has ended/);
   assert.deepEqual(waitsOf(b), []);
+});
+
+test("the second feedback call of a run is kept, and reaches no output", async () => {
+  const repo = "/noted";
+  const a = make(repo, "f-a");
+  const b = make(repo, "f-b");
+  const { setWaits, feedback, result } = tool(repo, [a, b]);
+
+  await feedback("WISH: first words");
+  await feedback("BLOCKED_BY: second words");
+  await setWaits([entry(a), entry(b, [a])]);
+
+  assert.deepEqual(notesOf(repo), [["lead", "run-of-noted", "BLOCKED_BY: second words"]]);
+  const outputs = [readFileSync(result, "utf8"), JSON.stringify(waitsFor(db, b)), JSON.stringify(queueDigest(db, repo))];
+  for (const output of outputs) assert.doesNotMatch(output, /first words|second words/);
+});
+
+test("feedback writes nothing once the run has ended", async () => {
+  const repo = "/dead-noted";
+  const { pid } = spawnSync(process.execPath, ["-e", ""]);
+
+  await assert.rejects(tool(repo, [], pid).feedback("WISH: x"), /has ended/);
+  assert.deepEqual(notesOf(repo), []);
+});
+
+test("feedback without a recognized value keeps the earlier note", async () => {
+  const repo = "/unlabelled";
+  const { feedback } = tool(repo, []);
+
+  await feedback("WISH: kept");
+  await assert.rejects(feedback("no label here"), /no feedback was recorded/);
+  assert.deepEqual(notesOf(repo), [["lead", "run-of-unlabelled", "WISH: kept"]]);
+});
+
+test("a run with only feedback sets no waits and rejects", async () => {
+  const repo = "/only-feedback";
+  make(repo, "o-a");
+  make(repo, "o-b");
+  const command = join(temp, "pi-feedback.mjs");
+  const message = { role: "assistant", content: [], stopReason: "stop" };
+  writeFileSync(
+    command,
+    `#!/usr/bin/env node
+const { default: lead } = await import(${JSON.stringify(new URL("../../src/lead.ts", import.meta.url).href)});
+const tools = {};
+lead({ registerTool: (tool) => (tools[tool.name] = tool) });
+await tools.feedback.execute("c", { text: "WISH: only this" });
+console.log(${JSON.stringify(JSON.stringify({ type: "message_end", message }))});
+`,
+    { mode: 0o700 },
+  );
+
+  await assert.rejects(runLead(db, role, { paths, repo }, { command }), /ended without setting the waits/);
+  assert.deepEqual(feedbackNotesOf(db, repo).map(({ role, note }) => [role, note]), [["lead", "WISH: only this"]]);
 });

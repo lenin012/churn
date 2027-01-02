@@ -59,12 +59,13 @@ export async function runLead(
     state: run.paths.root,
     repo: run.repo,
     runPid: process.pid,
+    run: randomUUID(),
     orders,
     result: join(runs, `${randomUUID()}.result.json`),
   };
   const appended = role.guidance.map(({ path, text }) => `# ${path}\n\n${text}`);
   const args = (agentDir: string) => [
-    ...isolation(extension, ["set_waits"]),
+    ...isolation(extension, ["set_waits", "feedback"]),
     "--system-prompt", role.instructions,
     // Given even when empty, so that pi does not look for a file to append.
     ...(appended.length ? appended : [""]).flatMap((text) => ["--append-system-prompt", text]),

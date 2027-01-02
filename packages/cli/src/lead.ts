@@ -1,12 +1,14 @@
-// The pi extension of the lead: its only tool (ADR 0037). `lead-pi.ts` loads it, with what it needs in CHURN_LEAD.
+// The pi extension of the lead: its tools (ADR 0037, 0158). `lead-pi.ts` loads it, with what it needs in CHURN_LEAD.
 import { writeFileSync } from "node:fs";
 import { statePaths } from "@churn/journal";
-import { openDb, queueDigest, setLeadWaits } from "./db.ts";
+import { feedbackUse, openDb, putRunNote, queueDigest, setLeadWaits } from "./db.ts";
 
 export interface LeadContext {
   state: string;
   repo: string;
   runPid: number;
+  /** This run, which a feedback note is stored with. */
+  run: string;
   /** The ids of the work orders the lead must answer for. */
   orders: string[];
   /** The file that marks success, which holds the waits. */
@@ -36,6 +38,14 @@ export default function lead(pi: Pi) {
   if (!process.env.CHURN_LEAD) throw new Error("CHURN_LEAD is not set");
   const context: LeadContext = JSON.parse(process.env.CHURN_LEAD);
   const db = openDb(statePaths({ CHURN_STATE_DIR: context.state }).db);
+  // A killed run can leave its pi behind.
+  const checkRun = () => {
+    try {
+      process.kill(context.runPid, 0);
+    } catch {
+      throw new Error("the run that started this has ended");
+    }
+  };
 
   pi.registerTool({
     name: "set_waits",
@@ -58,12 +68,7 @@ export default function lead(pi: Pi) {
       },
     }),
     async execute(_callId, { orders }: { orders: LeadWait[] }) {
-      // A killed run can leave its pi behind.
-      try {
-        process.kill(context.runPid, 0);
-      } catch {
-        throw new Error("the run that started this has ended");
-      }
+      checkRun();
       const answered = new Set(orders.map(({ order }) => order));
       const missing = queueDigest(db, context.repo)
         .filter(({ id, started, released }) => context.orders.includes(id) && !started && !released && !answered.has(id))
@@ -72,6 +77,18 @@ export default function lead(pi: Pi) {
       setLeadWaits(db, context.repo, orders);
       writeFileSync(context.result, JSON.stringify(orders));
       return { content: [{ type: "text", text: "the waits are set" }], details: {}, terminate: true };
+    },
+  });
+
+  pi.registerTool({
+    name: "feedback",
+    label: "feedback",
+    description: feedbackUse,
+    parameters: schema({ text }),
+    async execute(_callId, params: { text: string }) {
+      checkRun();
+      putRunNote(db, { role: "lead", repo: context.repo, runId: context.run, text: params.text });
+      return { content: [{ type: "text", text: "feedback recorded" }], details: {} };
     },
   });
 }
