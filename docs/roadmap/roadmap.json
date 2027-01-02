@@ -1,6 +1,6 @@
 {
   "title": "Churn roadmap",
-  "updated": "2027-01-01",
+  "updated": "2027-01-02",
   "listOrder": [
     "running",
     "next",
@@ -76,22 +76,6 @@
       "estimate": "1 to 2 h",
       "summary": "The spike landed (`spikes/claude-bash-sandbox/REPORT.md`): the sandbox removed all 8 refused searches of 20, and denied 16 of 16 indirect reads and writes outside the worktree that the driver added. Adopting it for read-only roles is the owner's decision, with an ADR; native Read and write roles are open.",
       "detail": "Why it is here: each refusal is a model request that buys nothing. Why this estimate: six short reviewer sessions and a report. The indirect read and write checks are left out and still owed.",
-      "sources": [
-        {
-          "label": "Backlog",
-          "path": "../plan/BACKLOG.md"
-        }
-      ]
-    },
-    {
-      "id": "cost-plan-names-failure-tests",
-      "title": "The plan names a test for each new refusal or failure path",
-      "stage": "running",
-      "theme": "product",
-      "kind": "fix",
-      "estimate": "1 h, and the owner's merge",
-      "summary": "Handed in as `churn/name-tests-for-refusal-and-failure-paths`; it waits for the brief order and then for the owner's merge, because it changes the planner's role file. 8 of 21 required findings from Claude Code reviews were a new failure path with no test.",
-      "detail": "Why it is here: rework is 22% of spend and starts at review. Why this estimate: a line in the plan's format and in the reviewer's brief.",
       "sources": [
         {
           "label": "Backlog",
