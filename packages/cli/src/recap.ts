@@ -125,6 +125,21 @@ function reviewerNotesOf(source: RecapSource, landed: ReturnType<typeof landedOf
   };
 }
 
+/** What the driver's shell carried (ADR 0157). Only the text shows it, so `recapOf` does not hold it. */
+export function carriedOf(source: RecapSource, { from, to }: { from: number; to: number }) {
+  const undated = source.carried.filter(({ at }) => Number.isNaN(ms(at)));
+  return {
+    items: oldestFirst(source.carried.filter(({ at }) => ms(at) >= from && ms(at) < to)),
+    gaps: [
+      ...source.gaps,
+      ...(undated.length
+        ? [`${count(undated.length, "carried action has", "carried actions have")} no valid time.`]
+        : []),
+    ],
+    undated,
+  };
+}
+
 function doneOf(source: RecapSource, from: number, to: number) {
   const operations = source.operations.map(({ at, action, target, justification }) =>
     ({ at, action, target, justification }));

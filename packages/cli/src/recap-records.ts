@@ -65,6 +65,8 @@ export function recapSource(project: string, stores: RecapStore[], unread: Unrea
     failures: repos.flatMap(({ store, recap }) =>
       recap.failures.filter((failure) => storeOfRequest.get(failure.requestId) === store)),
     operations: firstOfEach(repos.flatMap(({ recap }) => recap.operations), (operation) => operation.id),
+    carried: repos.flatMap(({ store, recap }) => recap.carried.filter(({ command, target }) =>
+      (command === "say" ? storeOfOrder : storeOfRequest).get(target) === store)),
     /** What every section misses. */
     gaps: unread.map(({ path, kind }) => `The records in ${path} could not be read (${kind}), so they are missing.`),
     patchGaps: rows.filter((row) => (row as { homeUnusable?: boolean }).homeUnusable).map((row) =>

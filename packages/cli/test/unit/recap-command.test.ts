@@ -28,8 +28,8 @@ const now = new Date("2026-03-02T00:00:00.000Z");
 const repo = "/no/such/project's";
 
 const empty = (): RecapSource => ({
-  project: repo, groups: [], runs: [], rows: [], requests: [], reviews: [], failures: [], operations: [], gaps: [],
-  patchGaps: [],
+  project: repo, groups: [], runs: [], rows: [], requests: [], reviews: [], failures: [], operations: [], carried: [],
+  gaps: [], patchGaps: [],
 });
 
 const operation = (n: number, justification: string | null = null) =>
@@ -107,17 +107,17 @@ test("`--since` and `--hours` belong only to recap", () => {
 
 test("sections print in order with explicit empty text", async () => {
   const lines = (await run({})).split("\n");
-  const at = ["Needs you", "Landed", "Reviewer notes", "Done in your name", "Stopped", "Spend"]
+  const at = ["Needs you", "Landed", "Reviewer notes", "Done in your name", "Carried by the driver", "Stopped", "Spend"]
     .map((title) => lines.indexOf(title));
   assert.ok(at.every((index, i) => index > (at[i - 1] ?? 0)), String(at));
-  assert.deepEqual(at.slice(0, 5).map((index) => lines[index + 1]),
-    ["  Nothing waits for you.", "  Nothing landed.", "  None.", "  None.", "  None."]);
+  assert.deepEqual(at.slice(0, 6).map((index) => lines[index + 1]),
+    ["  Nothing waits for you.", "  Nothing landed.", "  None.", "  None.", "  None.", "  None."]);
 });
 
 test("a section with gaps does not say that nothing happened", async () => {
   const text = await run({}, { ...empty(), gaps: ["A database could not be read."], patchGaps: ["A patch is not listed."] });
   assert.ok(!text.includes("Nothing waits for you.") && !text.includes("Nothing landed.") && !text.includes("None."));
-  assert.equal(text.split("\n").filter((line) => line === "  Gap: A database could not be read.").length, 6);
+  assert.equal(text.split("\n").filter((line) => line === "  Gap: A database could not be read.").length, 7);
   assert.match(text, /Gap: A patch is not listed\./);
 });
 
@@ -128,6 +128,30 @@ test("21 items print 20, the count and the command, and JSON keeps all 21", asyn
   assert.ok(text.includes(`  1 more not shown: churn recap --repo '/no/such/project'\\''s' --hours 48 --json`), text);
   assert.match(await run({ since: "2026-03-01T00:00:00Z" }, source), /--since '2026-03-01T00:00:00Z' --json/);
   assert.equal(JSON.parse(await run({ json: true }, source)).doneInYourName.items.length, 21);
+});
+
+const carried = (n: number) =>
+  ({ command: "curate answer" as const, target: `request-${n}`, at: "2026-03-01T12:00:00.000Z" });
+
+/** The lines of one section, without its heading. */
+const linesOf = (text: string, title: string) => text.split(`\n${title}\n`)[1]!.split("\n\n")[0]!.split("\n");
+
+test("a carried answer and a relay action each show only under their own heading", async () => {
+  const text = await run({}, { ...empty(), operations: [operation(1)], carried: [carried(2)] });
+  assert.deepEqual(linesOf(text, "Done in your name"), [`  - "2026-03-01T12:00:00.000Z" hold "target-1"`]);
+  assert.deepEqual(linesOf(text, "Carried by the driver"),
+    [`  - "2026-03-01T12:00:00.000Z" churn curate answer "request-2"`]);
+});
+
+test("every carried action prints, and JSON has none of them", async () => {
+  const source = { ...empty(), carried: Array.from({ length: 21 }, (_, n) => carried(n)) };
+  const text = await run({}, source);
+  assert.equal(linesOf(text, "Carried by the driver").length, 21);
+  assert.ok(!text.includes("more not shown"));
+  const json = await run({ json: true }, source);
+  assert.deepEqual(Object.keys(JSON.parse(json)), ["repo", "from", "to", "needsYou", "landed", "reviewerNotes",
+    "doneInYourName", "stopped", "spend"]);
+  assert.ok(!json.includes("request-0"));
 });
 
 test("line breaks and control text in a note cannot make a heading or a terminal command", async () => {

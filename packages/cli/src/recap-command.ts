@@ -2,7 +2,7 @@
 import { configuredCard, type PriceCard } from "./list-price.ts";
 import { canonical, quoted } from "./project-home.ts";
 import { readRecap, type RecapSource } from "./recap-records.ts";
-import { recapOf } from "./recap.ts";
+import { carriedOf, recapOf } from "./recap.ts";
 import { quote } from "./report-feedback.ts";
 import { usdText } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
@@ -78,12 +78,12 @@ function duration(ms: number | null): string {
   return ms < HOUR ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / HOUR * 10) / 10}h`;
 }
 
-function textOf(recap: Recap, again: string): string {
-  const section = (title: string, items: string[][], gaps: string[], empty: string) => [
+function textOf(recap: Recap, carried: ReturnType<typeof carriedOf>, again: string): string {
+  const section = (title: string, items: string[][], gaps: string[], empty: string, limit = SHOWN) => [
     "",
     title,
-    ...items.slice(0, SHOWN).flat(),
-    ...(items.length > SHOWN ? [`  ${items.length - SHOWN} more not shown: ${again}`] : []),
+    ...items.slice(0, limit).flat(),
+    ...(items.length > limit ? [`  ${items.length - limit} more not shown: ${again}`] : []),
     ...gaps.map((gap) => `  Gap: ${plain(gap)}`),
     ...(items.length || gaps.length ? [] : [`  ${empty}`]),
   ];
@@ -114,6 +114,10 @@ function textOf(recap: Recap, again: string): string {
       `  - ${shown(item.at)} ${plain(item.action)} ${shown(item.target)}`,
       ...(item.justification === null ? [] : [`    why: ${shown(item.justification)}`]),
     ]), doneInYourName.gaps, "None."),
+    // `--json` does not hold these, so all of them print.
+    ...section("Carried by the driver", [...carried.items, ...carried.undated].map((item) => [
+      `  - ${shown(item.at)} churn ${item.command} ${shown(item.target)}`,
+    ]), carried.gaps, "None.", Infinity),
     ...section("Stopped", stopped.items.map((item) => [
       `  - ${plain(item.at)} ${item.label}: ${item.kind} ${plain(item.id)} ${shown(item.title)}`,
       ...(item.reason === null ? [] : [`    reason: ${shown(item.reason)}`]),
@@ -137,9 +141,10 @@ export async function recapCommand(options: RecapOptions, {
   const repo = canonical(checkout(options.repo ?? process.cwd()));
   // The reason a card cannot be loaded is not part of the recap.
   const prices = await card().catch(() => null);
-  const recap = recapOf(await reader(repo), { from, to, card: prices });
+  const source = await reader(repo);
+  const recap = recapOf(source, { from, to, card: prices });
   if (options.json) return print(JSON.stringify(recap));
   const window = options.since !== undefined ? ` --since ${quoted(options.since)}`
     : options.hours !== undefined ? ` --hours ${options.hours}` : "";
-  print(textOf(recap, plain(`churn recap --repo ${quoted(repo)}${window} --json`)));
+  print(textOf(recap, carriedOf(source, { from, to }), plain(`churn recap --repo ${quoted(repo)}${window} --json`)));
 }

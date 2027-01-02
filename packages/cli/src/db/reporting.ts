@@ -282,7 +282,8 @@ export function timingRecords(db: Db) {
 
 /**
  * What the recap reads of one repository beyond `reportRecords` (ADR 0154): every completed review, approvals included,
- * the failed requests, and the driver's committed operations under the driver grants of that path. Only reads.
+ * the failed requests, the driver's committed operations under the driver grants of that path, and what the driver's
+ * shell carried (ADR 0157). Only reads.
  */
 export function recapRecords(db: Db, repo: string) {
   const all = (sql: string) => db.prepare(sql).all(repo);
@@ -312,6 +313,16 @@ export function recapRecords(db: Db, repo: string) {
         .find((delegated) => delegated?.operationId === operation.id);
       return { ...operation, justification: entry?.justification ?? null };
     }),
+    carried: all(
+      `SELECT 'curate new' AS command, request_id AS target, created_at AS at FROM requests
+       WHERE repo = ?1 AND carried_by = 'driver'
+       UNION ALL
+       SELECT 'curate answer', request_id, request_entries.at FROM request_entries JOIN requests USING (request_id)
+       WHERE repo = ?1 AND request_entries.kind = 'answer' AND json_extract(body, '$.carriedBy') = 'driver'
+       UNION ALL
+       SELECT 'say', order_id, events.created_at FROM events JOIN orders USING (order_id)
+       WHERE repo = ?1 AND events.kind = 'input' AND json_extract(payload, '$.carriedBy') = 'driver'`,
+    ).map((row) => ({ ...row }) as unknown as { command: "curate new" | "curate answer" | "say"; target: string; at: string }),
   }));
 }
 

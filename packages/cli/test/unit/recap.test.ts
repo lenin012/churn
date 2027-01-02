@@ -6,13 +6,13 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { statePaths } from "@churn/journal";
 import {
-  addInput, blockOrder, cancelOrder, claimAttempt, createOrder, createRequest, type Db, discardRequest, failRequest,
+  addAnswer, addInput, blockOrder, cancelOrder, claimAttempt, createOrder, createRequest, type Db, discardRequest, failRequest,
   insertOperation, openDb, setDefaultLanding, setMerged, updateGrant,
 } from "../../src/db.ts";
 import { driverAuthority, issueDriverGrant } from "../../src/driver-grant.ts";
 import { canonical } from "../../src/project-home.ts";
 import { readRecap, recapRead, recapSource } from "../../src/recap-records.ts";
-import { recapOf } from "../../src/recap.ts";
+import { carriedOf, recapOf } from "../../src/recap.ts";
 import { reportOf } from "../../src/report.ts";
 import { homePatchState } from "../../src/roster.ts";
 
@@ -160,9 +160,61 @@ test("only committed driver operations under this project's driver grants are re
 test("reading works with `PRAGMA query_only` on", () => {
   const db = openDb(join(root, "query-only.sqlite"));
   order(db, "/still", "one");
+  const requestId = createRequest(db, { repo: "/still", text: "x", carriedBy: "driver" });
   db.exec("PRAGMA query_only = ON");
-  assert.deepEqual(source("/still", db).groups.map((group) => group.key), ["t/one"]);
+  const found = source("/still", db);
+  assert.deepEqual(found.groups.map((group) => group.key), ["t/one"]);
+  assert.deepEqual(found.carried.map(({ target }) => target), [requestId]);
   db.close();
+});
+
+const asked = (db: Db, requestId: string) =>
+  db.prepare("UPDATE requests SET state = 'asked' WHERE request_id = ?").run(requestId);
+
+test("the three carried commands are read, and nothing else is", () => {
+  const db = openDb(join(root, "carried.sqlite"));
+  const orderId = order(db, "/carried", "one");
+  const elsewhere = order(db, "/elsewhere", "two");
+  const carried = createRequest(db, { repo: "/carried", text: "x", carriedBy: "driver" });
+  const plain = createRequest(db, { repo: "/carried", text: "x" });
+  createRequest(db, { repo: "/elsewhere", text: "x", carriedBy: "driver" });
+  asked(db, plain);
+  addAnswer(db, plain, "mine");
+  asked(db, plain);
+  addAnswer(db, plain, "granted", { operationId: "o", grantId: "g" });
+  asked(db, plain);
+  addAnswer(db, plain, "carried", undefined, "driver");
+  addInput(db, orderId, "mine", "say");
+  addInput(db, orderId, "carried", "say", "driver");
+  addInput(db, elsewhere, "carried", "say", "driver");
+
+  const found = source("/carried", db).carried;
+  assert.deepEqual(found.map(({ command, target }) => [command, target]), [
+    ["curate new", carried],
+    ["curate answer", plain],
+    ["say", orderId],
+  ]);
+  assert.ok(found.every(({ at }) => !Number.isNaN(Date.parse(at))));
+  db.close();
+});
+
+test("the first store wins for a carried action copied to two stores", () => {
+  const path = join(root, "carried-first.sqlite");
+  const first = openDb(path);
+  const orderId = order(first, "/twice", "one");
+  const requestId = createRequest(first, { repo: "/twice", text: "x", carriedBy: "driver" });
+  asked(first, requestId);
+  addAnswer(first, requestId, "carried", undefined, "driver");
+  addInput(first, orderId, "carried", "say", "driver");
+  first.close();
+  copyFileSync(path, join(root, "carried-second.sqlite"));
+  const second = openDb(join(root, "carried-second.sqlite"));
+  const again = openDb(path);
+
+  const found = source("/twice", again, second).carried;
+  assert.deepEqual(found.map(({ command }) => command), ["curate new", "curate answer", "say"]);
+  again.close();
+  second.close();
 });
 
 test("an unread store adds a gap and the readable stores still count", async () => {
@@ -474,6 +526,23 @@ test("an undated driver action is listed apart", () => {
   assert.deepEqual(found.items, []);
   assert.deepEqual(found.undated, [{ at: "sometime", action: "hold", target: "bad", justification: null }]);
   assert.match(found.gaps[0]!, /^1 driver action has no valid time/);
+  db.close();
+});
+
+test("carried actions are filtered and sorted, and an undated one is a gap", () => {
+  const db = openDb(join(root, "carried-window.sqlite"));
+  const action = (target: string, time: string) => ({ command: "say" as const, target, at: time });
+  const found = carriedOf({ ...emptySource(db), carried: [
+    action("later", at(5)), action("old", at(1, -1)), action("end", at(0, 2)), action("bad", "sometime"),
+    action("start", at(0)),
+  ] }, { from, to });
+  assert.deepEqual(found.items, [action("start", at(0)), action("later", at(5))]);
+  assert.deepEqual(found.undated, [action("bad", "sometime")]);
+  assert.deepEqual(found.gaps, ["1 carried action has no valid time."]);
+
+  const unread = recapSource("/none", [], [{ path: "x", kind: "unreadable", message: "secret" }]);
+  assert.deepEqual(carriedOf(unread, { from, to }).gaps,
+    ["The records in x could not be read (unreadable), so they are missing."]);
   db.close();
 });
 
