@@ -193,10 +193,16 @@ export interface ProjectHome {
   commit: string; // full sha
 }
 
+/** What the owner adds to one project's driver session (ADR 0156). `skills` are absolute folders. */
+export interface DriverResources {
+  mcpServers?: Account["mcpServers"];
+  skills?: string[];
+}
+
 // ~/.config/churn/config.yaml
 export interface UserConfig {
   side?: Side;
-  factories: { path: string; home?: ProjectHome }[]; // path is the code checkout
+  factories: { path: string; home?: ProjectHome; driver?: DriverResources }[]; // path is the code checkout
   accounts: Record<string, Account>;
   trees: { path: string; accounts: string[] }[]; // the longest matching path applies; outside all, any account, or none with a side
   secrets: Record<string, { env: string } | { command: string[] }>;

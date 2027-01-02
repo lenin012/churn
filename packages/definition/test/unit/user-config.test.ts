@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { UserConfig } from "@churn/contracts";
 import {
-  checkAccount, declareSide, factoryAccount, factoryId, factoryIdProblem, loadUserConfig, registerFactory,
+  approveHomeCommit, checkAccount, declareSide, factoryAccount, factoryId, factoryIdProblem, loadUserConfig, registerFactory,
+  registerHome, relinkFactory,
 } from "../../src/index.ts";
 import { exampleRepo } from "../helpers.ts";
 
@@ -388,6 +389,130 @@ test("malformed MCP servers are refused without their values", async (t) => {
   for (const [mcpServers, diagnostic] of cases) {
     await assertRefused(dir, JSON.stringify({ accounts: { a: { mcpServers } } }), diagnostic);
   }
+});
+
+async function skillFolder(dir: string, path: string): Promise<string> {
+  const folder = join(dir, path);
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "SKILL.md"), "# skill\n");
+  return folder;
+}
+
+test("each project keeps its own driver resources", async (t) => {
+  const dir = await temporary(t);
+  const home = await temporary(t);
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => {
+    process.env.HOME = before;
+  });
+  const absolute = await skillFolder(await temporary(t), "absolute");
+  const inHome = await skillFolder(home, "in-home");
+  const relative = await skillFolder(dir, "skills/relative");
+  const docs = { url: "https://example.test/mcp", headers: { Authorization: "token" }, tools: ["search"] };
+  const local = { command: "server", args: ["--stdio"], env: { A: "b" }, tools: [] };
+  await writeFile(join(dir, "config.yaml"), JSON.stringify({
+    factories: [
+      { path: "/one", driver: { mcpServers: { docs }, skills: [absolute, "~/in-home", "skills/relative"] } },
+      { path: "/two", driver: { mcpServers: { local } } },
+      { path: "/three" },
+    ],
+  }));
+  assert.deepEqual((await loadUserConfig(dir)).factories, [
+    { path: "/one", driver: { mcpServers: { docs }, skills: [absolute, inHome, relative] } },
+    { path: "/two", driver: { mcpServers: { local } } },
+    { path: "/three" },
+  ]);
+});
+
+test("edits of a registration keep its driver resources", async (t) => {
+  const dir = await temporary(t);
+  const skill = await skillFolder(dir, "skills/mine");
+  const [first, second] = ["a".repeat(40), "b".repeat(40)];
+  await writeFile(
+    join(dir, "config.yaml"),
+    "factories:\n  - path: /code\n    driver: # mine\n      skills: [skills/mine]\n",
+  );
+  await declareSide(dir, "work");
+  await registerHome(dir, "/code", { path: "/home", commit: first });
+  await approveHomeCommit(dir, "/code", first, second);
+  await relinkFactory(dir, "/code", { path: "/moved", home: "/moved-home" });
+  assert.ok((await readFile(join(dir, "config.yaml"), "utf8")).includes("# mine"));
+  assert.deepEqual((await loadUserConfig(dir)).factories, [
+    { path: "/moved", home: { path: "/moved-home", commit: second }, driver: { skills: [skill] } },
+  ]);
+});
+
+test("malformed driver resources are refused by project, entry and field, without their values", async (t) => {
+  const dir = await temporary(t);
+  const url = "https://sesame.test";
+  const at = '/factories/1/driver';
+  const docs = `${at}/mcpServers/docs`;
+  const named = (field: string, message: string) => new RegExp(`: ${field} \\(project "/code"\\) ${message}`);
+  const server = (value: object, field: string, message = ""): [object, RegExp] => [
+    { mcpServers: { docs: value } },
+    named(`${docs}${field}`, message),
+  ];
+  const cases: [driver: unknown, diagnostic: RegExp][] = [
+    [{ mcpServers: { churn: { url, tools: [] } } }, named(`${at}/mcpServers/churn`, "is a reserved server name")],
+    server({ url }, "/tools"),
+    server({ command: "sesame", url, tools: [] }, ""),
+    server({ tools: ["sesame"] }, "/command"),
+    server({ url, args: ["sesame"], tools: [] }, "/command"),
+    server({ command: "sesame", headers: { A: "sesame" }, tools: [] }, "/url"),
+    server({ url: "sesame", tools: [] }, "/url"),
+    server({ command: "sesame", args: [["sesame"]], tools: [] }, "/args/0"),
+    server({ url, tools: ["sesame*"] }, "/tools/0"),
+    server({ command: "sesame", env: { sesame: ["sesame"] }, tools: [] }, "/env"),
+    server({ url, headers: { sesame: 1 }, tools: [] }, "/headers"),
+    server({ url, tools: [], sesame: "sesame" }, "", "unknown key"),
+    [{ mcpServers: { "a.sesame": { url, tools: [] } } }, named(`${at}/mcpServers`, "")],
+    [{ mcpServers: { "a.sesame": { url, tools: "sesame" } } }, named(`${at}/mcpServers`, "")],
+    [{ sesame: "sesame" }, named(at, "unknown key")],
+    [{ skills: ["sesame", "sesame"] }, named(`${at}/skills`, "")],
+    [{ skills: [""] }, named(`${at}/skills/0`, "")],
+    ["sesame", named(at, "must be object")],
+  ];
+  for (const [driver, diagnostic] of cases) {
+    await assertRefused(dir, JSON.stringify({ factories: [{ path: "/other" }, { path: "/code", driver }] }), diagnostic);
+  }
+});
+
+test("a driver skill needs a readable SKILL.md and its own folder name", async (t) => {
+  const dir = await temporary(t);
+  const first = await skillFolder(dir, "a/Review");
+  const second = await skillFolder(dir, "b/review");
+  await mkdir(join(dir, "sesame-empty"));
+  await mkdir(join(dir, "sesame-folder/SKILL.md"), { recursive: true });
+  const unreadable = await skillFolder(dir, "sesame-unreadable");
+  await chmod(join(unreadable, "SKILL.md"), 0);
+  const load = (skills: string[]) => JSON.stringify({ factories: [{ path: "/code", driver: { skills } }] });
+  const at = '/factories/0/driver/skills';
+  const missing = ["sesame-missing", "sesame-empty", "sesame-folder"];
+  // Root reads a file whatever its mode says.
+  if (process.getuid?.() !== 0) missing.push("sesame-unreadable");
+  for (const skill of missing) {
+    await assertRefused(dir, load([skill]), new RegExp(`${at}/0 \\(project "/code"\\) has no readable SKILL\\.md$`));
+  }
+  await assertRefused(dir, load([first, second]), new RegExp(`${at}/1 \\(project "/code"\\) has the same folder name`));
+});
+
+test("YAML that does not parse is refused without its text", async (t) => {
+  const dir = await temporary(t);
+  const warnings: Error[] = [];
+  const warned = (warning: Error) => warnings.push(warning);
+  process.on("warning", warned);
+  t.after(() => process.off("warning", warned));
+  await assertRefused(dir, "secrets: {}\nfactories: [{ path: sesame", /config\.yaml: not valid YAML at line \d+, column \d+ \([A-Z_]+\)$/);
+  await assertRefused(dir, "maxWorkers: *sesame", /config\.yaml: not valid YAML: an alias cannot be resolved$/);
+  // The library would warn of a mapping used as a key, and quote it.
+  await assertRefused(
+    dir,
+    "factories:\n  - path: /code\n    driver:\n      ? { sesame: 1 }\n      : 2",
+    /\/factories\/0\/driver \(project "\/code"\) unknown key$/,
+  );
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(warnings, []);
 });
 
 test("malformed driver settings and dropEnv entries are refused without their values", async (t) => {

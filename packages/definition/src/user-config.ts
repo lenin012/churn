@@ -1,13 +1,15 @@
+import { accessSync, constants, statSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isMap, isSeq, parseDocument } from "yaml";
 import type { FactoryId, Problem, Side, UserConfig } from "@churn/contracts";
 import { commitSource, directorySource, type Source } from "./sources.ts";
-import { parseFile, parseYaml } from "./parse.ts";
+import { parseFile } from "./parse.ts";
 import { pointer, schemaProblems } from "./schemas.ts";
 
-const expand = (path: string) => resolve(path.replace(/^~(?=$|\/)/, homedir()));
+/** `base` is what a relative path starts from; without it, the working directory. */
+const expand = (path: string, base = "") => resolve(base, path.replace(/^~(?=$|\/)/, homedir()));
 
 const protectedNames = ["HC_SESSION", "PATH", "HOME"];
 
@@ -59,6 +61,80 @@ function checkReserved(raw: any, path: string): void {
   if (setting !== undefined) throw new Error(`${path}: /driver/settings${setting} is not the owner's to set`);
 }
 
+const serverName = /^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$/;
+const serverFields = ["command", "args", "env", "url", "headers", "tools"];
+
+/** A problem of a project's driver resources, by project, entry and field. */
+function driverError(raw: any, path: string, at: string, message: string): Error {
+  const project = raw.factories[Number(at.split("/")[2])]?.path;
+  const named = typeof project === "string" ? ` (project ${JSON.stringify(expand(project))})` : "";
+  return new Error(`${path}: ${at}${named} ${message}`);
+}
+
+/**
+ * `at`, a pointer below `/factories/<n>/driver`, cut at the first part that is not known. A misplaced token can become
+ * a key, so no `env` or `headers` key and no unknown key is shown.
+ */
+function knownPointer(at: string): string {
+  const parts = at.split("/").slice(1);
+  const [, , , section, name, field, index] = parts;
+  let length = 3;
+  if (section === "skills") length = /^\d+$/.test(name ?? "") ? 5 : 4;
+  if (section === "mcpServers") {
+    length = 4;
+    if (serverName.test(name ?? "")) {
+      length = 5;
+      if (serverFields.includes(field!)) {
+        length = (field === "args" || field === "tools") && /^\d+$/.test(index ?? "") ? 7 : 6;
+      }
+    }
+  }
+  return pointer(...parts.slice(0, length));
+}
+
+/** What the schema cannot say about a project's driver resources. `base` is the folder of `config.yaml`. */
+function checkDriverResources(raw: any, path: string): void {
+  for (const [n, { driver }] of (raw.factories ?? []).entries()) {
+    const refuse = (message: string, ...at: (string | number)[]) =>
+      driverError(raw, path, pointer("factories", n, "driver", ...at), message);
+    if (driver?.mcpServers?.churn !== undefined) throw refuse("is a reserved server name", "mcpServers", "churn");
+    const names = new Set<string>();
+    for (const [i, skill] of (driver?.skills ?? []).entries()) {
+      const folder = expand(skill, dirname(path));
+      let readable = false;
+      try {
+        const file = join(folder, "SKILL.md");
+        accessSync(file, constants.R_OK);
+        readable = statSync(file).isFile();
+      } catch {
+        // The filesystem error names the path.
+      }
+      if (!readable) throw refuse("has no readable SKILL.md", "skills", i);
+      const name = basename(folder).toLowerCase();
+      if (names.has(name)) throw refuse("has the same folder name as another skill of this project", "skills", i);
+      names.add(name);
+    }
+  }
+}
+
+/** Not `parseYaml`, whose message and warnings quote the text, which can hold a credential. */
+function parseConfig(text: string, path: string): Record<string, any> {
+  const document = parseDocument(text, { logLevel: "error" });
+  const [error] = document.errors;
+  if (error !== undefined) {
+    const { line, col } = error.linePos![0];
+    throw new Error(`${path}: not valid YAML at line ${line}, column ${col} (${error.code})`);
+  }
+  let data: unknown;
+  try {
+    data = document.toJS() ?? {};
+  } catch {
+    throw new Error(`${path}: not valid YAML: an alias cannot be resolved`);
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error("the document must be a mapping");
+  return data as Record<string, any>;
+}
+
 async function readText(path: string): Promise<string> {
   return readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return "";
@@ -67,10 +143,16 @@ async function readText(path: string): Promise<string> {
 }
 
 function toUserConfig(text: string, path: string): UserConfig {
-  const raw = parseYaml(text);
+  const raw = parseConfig(text, path);
   const [problem] = schemaProblems("user-config.schema.json", raw, path);
-  if (problem !== undefined) throw new Error(`${path}: ${problem.path || "/"} ${problem.message}`);
+  if (problem !== undefined) {
+    if (/^\/factories\/\d+\/driver(\/|$)/.test(problem.path)) {
+      throw driverError(raw, path, knownPointer(problem.path), problem.message);
+    }
+    throw new Error(`${path}: ${problem.path || "/"} ${problem.message}`);
+  }
   checkReserved(raw, path);
+  checkDriverResources(raw, path);
   const slowPercent = raw.allowance?.claude?.slowPercent ?? 80;
   const holdPercent = raw.allowance?.claude?.holdPercent ?? 95;
   if (slowPercent >= holdPercent) {
@@ -83,6 +165,7 @@ function toUserConfig(text: string, path: string): UserConfig {
     factories: (raw.factories ?? []).map((f: any) => ({
       path: expand(f.path),
       ...(f.home === undefined ? {} : { home: { path: expand(f.home.path), commit: f.home.commit } }),
+      ...(f.driver === undefined ? {} : { driver: driverResources(f.driver, dirname(path)) }),
     })),
     trees: (raw.trees ?? []).map((t: any) => ({ path: expand(t.path), accounts: t.accounts })),
     accounts: Object.fromEntries(
@@ -104,6 +187,11 @@ function toUserConfig(text: string, path: string): UserConfig {
     ...(raw.reporting === undefined ? {} : { reporting: { priceCardPath: expand(raw.reporting.priceCardPath) } }),
   };
 }
+
+const driverResources = (driver: any, base: string) => ({
+  ...driver,
+  ...(driver.skills === undefined ? {} : { skills: driver.skills.map((skill: string) => expand(skill, base)) }),
+});
 
 /** `dir` holds `config.yaml`; a missing file gives the defaults. Paths come back absolute. */
 export async function loadUserConfig(dir: string): Promise<UserConfig> {

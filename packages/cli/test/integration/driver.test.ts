@@ -242,6 +242,7 @@ test("a refused project starts nothing and writes no shim", () => {
     [{ ...base, factories: [] }, /is not registered/],
     [{ ...base, side: "personal" }, /personal/],
     [{ ...work, accounts: { personal: { env: {}, secretEnv: {} } } }, /has no model gateway/],
+    [{ ...base, factories: [{ path: repo }, { path: `${repo}/.`, driver: {} }] }, /Keep one entry for it/],
   ] as const) {
     fresh(config);
     refused([repo], diagnostic);

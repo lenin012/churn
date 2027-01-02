@@ -36,6 +36,18 @@
               "path": { "type": "string", "minLength": 1 },
               "commit": { "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" }
             }
+          },
+          "driver": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mcpServers": {
+                "type": "object",
+                "propertyNames": { "$ref": "#/$defs/mcpName" },
+                "additionalProperties": { "$ref": "#/$defs/mcpServer" }
+              },
+              "skills": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+            }
           }
         }
       }
