@@ -204,6 +204,45 @@ test("the owner's choice shows the effective Codex models, and reading leaves th
   assert.deepEqual(readFileSync(records), before);
 });
 
+test("a marked shell may not issue or revoke a grant, and an unmarked one may", () => {
+  config(`  - path: ${repo}\n`, `side: personal\ntrees:\n  - { path: ${root}, accounts: [personal] }\n`);
+  openDb(records).close();
+  const rows = () => {
+    const db = new DatabaseSync(records, { readOnly: true });
+    const all = ["grants", "operations"].map((table) => db.prepare(`SELECT * FROM ${table}`).all());
+    db.close();
+    return all;
+  };
+  const issue = (target: string, env: Record<string, string> = {}) =>
+    churn(["driver-grant", "issue", "--repo", target, "--until", "2099-01-01T00:00:00Z"], env);
+  const revoke = (env: Record<string, string> = {}) =>
+    churn(["driver-grant", "revoke", "--repo", repo], env);
+  const refused = (result: ReturnType<typeof churn>, action: string, mark: string) => {
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr,
+      `\`churn driver-grant ${action}\` is the owner's: run it in a terminal of your own (${mark} is set)\n`);
+  };
+  const marks = [["CHURN_DRIVER", "1"], ["CHURN_DRIVER", ""], ["CHURN_FOREMAN", "1"]] as const;
+
+  const before = rows();
+  for (const [mark, value] of marks) refused(issue(repo, { [mark]: value }), "issue", mark);
+  refused(issue(outside, { CHURN_DRIVER: "1" }), "issue", "CHURN_DRIVER");
+  assert.deepEqual(rows(), before);
+
+  const issued = issue(repo);
+  assert.equal(issued.status, 0, issued.stderr);
+  const granted = rows();
+  for (const [mark, value] of marks) refused(revoke({ [mark]: value }), "revoke", mark);
+  assert.deepEqual(rows(), granted);
+  assert.match(projectGuide(), /^Latest driver grant: active, /m);
+
+  const revoked = revoke();
+  assert.equal(revoked.status, 0, revoked.stderr);
+  assert.match(projectGuide(), /^Latest driver grant: revoked/m);
+  register();
+});
+
 test("a live grant shows its actions and expiry", () => {
   // Only an installation with a side can grant.
   config(`  - path: ${repo}\n`, `side: personal\ntrees:\n  - { path: ${root}, accounts: [personal] }\n`);

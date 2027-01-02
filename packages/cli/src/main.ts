@@ -316,6 +316,12 @@ async function main() {
   }
   // Also before the marks are deleted below. Reading the choice is no switch.
   if (command === "worker-harness" && first) assertOwnerSwitches();
+  const grantAction = command === "driver-grant" && positionals.length === 2 && values.repo?.trim() &&
+    ((first === "issue" && values.until?.trim() && Object.keys(values).every((name) => ["repo", "until"].includes(name))) ||
+     (first === "revoke" && Object.keys(values).length === 1))
+    ? first as "issue" | "revoke"
+    : undefined;
+  if (grantAction) assertOwnerSwitches(`churn driver-grant ${grantAction}`);
   if (releaseRoute?.kind === "cut") assertCutOwner();
   // The dashboard serves until it is stopped, and a full check is long and takes the guard again only for each of its
   // writes: neither may keep a switch waiting. An update is the switch.
@@ -459,10 +465,8 @@ async function main() {
     await warnHomes(await warnRefused());
   } else if (command === "driver-mcp" && !first && values.repo?.trim() && Object.keys(values).length === 1) {
     await driverMcp(values.repo, top);
-  } else if (command === "driver-grant" && positionals.length === 2 && values.repo?.trim() &&
-    ((first === "issue" && values.until?.trim() && Object.keys(values).every((name) => ["repo", "until"].includes(name))) ||
-     (first === "revoke" && Object.keys(values).length === 1))) {
-    await driverGrantCommand(first as "issue" | "revoke", values.repo, values.until);
+  } else if (grantAction) {
+    await driverGrantCommand(grantAction, values.repo!, values.until);
   } else if (command === "guide" && positionals.length <= 2 && Object.keys(values).every((name) => name === "repo") &&
     (values.repo === undefined || values.repo.trim())) {
     await guideCommand(first, values.repo);
