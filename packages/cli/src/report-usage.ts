@@ -3,7 +3,7 @@ import { partRuns, type PriceCard } from "./list-price.ts";
 import { type Run, summarize, usdText, wrongLifetime } from "./run-usage.ts";
 import { minutes } from "./timing.ts";
 
-const BASIS = "API list-price equivalents, not a bill. An attempt counts every request in its session record, helpers " +
+export const BASIS = "API list-price equivalents, not a bill. An attempt counts every request in its session record, helpers " +
   "and subagents included; `lowerBoundRuns` counts those known only from the transcript, whose tokens are a lower " +
   "bound. `recordedModelRuns`, `restoredModelRuns` and `inferredModelRuns` say how the model of each priced run is " +
   "known, and `oneHourRateRuns` counts those with cache creation of unrecorded lifetime priced at the 1-hour rate. " +

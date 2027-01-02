@@ -60,11 +60,10 @@ export function recapSource(project: string, stores: RecapStore[], unread: Unrea
     failures: repos.flatMap(({ store, recap }) =>
       recap.failures.filter((failure) => storeOfRequest.get(failure.requestId) === store)),
     operations: firstOfEach(repos.flatMap(({ recap }) => recap.operations), (operation) => operation.id),
-    gaps: [
-      ...unread.map(({ path, kind }) => `The records in ${path} could not be read (${kind}), so they are missing.`),
-      ...rows.filter((row) => row.home_patch?.patch && !(row as { homePatch?: unknown }).homePatch).map((row) =>
-        `The home patch of ${row.order_id} is not listed: it is applied, no longer fits, or its project home cannot be used.`),
-    ],
+    /** What every section misses. */
+    gaps: unread.map(({ path, kind }) => `The records in ${path} could not be read (${kind}), so they are missing.`),
+    patchGaps: rows.filter((row) => row.home_patch?.patch && !(row as { homePatch?: unknown }).homePatch).map((row) =>
+      `The home patch of ${row.order_id} is not listed: it is applied, no longer fits, or its project home cannot be used.`),
   };
 }
 
