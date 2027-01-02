@@ -142,6 +142,15 @@ export function setPreTurn(db: Db, attemptId: string, reason: string | null) {
   db.prepare("UPDATE attempts SET summary = ? WHERE attempt_id = ? AND result = 'running'").run(reason, attemptId);
 }
 
+/** The step after a locked database stopped a start: there is nothing to repair, only other commands to wait out. */
+function lockedStep(orderId: string): OwnerStep {
+  return {
+    action: { kind: "fix" },
+    next: "Once no other `churn` command is running, say in a file that the start may resume, then run " +
+      `\`churn say ${orderId} --text-file <file>\``,
+  };
+}
+
 /**
  * Ends a running attempt whose agent never began a turn: it does not count, and its order waits for the owner. Returns
  * undefined if the attempt was not running, and names the repository whose order this newly blocked.
@@ -151,6 +160,7 @@ export function settleNotStarted(
   attemptId: string,
   reason: string,
   cause: BlockCause = "not_started",
+  startCause?: "database_locked",
 ): { newlyBlocked?: string } | undefined {
   return transaction(db, () => {
     const row = db
@@ -159,13 +169,25 @@ export function settleNotStarted(
     if (!row) return;
     const orderId = row.order_id as string;
     setNotStarted(db, attemptId, reason);
-    const step = repairStep(orderId, "what stopped the worker, such as its program, sign-in or folder trust");
+    const step = startCause === "database_locked"
+      ? lockedStep(orderId)
+      : repairStep(orderId, "what stopped the worker, such as its program, sign-in or folder trust");
     return { newlyBlocked: block(db, orderId, reason, step, cause) ? (row.repo as string) : undefined };
   });
 }
 
-/** `settleNotStarted` for an attempt whose wrapper left word that no turn had begun. */
-export function settleUnbegun(db: Db, attemptId: string): { newlyBlocked?: string } | undefined {
+/**
+ * `settleNotStarted` for an attempt whose wrapper left word that no turn had begun. `lockedReason` is that word where a
+ * locked database stopped the start, which the attempt's row may not hold.
+ */
+export function settleUnbegun(
+  db: Db,
+  attemptId: string,
+  lockedReason?: string,
+): { newlyBlocked?: string } | undefined {
+  if (lockedReason !== undefined) {
+    return settleNotStarted(db, attemptId, lockedReason, "not_started", "database_locked");
+  }
   return transaction(db, () => {
     const row = db
       .prepare("SELECT summary FROM attempts WHERE attempt_id = ? AND result = 'running' AND summary IS NOT NULL")

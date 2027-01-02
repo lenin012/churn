@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { HcDriver } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
@@ -160,6 +162,17 @@ export async function finishStop(
   return settled;
 }
 
+/** Why a locked database stopped the start, if the wrapper left that in the run directory. */
+function lockedStart(runDir: string): string | undefined {
+  try {
+    const { result, startCause, summary } = JSON.parse(readFileSync(join(runDir, "attempt-result.json"), "utf8"));
+    if (result === "not_started" && startCause === "database_locked" && typeof summary === "string") return summary;
+  } catch {
+    // No file, or an unreadable one: the attempt is settled by what the database holds.
+  }
+  return undefined;
+}
+
 /**
  * Settles the attempts that no terminal runs. A claim whose starter ended before it made a terminal is put back in the
  * queue. One that the allowance ended is settled as such (ADR 0060). The others are settled as not started where no turn
@@ -216,7 +229,7 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
       console.error(`could not settle ${attemptId}: ${(error as Error).message}`);
       continue;
     }
-    const settled = settleUnbegun(db, attemptId);
+    const settled = settleUnbegun(db, attemptId, lockedStart(runDir));
     if (!settled) {
       if (settleLost(db, attemptId, usage)) {
         lost.push(attemptId);
