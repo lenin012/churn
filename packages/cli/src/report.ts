@@ -16,7 +16,7 @@ import {
 } from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
-type Group = ReturnType<typeof recordsIn>["groups"][number];
+type Group = ReturnType<typeof groupsOf>[number];
 const gapNotices = Symbol("gap notices");
 
 const DAY = 86_400_000;
@@ -31,6 +31,26 @@ const KINDS = ["wrong-behavior", "missing-test", "weakened-check", "outside-plan
 export function requiredKinds(summary: string): string[] {
   const lines = summary.matchAll(/^[-+#\d.)*_` \t]*(?:new[*_` \t:]*)?[Rr]equired[*_` \t:]*\[([a-z-]+)\]/gm);
   return [...lines].map((line) => line[1]!).filter((kind) => KINDS.includes(kind));
+}
+
+/** Each feature or standalone order of the records, with its own part of them. */
+export function groupsOf(records: Records) {
+  return [...timingGroups(records.orders)].map(([key, orders]) => {
+    const ids = new Set(orders.map((order) => order.orderId));
+    const own = <T extends { orderId: string }>(rows: T[]) => rows.filter((row) => ids.has(row.orderId));
+    return {
+      key,
+      orders,
+      attempts: own(records.attempts),
+      gates: own(records.gates),
+      reviewReports: own(records.reviewReports),
+      changes: own(records.changes),
+      events: own(records.events),
+      ownerGates: own(records.ownerGates),
+      started: new Set(records.startedAttempts),
+      runs: lifetimeRuns(orders, records),
+    };
+  });
 }
 
 /**
@@ -60,23 +80,7 @@ function recordsIn(path: string, repo: string) {
     }
     try {
       const { records, sessions } = readSnapshot(db, () => ({ records: reportRecords(db, repo), sessions: driverSessionsOf(db, repo) }));
-      const groups = [...timingGroups(records.orders)].map(([key, orders]) => {
-        const ids = new Set(orders.map((order) => order.orderId));
-        const own = <T extends { orderId: string }>(rows: T[]) => rows.filter((row) => ids.has(row.orderId));
-        return {
-          key,
-          orders,
-          attempts: own(records.attempts),
-          gates: own(records.gates),
-          reviewReports: own(records.reviewReports),
-          changes: own(records.changes),
-          events: own(records.events),
-          ownerGates: own(records.ownerGates),
-          started: new Set(records.startedAttempts),
-          runs: lifetimeRuns(orders, records),
-        };
-      });
-      return { groups, fullRuns: records.fullRuns, runs: runsOf(records), sessions, feedback: records.feedback,
+      return { groups: groupsOf(records), fullRuns: records.fullRuns, runs: runsOf(records), sessions, feedback: records.feedback,
         orders: records.orders, attempts: records.attempts, attemptArtifacts: records.attemptArtifacts,
         holdCoverage: records.holdCoverage, holdIntervals: records.holdIntervals };
     } finally {
@@ -89,7 +93,7 @@ function recordsIn(path: string, repo: string) {
 }
 
 /** Whether the group was cancelled in the window; null when the time of the cancellation cannot tell. */
-function cancelledIn(orders: Records["orders"], attempts: Records["attempts"], from: number, to: number): boolean | null {
+export function cancelledIn(orders: Records["orders"], attempts: Records["attempts"], from: number, to: number): boolean | null {
   const cancelled = orders.filter((order) => order.state === "cancelled");
   if (!cancelled.length) return false;
   const last = cancelled.reduce((a, b) => (Date.parse(b.updatedAt) > Date.parse(a.updatedAt) ? b : a));
@@ -178,7 +182,7 @@ function blocksOf({ orders, changes, ownerGates }: Group, from: number, to: numb
 const restoredIn = (groups: { restored: boolean }[]) => groups.filter((group) => group.restored).length;
 
 /** The group's final landing, and whether it is in the window `[from, to)` or, undated, may be. */
-function landingIn(orders: Records["orders"], from: number, to: number) {
+export function landingIn(orders: Records["orders"], from: number, to: number) {
   const open = orders.some((order) => order.state === "open" || order.state === "blocked");
   const final = finalLanding(orders);
   const merged = !open && final?.state === "merged";
@@ -200,6 +204,27 @@ function landingIn(orders: Records["orders"], from: number, to: number) {
   };
 }
 
+/** How long the landing at `at` took from its hand in, or from the order's creation; null when unknown. */
+export function leadOf(landing: Records["orders"][number], at: number): number | null {
+  const handedIn = landing.requestId === null ? landing.createdAt : landing.handedInAt;
+  const lead = handedIn === null ? NaN : at - Date.parse(handedIn);
+  return lead >= 0 ? lead : null;
+}
+
+/** The groups that landed in the window `[start, end)`, or, undated, may have. */
+export function landingGroups(histories: Group[], start: number, end: number) {
+  return histories.flatMap((group) => {
+    const found = landingIn(group.orders, start, end);
+    if (!found.inWindow && !found.undated) return [];
+    return [{ id: group.key, title: titleOf(group.orders), orderId: found.landing!.orderId,
+      runs: group.runs, firstPass: landingMetrics(found.landing).firstPass, undated: found.undated }];
+  });
+}
+
+/** The share of the known first-pass results that passed; null when none is known. */
+export const firstPassShare = (passes: boolean[]) =>
+  passes.length ? rounded(passes.filter(Boolean).length / passes.length) : null;
+
 function closureOf(group: Group, from: number, to: number) {
   const { orders } = group;
   const attempts = group.attempts.filter((a) => a.result !== "not_started");
@@ -207,13 +232,12 @@ function closureOf(group: Group, from: number, to: number) {
   const { open, final, merged, landing, at, ...found } = landingIn(orders, from, to);
   let landed: (ReturnType<typeof measuresOf> & ReturnType<typeof landingMetrics> & { leadMs: number | null }) | undefined;
   if (landing && at !== undefined && found.inWindow) {
-    const handedIn = landing.requestId === null ? landing.createdAt : landing.handedInAt;
-    const lead = handedIn === null ? NaN : at - Date.parse(handedIn);
+    const lead = leadOf(landing, at);
     landed = {
       // An unknown lead leaves every share unknown, whatever its start is taken to be.
-      ...measuresOf(group, landing.orderId, lead >= 0 ? at - lead : at, at),
+      ...measuresOf(group, landing.orderId, lead === null ? at : at - lead, at),
       ...landingMetrics(landing),
-      leadMs: lead >= 0 ? lead : null,
+      leadMs: lead,
     };
   }
   return {
@@ -279,7 +303,7 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
       held: null,
     },
     // Of the known results of the landings dated into the window.
-    firstPassYield: passes.length ? rounded(passes.filter(Boolean).length / passes.length) : null,
+    firstPassYield: firstPassShare(passes),
     firstPassUnknownGroups: landed.length - passes.length,
     restoredFirstPassGroups: landed.filter((group) => group.restoredFirstPass).length,
     restoredChangedLinesGroups: landed.filter((group) => group.restoredChangedLines).length,
@@ -329,12 +353,6 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
   const lanes = [...new Set(groups.map((group) => group.lane))]
     .sort((a, b) => (a === null ? -1 : b === null ? 1 : a < b ? -1 : 1));
   const starts = reworkStarts(histories);
-  const landingGroups = (start: number, end: number) => histories.flatMap((group) => {
-    const found = landingIn(group.orders, start, end);
-    if (!found.inWindow && !found.undated) return [];
-    return [{ id: group.key, title: titleOf(group.orders), orderId: found.landing!.orderId,
-      runs: group.runs, firstPass: landingMetrics(found.landing).firstPass, undated: found.undated }];
-  });
   /** Only the usage of the window before. */
   const before = () => {
     const start = from - (to - from);
@@ -343,11 +361,11 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
     return {
       from: new Date(start).toISOString(),
       to: new Date(from).toISOString(),
-      usage: { window: usageWindow(runs, starts, landed, restoredIn(found), start, from, card, landingGroups(start, from)) },
+      usage: { window: usageWindow(runs, starts, landed, restoredIn(found), start, from, card, landingGroups(histories, start, from)) },
     };
   };
   const usage = usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups,
-    landingGroups(from, to));
+    landingGroups(histories, from, to));
   const prior = previous ? before() : undefined;
   const report = {
     repo,

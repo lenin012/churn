@@ -68,7 +68,9 @@ export {
   claimTask, putBack, type QueuedCandidate, queuedCandidates, queuedStart, recheckClaim, runningFactories,
   unstartedAttempt,
 } from "./db/queue.ts";
-export { type Active, activeRows, rosterRows, traceRows, reportRecords, timingRecords } from "./db/reporting.ts";
+export {
+  type Active, activeRows, rosterRows, traceRows, recapRecords, reportRecords, timingRecords,
+} from "./db/reporting.ts";
 export {
   copyRecords, dropRecords, moveRefusal, openRepos, quietRefusal, recordRepos, recordsOf, recordTables, runningRefusal,
   setWorkerHarness, type WorkerHarness, workerHarness,

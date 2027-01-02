@@ -18,6 +18,7 @@ import { ownerHold } from "./owner-stops.ts";
 import { fileProof } from "./proofs.ts";
 import { queuedTasks, startable } from "./queue.ts";
 import { workerHarness } from "./repository-records.ts";
+import { requestEntries } from "./requests.ts";
 import { groupState, occupies, projectedLine, type Ticket } from "./test-line.ts";
 
 /** Everything the roster shows, newest work order first. */
@@ -276,6 +277,41 @@ export function timingRecords(db: Db) {
        LEFT JOIN requests ON requests.request_id = pi_runs.request_id
        ORDER BY pi_runs.rowid`,
     ),
+  }));
+}
+
+/**
+ * What the recap reads of one repository beyond `reportRecords` (ADR 0154): every completed review, approvals included,
+ * the failed requests, and the driver's committed operations under the driver grants of that path. Only reads.
+ */
+export function recapRecords(db: Db, repo: string) {
+  const all = (sql: string) => db.prepare(sql).all(repo);
+  return transaction(db, () => ({
+    reviews: all(
+      `SELECT attempt_id AS attemptId, order_id AS orderId, ended_at AS endedAt, outcome, findings FROM attempts
+       WHERE reviewed_change IS NOT NULL AND order_id IN (SELECT order_id FROM orders WHERE repo = ?) ORDER BY rowid`,
+    ).map(({ findings, ...review }) => ({
+      ...(review as { attemptId: string; orderId: string; endedAt: string; outcome: string }),
+      findings: findingsOf(findings),
+    })),
+    failures: all(
+      `SELECT json_extract(data, '$.id') AS requestId, at FROM outbox
+       WHERE name = 'request.failed' AND json_extract(data, '$.id') IN (SELECT request_id FROM requests WHERE repo = ?)
+       ORDER BY seq`,
+    ).map((row) => ({ ...row }) as unknown as { requestId: string; at: string }),
+    operations: all(
+      `SELECT operation_id AS id, at, action, target, operations.grant_id AS grantId
+       FROM operations JOIN grants ON grants.grant_id = operations.grant_id
+       WHERE actor = 'driver' AND operations.outcome = 'committed' AND route GLOB 'driver:*' AND grants.repo = ?
+       ORDER BY operations.rowid`,
+    ).map((row) => {
+      const operation = { ...row } as unknown as
+        { id: string; at: string; action: string; target: string; grantId: string };
+      const entry = requestEntries(db, operation.target)
+        .map(({ delegated }) => delegated as { operationId?: string; justification?: string } | undefined)
+        .find((delegated) => delegated?.operationId === operation.id);
+      return { ...operation, justification: entry?.justification ?? null };
+    }),
   }));
 }
 

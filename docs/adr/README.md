@@ -129,6 +129,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | workspace | A group of terminals in Herdr. It is not a project. |
 | Studio | The herdr-app layout and mods for the owner: Churn Studio. |
 | onboarding | Giving a repository a factory and registering it as a project: `churn onboard`. |
+| recap | One project's account of what needs the owner and of what happened in a window of time, read from the records and stored nowhere (ADR 0154). |
 
 ## Index
 
@@ -282,3 +283,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0151](0151-bound-review-and-tester-fixer-briefs.md) | A reviewer's or tester-fixer's brief pastes a bounded amount of patch, and gives the rest as readable run files | proposed |
 | [0152](0152-cap-implementer-resume-context.md) | A Claude Code implementer starts cold when the step before it ended at 120,000 context tokens | proposed |
 | [0153](0153-record-order-release-results.md) | Record what an order release lifted and what remains in the driver operation's result | proposed |
+| [0154](0154-show-a-read-only-project-recap.md) | A project recap is read from the records and stored nowhere | proposed |
