@@ -576,6 +576,7 @@ test("churn takes each documented command line", () => {
   const values: Record<string, string> = {
     "<order id>": "t/missing", "<other order id>": "t/other", "<request id>": "missing", "<task number>": "1",
     "<file>": file, "<path>": repo, "<repo>": repo, "<key>": "dispatch", "<seq>": "0", '"<reason>"': "because",
+    "<timestamp>": "2026-01-01T00:00:00Z",
   };
   for (const line of churnLines) {
     const args = words(line).slice(1).map((word) => values[word] ?? word);
@@ -592,6 +593,66 @@ const printed = (args: string[], env: Record<string, string> = {}) => {
   assert.equal(status, 0, stderr);
   return JSON.parse(stdout);
 };
+
+/**
+ * Two orders that landed three days ago, one after the other, each with a note of its review, in a state and a config of
+ * their own.
+ */
+function landings(name: string) {
+  const dir = join(root, name);
+  const env = { CHURN_STATE_DIR: join(dir, "state"), CHURN_CONFIG_DIR: join(dir, "config") };
+  mkdirSync(env.CHURN_CONFIG_DIR, { recursive: true });
+  writeFileSync(join(env.CHURN_CONFIG_DIR, "config.yaml"), JSON.stringify({
+    factories: [{ path: repo }], accounts: { personal: {} },
+  }));
+  const db = openDb(statePaths({ ...process.env, ...env }, "t").db);
+  const ago = Date.now() - 3 * 86_400_000;
+  const [first, second] = ["first", "second"].map((slug, i) => {
+    const made = createOrder(db, {
+      factory: "t", repo, slug: `${name}-${slug}`, title: slug, goal: "g", direct: true, definitionHash: "h",
+    });
+    const attempt = claim(db, made);
+    recordResult(db, attempt, {
+      result: "reported", outcome: "approve", summary: "s", changedLines: 0, endedAt: new Date(ago).toISOString(),
+      findings: [{ id: "n", file: "a.ts", startLine: 1, endLine: 2, kind: "other", required: false, state: "open",
+        text: `note of ${slug}` }],
+    });
+    finishAttempt(db, attempt, true, undefined, "change");
+    setMerged(db, made.orderId, `c-${slug}`);
+    db.prepare("UPDATE outbox SET at = ? WHERE name = 'order.merged' AND json_extract(data, '$.id') = ?")
+      .run(new Date(ago + i * 60_000).toISOString(), made.orderId);
+    return made.orderId;
+  });
+  db.close();
+  return { env, first: first!, second: second! };
+}
+
+/** What the skill reads of a landing: the time of its event in the outbox after `after`, and the recap from then. */
+function landingRead(env: Record<string, string>, orderId: string, after: number) {
+  const outbox = printed(["outbox", "--json", "--after", String(after), "--repo", repo], env);
+  const event = outbox.events.find((found: any) => found.name === "order.merged" && found.data.id === orderId);
+  assert.ok(event, `no merge of ${orderId} after ${after}`);
+  const recap = printed(["recap", "--repo", repo, "--since", event.at, "--json"], env);
+  return { at: event.at as string, cursor: outbox.cursor as number, recap };
+}
+
+const notesOf = (recap: any, orderId: string) =>
+  recap.reviewerNotes.items.filter((note: any) => note.landing === orderId).map((note: any) => note.text);
+
+test("the merged row's recap selects the notes of the landed order, handled late", () => {
+  const { env, first, second } = landings("late");
+  const { recap } = landingRead(env, first, 0);
+  assert.deepEqual(notesOf(recap, first), ["note of first"]);
+  assert.deepEqual(notesOf(recap, second), ["note of second"]);
+  assert.deepEqual(recap.reviewerNotes.gaps, []);
+});
+
+test("the merged event is found again from cursor 0", () => {
+  const { env, first } = landings("lost");
+  const { at, cursor } = landingRead(env, first, 0);
+  assert.deepEqual(printed(["outbox", "--json", "--after", String(cursor), "--repo", repo], env).events, []);
+  assert.equal(landingRead(env, first, 0).at, at);
+});
 
 /** Adds the order's first task and claims it. Returns the attempt. */
 function claim(db: Db, { orderId, eventId }: { orderId: string; eventId: string }) {
@@ -850,6 +911,7 @@ async function samples() {
     ...helped({}, { env: short }),
   ];
   const rosters = rosterSample();
+  const landed = landings("sample");
   const printedBy: Record<string, object[]> = {
     ...recordedSamples(),
     "churn factories --json": [printed(["factories", "--json"])],
@@ -863,6 +925,7 @@ async function samples() {
     "churn cancel": [cancel, cancelledFeature],
     "churn wake": [wake],
     "churn outbox --json": [printed(["outbox", "--json", "--after", "0", "--repo", repo])],
+    "churn recap --repo <path> --since <timestamp> --json": [landingRead(landed.env, landed.first, 0).recap],
     "node ~/.claude/skills/churn-driver/wait.mjs": waited,
   };
   return { printedBy, asked: made.asked, blockedOrder: made.open };
