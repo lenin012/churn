@@ -42,6 +42,17 @@ Landed besides: legacy database tests build their database from a migration pref
 
 Not measured yet: how many orders fall into families that repeat in form. A join of orders to commits by title matched only 52 of 178.
 
+### For the owner's day
+
+On 2027-01-01 the owner asked for features that a person who runs a factory would be glad to have, after the cost work. The test for an entry: it removes something the owner now does by hand or has to remember.
+
+1. **An account of what happened while the owner was away.** Running as the feature `churn/give-the-owner-a-read-only-project-recap`: `churn recap`, with a window by `--since` or `--hours`, and the same account for 24 hours on the dashboard. Its parts: what needs the owner, what landed, the reviewers' notes, what was done in the owner's name under a grant, what stopped, and the spend. Built by code from records; no model, no write. Why: the driver gathers reviewers' notes by hand today, and nothing shows in one place what a driver did under a grant.
+2. **A notification when an order needs the owner.** Not sent. Nothing tells the owner today unless a console is open: no notifier key in the user config, no hook. Open: which channel, and quiet hours; a command that the user config names, run once for each new item that waits for the owner, would leave the channel to the owner.
+3. **A forecast at Hand in.** Not sent. `churn report` and `churn timing` hold the time and list price of past orders by lane; a draft could show the middle half of both for its lane, and the share approved at the first review. Why: the owner decides on a draft without knowing what orders like it took.
+4. **Bring back cancelled or discarded work.** Not sent. Cancelled and discarded are final, and `churn curate new` needs the text again.
+
+Landed: `churn release` and the driver's `release` say what they lifted and what still holds the order (`e3b4e93f`, ADR 0153 proposed); it reaches the floor with the owner's next `churn update`.
+
 ### Two to six hours each
 
 1. **A large feature goes through design, build and integration in turn.** Estimate: 4 to 6 h, and a design first. Above a size, the curator drafts a chain of orders instead of one: a design order in the architecture lane that settles the open questions and leaves a decision record and the interfaces; the build, whose planner reads them, with a review of each slice instead of one at the end; then an integration order that runs the feature once in a real process. The parts exist: the `architecture` lane, a spike slice, orders that wait for other orders, and slices that land reviewed on a feature branch (ADR 0052, ADR 0053). To decide: what counts as large (the number of slices, a new subsystem, a change to the launch or admission path), how the design reaches the build's planner, and whether the owner sees the design before the build starts.

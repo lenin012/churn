@@ -181,6 +181,54 @@
           "path": "../plan/BACKLOG.md"
         }
       ]
+    },
+    {
+      "id": "owner-recap",
+      "title": "An account of what happened while the owner was away",
+      "stage": "running",
+      "theme": "product",
+      "kind": "feature",
+      "estimate": "3 to 5 h",
+      "summary": "Running as `churn/give-the-owner-a-read-only-project-recap`: `churn recap` and a 24-hour recap on the dashboard, built by code from records.",
+      "detail": "Why it is here: the driver gathers reviewers' notes by hand, and nothing shows in one place what a driver did under a grant. Parts: what needs the owner, what landed, the reviewers' notes, what was done in the owner's name, what stopped, and the spend.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "owner-notification",
+      "title": "A notification when an order needs the owner",
+      "stage": "evaluate",
+      "theme": "product",
+      "kind": "idea",
+      "estimate": "2 to 3 h",
+      "summary": "Not sent. Nothing tells the owner today unless a console is open. Open: the channel and quiet hours.",
+      "detail": "Why it is here: the owner should be able to leave and come back only when needed. A command named in the user config, run once for each new item that waits for the owner, would leave the channel to the owner.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
+    },
+    {
+      "id": "owner-forecast-at-hand-in",
+      "title": "A forecast at Hand in",
+      "stage": "evaluate",
+      "theme": "product",
+      "kind": "idea",
+      "estimate": "2 to 3 h",
+      "summary": "Not sent. A draft could show what past orders of its lane took in time and list price, and the share approved at the first review.",
+      "detail": "Why it is here: the owner decides on a draft without knowing what orders like it took. `churn report` and `churn timing` already hold the history.",
+      "sources": [
+        {
+          "label": "Backlog",
+          "path": "../plan/BACKLOG.md"
+        }
+      ]
     }
   ]
 }
