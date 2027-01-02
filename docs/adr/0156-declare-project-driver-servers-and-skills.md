@@ -3,7 +3,7 @@
 - Status: proposed
 - Date: 2027-01-02
 - Supersedes: nothing. It adds to [0072](0072-start-a-claude-code-driver-session.md), [0130](0130-driver-mcp.md) and [0136](0136-start-a-codex-driver-session.md).
-- Related: [0074](0074-accounts-give-claude-workers-mcp-servers.md), [0155](0155-add-the-driver-guide-to-mcp.md)
+- Related: [0074](0074-account-mcp-servers-for-claude-code-workers.md), [0155](0155-add-the-driver-guide-to-mcp.md)
 
 ## Context
 

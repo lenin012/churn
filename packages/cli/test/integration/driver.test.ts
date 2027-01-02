@@ -258,7 +258,7 @@ function skillSource(name: string) {
   return path;
 }
 
-test("a project's skills load from a plugin outside the checkout", () => {
+test("a project's servers reach its launch, and its skills load from a plugin outside the checkout", () => {
   const source = skillSource("review");
   mkdirSync(join(source, "notes"));
   mkdirSync(join(source, ".git"));
@@ -272,6 +272,11 @@ test("a project's skills load from a plugin outside the checkout", () => {
   const plugin = join(statePaths(process.env, "t").root, "driver/project");
   const first = launch();
   assert.equal(first.argv[first.argv.indexOf("--plugin-dir") + 1], plugin);
+  assert.deepEqual(JSON.parse(first.argv[first.argv.indexOf("--mcp-config") + 1]), { mcpServers: {
+    churn: { command: statePaths(process.env).churn, args: ["driver-mcp", "--repo", repo] },
+    docs: { type: "http", url: "https://example.test/mcp" },
+  } });
+  assert.deepEqual(first.settings.permissions, { allow: ["mcp__docs__search"] });
   const copied = join(plugin, "skills/review");
   assert.equal(readFileSync(join(copied, "notes/deep.md"), "utf8"), "deep\n");
   assert.equal(existsSync(join(copied, ".git")), false);
