@@ -82,6 +82,13 @@ test("the pages match what `churn --help` shows", () => {
   assert.deepEqual(auditGuide(help.stdout, pages), { undocumented: [], unknown: [] });
 });
 
+test("the usage audit covers the skill lookup", () => {
+  const help = churn(["--help"]).stdout;
+  const without = Object.fromEntries(Object.entries(pages)
+    .map(([topic, text]) => [topic, text.split("\n").filter((line) => !line.includes("`churn --skill`")).join("\n")]));
+  assert.deepEqual(auditGuide(help, without), { undocumented: ["--skill"], unknown: [] });
+});
+
 test("the CLI refuses unknown topics and unsupported arguments", () => {
   for (const topic of ["nothing-here", "constructor"]) {
     const result = churn(["guide", topic]);

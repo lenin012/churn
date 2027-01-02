@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { UserConfig } from "@churn/contracts";
 import { driverSessionsOf, openDb } from "../../src/db.ts";
-import { codexDriverPrompt, dispatchDriver, driverHarness, driverInvocation, launchCodexDriver, prepareCodexDriver, recordCodexDriverObservation } from "../../src/driver-codex.ts";
-import { claudeDriverPrompt } from "../../src/driver.ts";
+import { codexDriverPrompt, codexWait, dispatchDriver, driverFacts, driverHarness, driverInvocation, launchCodexDriver, prepareCodexDriver, recordCodexDriverObservation } from "../../src/driver-codex.ts";
+import { claudeDriverPrompt, claudeWait } from "../../src/driver.ts";
 
 const config = (): UserConfig => ({
   side: "personal", factories: [], trees: [{ path: "/repo", accounts: ["owner"] }], secrets: {}, maxWorkers: 1,
@@ -37,6 +37,19 @@ test("driver dispatch parses selection before effects and hands the launch its d
   let selected = "";
   await dispatchDriver(["--harness", "codex"], async (_dir, _args, harness) => { selected = harness; });
   assert.equal(selected, "codex");
+});
+
+test("both launch prompts share the project facts, with their own wait command and the guide pointer first", () => {
+  const skill = readFileSync(new URL("../../../../skills/churn-driver/SKILL.md", import.meta.url), "utf8");
+  const value = { skill, repo: "/repo", id: "project", config: "/config", churn: "/state/bin/churn",
+    home: "none", branch: "main", node: "/bin/node", helper: "/skill/wait.mjs" };
+  assert.notEqual(claudeWait(value), codexWait(value));
+  for (const [prompt, wait] of [[claudeDriverPrompt(value), claudeWait(value)], [codexDriverPrompt(value), codexWait(value)]]) {
+    assert.ok(prompt!.includes(driverFacts(value)));
+    assert.ok(prompt!.includes(`\`\`\`sh\n${wait}\n\`\`\``));
+    const pointer = prompt!.indexOf("## Look up Churn");
+    assert.ok(pointer >= 0 && pointer < prompt!.indexOf("## Pick the project"));
+  }
 });
 
 test("relative PATH selects the canonical checkout executable for probe and handoff", () => {

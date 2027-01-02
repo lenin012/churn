@@ -28,6 +28,9 @@ export function usageCommands(usage: string): UsageCommand[] {
     }
     found.set(name, command);
   }
+  // The footer is a command too. It is no `  churn ` line, which would read as a form with no name.
+  const footer = /^Agent\? Run: churn (\S+)$/m.exec(usage)?.[1];
+  if (footer) found.set(footer, { name: footer, options: new Set(), literals: new Set() });
   return [...found.values()];
 }
 

@@ -252,5 +252,6 @@ export const pages: Record<string, string> = {
     "- `churn driver-mcp --repo <repo>`: the project-bound MCP server that a driver session starts. It reads, and it",
     "  relays the operations above.",
     "- `churn guide <topic>`: these pages.",
+    "- `churn --skill`: prints the selected release's driver skill and this project's facts. It grants and starts nothing.",
   ),
 };

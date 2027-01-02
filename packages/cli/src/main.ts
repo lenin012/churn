@@ -14,7 +14,7 @@ import { findProjects } from "./dashboard-data.ts";
 import { serveDashboard } from "./dashboard-server.ts";
 import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRows, runtimeWaits } from "./db.ts";
 import { delegateRun } from "./delegated-intake.ts";
-import { driver } from "./driver.ts";
+import { driver, printDriverSkill } from "./driver.ts";
 import { dispatchDriver } from "./driver-codex.ts";
 import { driverFloor } from "./driver-floor.ts";
 import { cliOptions, driverMcp, enterDriverMcp } from "./driver-mcp.ts";
@@ -107,7 +107,8 @@ const usage = `usage:
   churn report [--repo <path>] [--days <n>] [--previous] [--json]
   churn recap [--repo <path>] [--since <timestamp> | --hours <n>] [--json]
   churn restore-usage
-  churn restore-landings`;
+  churn restore-landings
+Agent? Run: churn --skill`;
 
 /**
  * A line for each repository, registered or with work going on, that this installation refuses. Returns those lines.
@@ -230,6 +231,15 @@ async function main() {
     process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
     process.env.CHURN_CONFIG_DIR = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
     await dispatchSkillEval(argv.slice(1));
+    return;
+  }
+  if (only === "--skill" && !rest.length) {
+    if (process.env.CHURN_WORKER) throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
+    process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
+    process.env.CHURN_CONFIG_DIR = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
+    // A read must not make Git fetch what a partial clone lacks.
+    process.env.GIT_NO_LAZY_FETCH = "1";
+    await printDriverSkill();
     return;
   }
   if (only === "driver") {
