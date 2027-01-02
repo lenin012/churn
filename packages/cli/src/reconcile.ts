@@ -182,7 +182,10 @@ function lockedStart(runDir: string): string | undefined {
 async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
   // An attempt has no terminal while `churn start` is still making it. Ask about the starter before asking hc,
   // so that a terminal made by a starter that has ended is in hc's answer.
-  const gone = unfinishedAttempts(db).filter(({ terminal, starterPid }) => terminal !== null || !alive(starterPid));
+  // A claimed start that a locked database stopped has had its tries, so it is not left to the next wake.
+  const stopped = unfinishedAttempts(db, { claimed: true }).filter(({ runDir }) => lockedStart(runDir) !== undefined);
+  const gone = [...unfinishedAttempts(db), ...stopped]
+    .filter(({ terminal, starterPid }) => terminal !== null || !alive(starterPid));
   let freed = false;
   if (gone.length === 0) return { lost: [], freed };
   const live = new Set((await hc.list({ "churn.state": paths.root })).map((terminal) => terminal.labels["churn.attempt"]));

@@ -478,10 +478,11 @@ export const unfinished = `result NOT IN ('not_started', 'stopped')
 
 /**
  * Attempts whose wrapper has not written their end. One that an unsettled event claimed, and that has no terminal,
- * is left out: the next wake of its order starts it.
+ * is left out: the next wake of its order starts it. `claimed` gives only those.
  */
 export function unfinishedAttempts(
   db: Db,
+  { claimed = false } = {},
 ): ({ attemptId: string; terminal: string | null; starterPid: number; runDir: string } &
   Pick<Ticket, "group" | "groupStarted">)[] {
   return db
@@ -489,7 +490,7 @@ export function unfinishedAttempts(
       `SELECT attempt_id AS attemptId, terminal, starter_pid AS starterPid, run_dir AS runDir, group_pid AS "group",
          group_started AS groupStarted
        FROM attempts WHERE ${unfinished}
-       AND NOT (terminal IS NULL AND EXISTS
+       AND ${claimed ? "" : "NOT "}(terminal IS NULL AND EXISTS
          (SELECT 1 FROM events WHERE events.event_id = attempts.event_id AND settled_at IS NULL))`,
     )
     .all()

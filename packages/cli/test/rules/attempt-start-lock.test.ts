@@ -12,7 +12,7 @@ import { test, type TestContext } from "node:test";
 import { attempt } from "../../src/attempt.ts";
 import { wakeRun } from "../../src/wake.ts";
 import {
-  claimTask, isLaunched, linkWork, markStopped, nextEvent, openDb, orderHistory,
+  claimTask, holdOrder, isLaunched, linkWork, markStopped, nextEvent, openDb, orderHistory,
 } from "../../src/db.ts";
 import { currentAuthority } from "../../src/delegated-spend.ts";
 import { issueGrant } from "../../src/delegation.ts";
@@ -220,8 +220,8 @@ test("a wake whose settlement is locked leaves the diagnosis, and the start is n
 });
 
 test("an owner stop while the wake waits makes no terminal", async (t) => {
-  const { db, id, orderId, state } = claimedStart(t);
-  const fault = faults([], { during: () => void markStopped(db, id, "hold") });
+  const { db, orderId, state } = claimedStart(t);
+  const fault = faults([], { during: () => void holdOrder(db, orderId, "owner") });
   lockWrites(t, { [writeSql.base]: 1 }, fault);
   assert.equal(await woken(orderId, fault), 0);
   assert.deepEqual([fault.waits, agents.terminals], [[2_000], 0]);
