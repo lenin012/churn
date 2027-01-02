@@ -62,6 +62,8 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
 | driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `churn`. |
 | driver session | The owner's Claude Code or Codex session that `churn driver` starts in a project's main checkout (ADRs 0072, 0136). It is neither the driver nor a worker. |
+| driver mark | `CHURN_DRIVER`, set in a driver session's shell. It is not authentication (ADR 0157). |
+| carrier | What a record names as having passed the owner's words on: `"carriedBy": "driver"` (ADR 0157). |
 | owner console | The owner's Pi client that `churn console` starts in a project's main checkout (ADR 0075). It is not the driver, a driver session or a worker. |
 | direct edit | One exact displayed patch that the owner applies from the owner console to the main checkout, uncommitted, with no proof, review or landing (ADR 0077). |
 | driver guide | The text on how Churn works that the running release ships, by topic, and the live `project` page: `churn guide` and the driver MCP tool `guide` (ADR 0155). |
@@ -267,7 +269,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0129](0129-record-driver-session-usage.md) | Record Claude Code driver sessions and report their usage separately | proposed |
 | [0130](0130-driver-mcp.md) | Bind the driver MCP server to one project | proposed |
 | [0131](0131-import-requests-from-committed-backlogs.md) | Import requests from committed backlogs | proposed |
-| [0132](0132-project-wide-driver-delegation.md) | Project-wide driver delegation | proposed |
+| [0132](0132-project-wide-driver-delegation.md) | Project-wide driver delegation | proposed; direct shell authority and attribution superseded in part by [0157](0157-limit-and-attribute-marked-driver-shell-commands.md) (proposed) |
 | [0128](0128-store-agent-feedback-with-attempts.md) | Store optional agent feedback separately and show it in the production report | proposed |
 | [0134](0134-codex-check-progress.md) | Codex check calls return bounded progress and collect one verdict | proposed |
 | [0133](0133-version-runtime-releases.md) | Version runtime releases and carry their notes in tags (0144 changes the default target rule for selected installations) | proposed |
@@ -288,3 +290,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0154](0154-show-a-read-only-project-recap.md) | A project recap is read from the records and stored nowhere | proposed |
 | [0155](0155-add-the-driver-guide-to-mcp.md) | The driver MCP server serves the guide as plain text | proposed |
 | [0156](0156-declare-project-driver-servers-and-skills.md) | A project may declare MCP servers and skills for its driver session | proposed |
+| [0157](0157-limit-and-attribute-marked-driver-shell-commands.md) | A marked driver shell may not administer grants or answer a public name, and its intake and replies name it as carrier | proposed |

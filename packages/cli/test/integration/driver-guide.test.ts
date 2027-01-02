@@ -105,6 +105,18 @@ test("the CLI refuses unknown topics and unsupported arguments", () => {
   }
 });
 
+test("the authority page gives the marked-shell rule", () => {
+  const result = churn(["guide", "driver-authority"]);
+  assert.equal(result.status, 0, result.stderr);
+  const page = result.stdout.replaceAll(/\n +/g, " ").replaceAll("\n", " ");
+  for (const part of [
+    "churn driver-grant issue", "churn driver-grant revoke", "public_name", "\"carriedBy\": \"driver\"",
+    "Carried by the driver",
+  ]) {
+    assert.ok(page.includes(part), part);
+  }
+});
+
 test("a worker may not read the guide", () => {
   const result = churn(["guide"], { CHURN_WORKER: "1" });
   assert.equal(result.status, 1);

@@ -4,6 +4,7 @@
 - Date: 2027-01-01
 - Supersedes: the explicit-instruction relay authority of [0130](0130-driver-mcp.md).
 - Related: [0072](0072-start-a-claude-code-driver-session.md), [0078](0078-delegated-factory-authority.md), [0079](0079-supervise-delegated-work.md), [0080](0080-bound-delegated-spending.md)
+- Superseded in part by [0157](0157-limit-and-attribute-marked-driver-shell-commands.md) (proposed).
 
 ## Context
 
