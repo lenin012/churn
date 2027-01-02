@@ -64,6 +64,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | driver session | The owner's Claude Code or Codex session that `churn driver` starts in a project's main checkout (ADRs 0072, 0136). It is neither the driver nor a worker. |
 | driver mark | `CHURN_DRIVER`, set in a driver session's shell. It is not authentication (ADR 0157). |
 | carrier | What a record names as having passed the owner's words on: `"carriedBy": "driver"` (ADR 0157). |
+| feedback note | A role's optional short note on friction that cost real time, on `BLOCKED_BY:`, `WORKED_AROUND:` and `WISH:` lines. It decides nothing (ADRs 0128, 0158). |
 | owner console | The owner's Pi client that `churn console` starts in a project's main checkout (ADR 0075). It is not the driver, a driver session or a worker. |
 | direct edit | One exact displayed patch that the owner applies from the owner console to the main checkout, uncommitted, with no proof, review or landing (ADR 0077). |
 | driver guide | The text on how Churn works that the running release ships, by topic, and the live `project` page: `churn guide` and the driver MCP tool `guide` (ADR 0155). |
@@ -291,3 +292,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0155](0155-add-the-driver-guide-to-mcp.md) | The driver MCP server serves the guide as plain text | proposed |
 | [0156](0156-declare-project-driver-servers-and-skills.md) | A project may declare MCP servers and skills for its driver session | proposed |
 | [0157](0157-limit-and-attribute-marked-driver-shell-commands.md) | A marked driver shell may not administer grants or answer a public name, and its intake and replies name it as carrier | proposed |
+| [0158](0158-record-feedback-from-every-agent-role.md) | The driver, curator, foreman and lead may record feedback notes per project, shown read-only in the report and recap | proposed |

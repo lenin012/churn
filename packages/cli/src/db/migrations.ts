@@ -817,4 +817,17 @@ export const migrations = [
   `ALTER TABLE operations ADD COLUMN follow_up TEXT;`,
   // Who passed on the owner's words of a request (ADR 0157). NULL is unmarked or not recorded; nothing is backfilled.
   `ALTER TABLE requests ADD COLUMN carried_by TEXT CHECK (carried_by IN ('driver'));`,
+  // Friction noted by the roles that are no workers (ADR 0158). No foreign keys: a move deletes the target's orders by id.
+  `CREATE TABLE feedback_notes (
+     note_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     role TEXT NOT NULL CHECK (role IN ('driver', 'curator', 'foreman', 'lead')),
+     run_id TEXT NOT NULL,
+     order_id TEXT,
+     request_id TEXT,
+     recorded_at TEXT NOT NULL,
+     note TEXT NOT NULL,
+     CHECK (order_id IS NULL OR request_id IS NULL)
+   );
+   CREATE UNIQUE INDEX feedback_notes_run ON feedback_notes (repo, role, run_id) WHERE role != 'driver';`,
 ];

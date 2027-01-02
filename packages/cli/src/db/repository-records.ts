@@ -45,7 +45,8 @@ export const recordTables: [table: string, where: string][] = [
     "packets", "milestones", "full_check_projects", "full_check_landings", "full_check_runs", "full_check_periods",
     "pending_runtime_updates", "worker_harness"]
     .map((table): [string, string] => [table, ofMovedRepos]),
-  ...["driver_sessions", "codex_driver_sessions", "isolated_runs"].map((table): [string, string] => [table, ofRepo]),
+  ...["driver_sessions", "codex_driver_sessions", "isolated_runs", "feedback_notes"]
+    .map((table): [string, string] => [table, ofRepo]),
   ["isolated_run_lifecycle", `run_id IN (SELECT run_id FROM isolated_runs WHERE ${ofRepo})`],
 ];
 
@@ -185,7 +186,7 @@ export function copyRecords(from: Db, to: Db, ids: string[], newPath: (path: str
       // Rows of `to` under the same keys stay until here, so the source replaces them. Another repository may already
       // use the keys of `command_keys` and `foreman_merges`.
       const insert = ["hold_coverage", "driver_sessions", "codex_driver_sessions", "isolated_runs",
-        "isolated_run_lifecycle"].includes(table) ? "INSERT OR REPLACE"
+        "isolated_run_lifecycle", "feedback_notes"].includes(table) ? "INSERT OR REPLACE"
         : table === "command_keys" || table === "foreman_merges" ? "INSERT OR IGNORE" : "INSERT";
       // In rowid order, by which events, attempts, and entries are read.
       for (const found of from.prepare(`SELECT * FROM ${table} WHERE ${where} ORDER BY rowid`).all(moved)) {

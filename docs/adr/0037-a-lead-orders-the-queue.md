@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-26
 - Supersedes: nothing. It fills in [0026](0026-the-foreman-is-pi-run-per-event.md) and [0032](0032-the-curator-turns-a-request-into-work-orders.md), and replaces the parts of them listed under "What changes in earlier ADRs".
+- Affected by [0158](0158-record-feedback-from-every-agent-role.md) (proposed).
 
 ## Context
 

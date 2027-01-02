@@ -23,6 +23,9 @@ export {
   type Event, type GateInput, insertInput, isUnsettled, isQualifyingReply, latestQualifyingReply, qualifyingReply, nextEvent, originEvent, recordDecision, settleEvent, wasDecided,
 } from "./db/events.ts";
 export {
+  addDriverNote, type FeedbackNote, feedbackNote, feedbackNotesOf, feedbackRepos, type FeedbackRole, feedbackUse, putRunNote,
+} from "./db/feedback.ts";
+export {
   adrNumbersOf, type DraftFeature, type DraftOrder, type FeatureBrief, featureOf, isLanding, landingOf, oneOrderFeature,
   type ReservedAdr, setFeatureBase, setLanding, setOneOrderFeature, handIn,
 } from "./db/features.ts";

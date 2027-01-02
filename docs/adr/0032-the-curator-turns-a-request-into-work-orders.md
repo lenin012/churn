@@ -9,6 +9,7 @@
 - Related: [0054](0054-the-roster-groups-a-features-orders.md) (proposed) shows a feature's work orders as one group.
 - Affected by [0057](0057-cancellation-releases-lead-waits.md) (superseded by 0093).
 - Affected by [0081](0081-one-factory-can-declare-lanes.md) (proposed).
+- Affected by [0158](0158-record-feedback-from-every-agent-role.md) (proposed).
 
 ## Context
 
