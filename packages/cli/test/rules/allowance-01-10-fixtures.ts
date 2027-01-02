@@ -146,7 +146,7 @@ export function onSubscription(t: TestContext, windows: AllowanceWindow[]) {
     /** Asks to start the order's task with the foreman's own tool, and gives the tool's answer. */
     async foremanStarts(slug: string, { orderId, eventId }: { orderId: string; eventId: string }) {
       const context: ForemanContext = {
-        state: paths.root, order: orderId, slug, event: eventId, wakePid: process.pid, attempts: 2, workers: 3, merge: false,
+        state: paths.root, order: orderId, slug, event: eventId, wakePid: process.pid, repo: "/repo", run: "run", attempts: 2, workers: 3, merge: false,
         roles: { planner: { minutes: 1, checks: [] }, implementer: { minutes: 1, checks: [] } }, allowance: await verdicts(),
       };
       const tools = new Map<string, Parameters<Parameters<typeof foreman>[0]["registerTool"]>[0]>();

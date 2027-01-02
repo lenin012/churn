@@ -15,7 +15,7 @@ test("each foreman invocation starts fresh and records its own output and usage"
   const state = mkdtempSync(join(tmpdir(), "churn-foreman-session-"));
   try {
     const paths = statePaths({ CHURN_STATE_DIR: state });
-    const context: ForemanContext = { state, order: "order", slug: "asks", event: "event", wakePid: process.pid, roles: {}, attempts: 1, workers: 1, merge: false };
+    const context: ForemanContext = { state, order: "order", slug: "asks", event: "event", wakePid: process.pid, repo: "/repo", run: "run", roles: {}, attempts: 1, workers: 1, merge: false };
     const role = { instructions: "instructions", harness: { type: "pi", model: "example/model" } } as Role;
     const foreman = join(paths.order(context.slug), "foreman");
     mkdirSync(foreman, { recursive: true });
@@ -48,7 +48,8 @@ test("each foreman invocation starts fresh and records its own output and usage"
     assert.notEqual(value(launches[0]!, "--session-id"), value(launches[1]!, "--session-id"));
     for (const args of launches) {
       assert.equal(args.at(-1), prompt);
-      assert.deepEqual(args.slice(0, isolation(value(args, "-e"), ["add_task", "start_attempt", "block"]).length), isolation(value(args, "-e"), ["add_task", "start_attempt", "block"]));
+      const expected = isolation(value(args, "-e"), ["add_task", "start_attempt", "block", "feedback"]);
+      assert.deepEqual(args.slice(0, expected.length), expected);
       assert.equal(value(args, "--session-dir"), join(foreman, "sessions", value(args, "--session-id")));
     }
     assert.equal(readFileSync(legacy, "utf8"), canary);

@@ -2,8 +2,8 @@
 import { mkdirSync } from "node:fs";
 import { lastRunDir, statePaths } from "@churn/journal";
 import {
-  addReviewedTask, addUnreviewedTask, blockOrder, claimTask, mergeRefusal, openDb, orderHistory, recordDecision, replyStep,
-  type StartAllowance,
+  addReviewedTask, addUnreviewedTask, blockOrder, claimTask, feedbackUse, mergeRefusal, openDb, orderHistory, putRunNote,
+  recordDecision, replyStep, type StartAllowance,
 } from "./db.ts";
 
 /** What the tools of one run act on. */
@@ -13,6 +13,9 @@ export interface ForemanContext {
   slug: string;
   event: string;
   wakePid: number;
+  /** The order's recorded repository and this run, which a feedback note is stored with (ADR 0158). */
+  repo: string;
+  run: string;
   /** The order's lane; `roles`, `review` and `verify` are its own. */
   lane?: string | null;
   /** The roles that may have a task. */
@@ -44,7 +47,7 @@ interface Pi {
     parameters: object; // JSON Schema
     execute(callId: string, params: any): Promise<{ content: { type: "text"; text: string }[]; details: object }>;
   }): void;
-  on(event: "tool_execution_start", handler: (event: { toolCallId: string; args: unknown }) => void): void;
+  on(event: "tool_execution_start", handler: (event: { toolCallId: string; toolName: string; args: unknown }) => void): void;
   on(
     event: "tool_execution_end",
     handler: (
@@ -172,10 +175,20 @@ export default function foreman(pi: Pi) {
     });
   }
 
+  tool("feedback", feedbackUse, schema({ text }, ["text"]), (params) => {
+    const { repo, run: runId, order: orderId } = context;
+    putRunNote(db, { role: "foreman", repo, runId, orderId, text: params.text });
+    return "feedback recorded";
+  });
+
   const args = new Map<string, unknown>();
-  pi.on("tool_execution_start", (event) => void args.set(event.toolCallId, event.args));
-  // This also fires for blocked and invalid calls, so it records every call.
+  // A note is no decision: as one, it would mark the event as handled.
+  pi.on("tool_execution_start", (event) => {
+    if (event.toolName !== "feedback") args.set(event.toolCallId, event.args);
+  });
+  // This also fires for blocked and invalid calls, so it records every other call.
   pi.on("tool_execution_end", (event, ctx) => {
+    if (event.toolName === "feedback") return;
     recordDecision(db, {
       eventId: context.event,
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,

@@ -77,6 +77,61 @@ test("a foreman run with a tool call leaves one row with the usage of both its r
   ]);
 });
 
+const notes = (slug: string) =>
+  rows("SELECT role, run_id, note FROM feedback_notes WHERE order_id = ?", `t/${slug}`);
+const decided = (event: string) => rows("SELECT tool FROM decisions WHERE event_id = ?", event).map(({ tool }) => tool);
+
+test("feedback is stored with its run and is no decision", options, async () => {
+  model.scripts.noted = () => [
+    ["feedback", { text: "WISH: qzfirst-foreman-note" }],
+    ["feedback", { text: "WISH: qzsecond-foreman-note" }],
+    ["block", { reason: "Which way?" }],
+  ];
+  const { event } = handIn("noted");
+  await blocked("noted");
+
+  const [run, ...others] = rows("SELECT run_id FROM pi_runs WHERE order_id = ?", "t/noted");
+  assert.deepEqual(others, []);
+  assert.deepEqual(notes("noted"), [{ role: "foreman", run_id: run.run_id, note: "WISH: qzsecond-foreman-note" }]);
+  assert.deepEqual(decided(event), ["block"]);
+});
+
+test("feedback reaches neither the history nor a later wake", options, async () => {
+  model.scripts.again = () => [["feedback", { text: "WISH: qzagain-note" }], ["block", { reason: "Which way?" }]];
+  handIn("again");
+  await blocked("again");
+
+  model.scripts.again = () => [["block", { reason: "Still which way?" }]];
+  const asked = model.bodies.length;
+  const answer = join(root, "again.answer");
+  writeFileSync(answer, "That way.\n");
+  const said = churn(["say", "t/again", "--text-file", answer]);
+  assert.equal(said.status, 0, said.stderr);
+  await until(() => order("again").reason === "Still which way?" && !waking("t/again"), "again to block again");
+
+  assert.ok(model.bodies.length > asked);
+  assert.deepEqual(model.bodies.slice(asked).filter((body) => body.includes("qzagain")), []);
+});
+
+test("refused feedback leaves no note and no decision", options, async () => {
+  model.scripts.unlabelled = () => [["feedback", { text: "no label" }], ["block", { reason: "Which way?" }]];
+  const { event } = handIn("unlabelled");
+  await blocked("unlabelled");
+
+  assert.deepEqual(notes("unlabelled"), []);
+  assert.deepEqual(decided(event), ["block"]);
+});
+
+test("a wake with only feedback still took no action", options, async () => {
+  model.scripts.idle = () => [["feedback", { text: "WISH: qzidle-note" }]];
+  const { event } = handIn("idle");
+  await blocked("idle");
+
+  assert.match(order("idle").reason, /^foreman took no action: /);
+  assert.deepEqual(decided(event), []);
+  assert.equal(notes("idle").length, 1);
+});
+
 test("a model error blocks the order as a failed foreman", options, async () => {
   model.scripts.broken = () => "fail";
   handIn("broken");

@@ -228,6 +228,8 @@ test("at 96% the foreman's start is queued for the allowance, and the order is n
     slug,
     event: eventId,
     wakePid: process.pid,
+    repo: "/repo",
+    run: "run",
     roles: { implementer: { minutes: 5, checks: [] } },
     attempts: 2,
     workers: 1,

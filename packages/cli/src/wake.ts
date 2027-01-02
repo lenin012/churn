@@ -81,8 +81,11 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     for (const role of Object.values(roles)) role.checks = [];
     for (const stage of Object.values(stages ?? {})) stage.checks = [];
   }
+  const runId = randomUUID();
   const context = {
     state: paths.root,
+    repo: order.repo,
+    run: runId,
     order: order.orderId,
     slug: order.slug,
     event: event.eventId,
@@ -109,7 +112,6 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
   });
   addForemanRun(db, order.orderId);
   try {
-    const runId = randomUUID();
     const spend = spendOn(db, { launchId: runId, subjectId: order.orderId, kind: "foreman" },
       () => currentAuthority(order.repo, definition));
     // Never `CHURN_PI`: only an isolated test takes pi's place.

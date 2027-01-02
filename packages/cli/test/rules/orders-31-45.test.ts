@@ -96,7 +96,7 @@ for (const [lane, what] of [["docs", "no verify stage"], ["unreviewed", "no revi
 
 test("orders-32 the foreman has a merge tool with the merge policy auto, and none with manual", async (t) => {
   const others = ["add_task", "start_attempt", "block"];
-  for (const [policy, tools] of [["auto", [...others, "merge"]], ["manual", others]] as const) {
+  for (const [policy, tools] of [["auto", [...others, "merge", "feedback"]], ["manual", [...others, "feedback"]]] as const) {
     const l = plain(t, { policy });
     const given: string[][] = [];
     foreman.acts = (names) => void given.push(names);

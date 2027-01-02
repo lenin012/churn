@@ -41,7 +41,7 @@ export function piArgs(
   prompt: string,
   sessionId = randomUUID(),
 ): string[] {
-  const tools = ["add_task", "start_attempt", "block", ...(context.merge ? ["merge"] : [])];
+  const tools = ["add_task", "start_attempt", "block", ...(context.merge ? ["merge"] : []), "feedback"];
   return [
     ...isolation(extension, tools),
     "--system-prompt", role.instructions,

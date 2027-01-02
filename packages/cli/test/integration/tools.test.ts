@@ -29,6 +29,8 @@ function tools(order: string, event: string, changed: Partial<ForemanContext> = 
     slug: order.split("/")[1]!,
     event,
     wakePid: process.pid,
+    repo: "/repo",
+    run: "run",
     roles: { implementer: { minutes: 5, checks: ["unit"] } },
     attempts: 2,
     workers: 2,
@@ -41,7 +43,7 @@ function tools(order: string, event: string, changed: Partial<ForemanContext> = 
     registerTool: (tool) => (found[tool.name] = async (args) => (await tool.execute("c", args)).content[0]!.text),
     on: () => {},
   });
-  return found as Record<"add_task" | "start_attempt" | "block" | "merge", (args: object) => Promise<string>>;
+  return found as Record<"add_task" | "start_attempt" | "block" | "merge" | "feedback", (args: object) => Promise<string>>;
 }
 
 const set = (sql: string, ...values: string[]) => db.prepare(sql).run(...values);
@@ -444,7 +446,7 @@ test("block sets the reason, and no tool acts for a wake that has ended", async 
   );
 
   const orphan = tools(order, "e", { wakePid: 2 ** 22 + 1 });
-  for (const call of [orphan.block({ reason: "r" }), orphan.add_task({ role: "implementer", brief: "b" }), orphan.start_attempt({ task: 1 })]) {
+  for (const call of [orphan.block({ reason: "r" }), orphan.add_task({ role: "implementer", brief: "b" }), orphan.start_attempt({ task: 1 }), orphan.feedback({ text: "WISH: x" })]) {
     await assert.rejects(call, /the wake of this run has ended/);
   }
 });

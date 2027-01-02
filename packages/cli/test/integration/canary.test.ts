@@ -99,7 +99,7 @@ test("nothing planted where pi looks reaches the foreman's model", { skip: witho
   assert.deepEqual(found(), []);
 
   const [{ tools }] = model.bodies.map((body) => JSON.parse(body));
-  assert.deepEqual(tools.map((t: { function: { name: string } }) => t.function.name).sort(), ["add_task", "block", "start_attempt"]);
+  assert.deepEqual(tools.map((t: { function: { name: string } }) => t.function.name).sort(), ["add_task", "block", "feedback", "start_attempt"]);
 
   // The control: without the flags, pi does find what was planted.
   model.bodies.length = 0;

@@ -961,7 +961,7 @@ test("a role's arguments are what they were", () => {
   const sessionId = args[args.indexOf("--session-id") + 1]!;
   assert.match(sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.deepEqual(args.filter((arg) => !arg.endsWith("foreman.ts")), [
-    "--mode", "json", "-p", "--no-extensions", "-e", "--no-builtin-tools", "--tools", "add_task,start_attempt,block",
+    "--mode", "json", "-p", "--no-extensions", "-e", "--no-builtin-tools", "--tools", "add_task,start_attempt,block,feedback",
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--offline",
     "--system-prompt", "i", "--append-system-prompt", "", "--model", "a/b",
     "--agent-dir", "/agent", "--session-dir", "/sessions", "--session-id", sessionId, "p",
