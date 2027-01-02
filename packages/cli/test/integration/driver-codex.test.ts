@@ -67,9 +67,13 @@ test("churn driver --harness codex launches the signed-in Codex in the main chec
   const instructionsArg: string = codex.argv[7];
   assert.deepEqual(codex.argv, [
     "--cd", repo, "--model", "configured-model",
-    "-c", `mcp_servers.churn={command="${churn}",args=["driver-mcp","--repo","${repo}"],enabled=true}`,
+    "-c", `mcp_servers.churn={command="${churn}",args=["driver-mcp","--repo","${repo}"],` +
+      `env={"CHURN_LAUNCH"=${JSON.stringify(codex.env.CHURN_LAUNCH)}},enabled=true}`,
     "-c", instructionsArg,
   ]);
+  const mark = JSON.parse(codex.env.CHURN_LAUNCH);
+  assert.match(mark.id, /^churn-launch-/);
+  assert.equal(mark.repo, repo);
   assert.ok(instructionsArg.startsWith("developer_instructions="), instructionsArg);
   const instructions: string = JSON.parse(instructionsArg.slice("developer_instructions=".length));
   assert.ok(instructions.startsWith("First, call the project-bound churn MCP server's floor tool."));

@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { statePaths } from "@churn/journal";
 import { execFileSync } from "node:child_process";
 import { driverProject } from "./driver-project.ts";
-import { requestRevision, requestRows, featureOf, hasOrder, orderById, orderRevision, openAsIs, openDb, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
+import { feedbackUse, requestRevision, requestRows, featureOf,hasOrder, orderById, orderRevision, openAsIs, openDb, openDbForReading, readSnapshot, rosterRows, type RequestRow } from "./db.ts";
 import { compactFloor } from "./driver-floor.ts";
 import { roster as projectRoster } from "./roster.ts";
 import { dbDirs, firstOfEach, pathsOfOrder, pathsOfRequest } from "./state.ts";
@@ -21,6 +21,7 @@ import { landingDefinition } from "./merge.ts";
 import { loadFactory } from "./start.ts";
 import { orderGit } from "./order-git.ts";
 import { guideText } from "./driver-guide.ts";
+import { submitFeedback } from "./driver-feedback.ts";
 import { enter, leave, share } from "./release-guard.ts";
 import { readSelection, releasesDir } from "./release-state.ts";
 
@@ -52,7 +53,7 @@ export function enterDriverMcp(top: string, args: string[]): void {
 }
 
 type Project = Awaited<ReturnType<typeof driverProject>>;
-type Name = "floor" | "order" | "request" | "diff" | "guide" | "relay";
+type Name = "floor" | "order" | "request" | "diff" | "guide" | "relay" | "feedback";
 type Arguments = Record<string, string | boolean | number>;
 
 export function readDriverRequest(id: string, dirs = dbDirs()): RequestRow {
@@ -271,6 +272,7 @@ const schemas = {
   diff: { properties: { id: "string", file: "string" }, required: ["id"] },
   guide: { properties: { topic: "string" }, required: [] },
   relay: { properties: { operation: "string", key: "string", id: "string", text: "string", revision: "string", until: "string", lane: "string", task: "number", reason: "string" }, required: ["operation", "key"] },
+  feedback: { properties: { text: "string", order: "string", request: "string" }, required: ["text"] },
 } as const;
 
 const relayFields: Record<string, { required: string[]; optional: string[] }> = {
@@ -292,6 +294,7 @@ const descriptions: Record<Name, string> = {
   relay: "Relay an allowed operation under the project's live driver grant. " +
     Object.entries(relayFields).map(([operation, fields]) =>
       `${operation}: required ${[...schemas.relay.required, ...fields.required].join(", ")}; optional ${fields.optional.length ? fields.optional.join(", ") : "none"}.`).join(" "),
+  feedback: `${feedbackUse} It needs no grant. Name at most one target: order and request exclude each other.`,
 };
 
 const names = Object.keys(schemas) as Name[];
@@ -431,15 +434,16 @@ export async function guardedDriverMcpHandler(repo: string, top: string, impleme
       leave();
     }
   };
-  const { guide } = implementations;
+  const { guide, feedback } = implementations;
   return createDriverMcpHandler(project, {
     ...reads,
     ...(guide && { guide: guarded(guide) }),
     relay: guarded((bound, args) => implementations.relay!(bound, args)),
+    ...(feedback && { feedback: guarded(feedback) }),
   });
 }
 
-export async function driverMcp(repo: string, top: string): Promise<void> {
+export async function driverMcp(repo: string, top: string, launch: string | undefined): Promise<void> {
   const handle = await guardedDriverMcpHandler(repo, top, {
     relay: relayDriver,
     floor: (project, args) => driverFloorDigest(readDriverFloor(project), args.full === true),
@@ -450,6 +454,8 @@ export async function driverMcp(repo: string, top: string): Promise<void> {
       return driverDiff(await driverComparison(args.id as string, project.repo), args.file as string | undefined);
     },
     guide: (project, args) => guideText(args.topic as string | undefined, project.repo, project.repo),
+    feedback: (project, args) => submitFeedback(project,
+      args as { text: string; order?: string; request?: string }, launch),
   });
   process.stdout.on("error", () => {});
   const lines = createInterface({ input: process.stdin });

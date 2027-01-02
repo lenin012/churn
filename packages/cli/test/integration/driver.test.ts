@@ -273,9 +273,13 @@ test("a project's servers reach its launch, and its skills load from a plugin ou
   const first = launch();
   assert.equal(first.argv[first.argv.indexOf("--plugin-dir") + 1], plugin);
   assert.deepEqual(JSON.parse(first.argv[first.argv.indexOf("--mcp-config") + 1]), { mcpServers: {
-    churn: { command: statePaths(process.env).churn, args: ["driver-mcp", "--repo", repo] },
+    churn: { command: statePaths(process.env).churn, args: ["driver-mcp", "--repo", repo],
+      env: { CHURN_LAUNCH: first.env.CHURN_LAUNCH } },
     docs: { type: "http", url: "https://example.test/mcp" },
   } });
+  const mark = JSON.parse(first.env.CHURN_LAUNCH);
+  assert.match(mark.id, /^churn-launch-/);
+  assert.equal(mark.repo, repo);
   assert.deepEqual(first.settings.permissions, { allow: ["mcp__docs__search"] });
   const copied = join(plugin, "skills/review");
   assert.equal(readFileSync(join(copied, "notes/deep.md"), "utf8"), "deep\n");

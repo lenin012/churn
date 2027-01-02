@@ -14,7 +14,7 @@ const config = (): UserConfig => ({
   accounts: { owner: { env: { CODEX_HOME: "/account/codex", OPENAI_API_KEY: "account-key" }, secretEnv: {}, dropEnv: [] } },
 });
 const input = () => ({ repo: "/repo", churn: "/state/bin/churn", account: "owner", config: config(),
-  instructions: "skill\nproject facts\nabsolute churn\nforeground wait", args: [] as string[],
+  instructions: "skill\nproject facts\nabsolute churn\nforeground wait", args: [] as string[], launchId: "churn-launch-test",
   inherited: { HOME: "/home/owner", PATH: "/bin", OPENAI_API_KEY: "inherited", CODEX_API_KEY: "inherited" } });
 const executable = () => "/repo/bin/codex";
 
@@ -79,8 +79,12 @@ test("relative PATH selects the canonical checkout executable for probe and hand
 test("the only server override enables the project's Churn server", () => {
   const result = prepareCodexDriver(input(), { executable, problem: () => undefined, signedIn: () => true });
   const overrides = result.argv.filter((arg) => arg.startsWith("mcp_servers."));
-  assert.deepEqual(overrides, ['mcp_servers.churn={command="/state/bin/churn",args=["driver-mcp","--repo","/repo"],enabled=true}']);
+  assert.deepEqual(overrides, [churnServer]);
+  assert.deepEqual(JSON.parse(result.env.CHURN_LAUNCH!), { id: "churn-launch-test", repo: "/repo" });
 });
+
+const churnServer = String.raw`mcp_servers.churn={command="/state/bin/churn",args=["driver-mcp","--repo","/repo"],` +
+  String.raw`env={"CHURN_LAUNCH"="{\"id\":\"churn-launch-test\",\"repo\":\"/repo\"}"},enabled=true}`;
 
 const ready = { executable, problem: () => undefined, signedIn: () => true };
 
@@ -97,7 +101,7 @@ test("declared servers register for the Codex session under its normal permissio
   assert.equal(plain.notice, undefined);
   const result = prepareCodexDriver({ ...value, resources }, ready);
   assert.deepEqual(result.argv.filter((arg) => arg.startsWith("mcp_servers.")), [
-    'mcp_servers.churn={command="/state/bin/churn",args=["driver-mcp","--repo","/repo"],enabled=true}',
+    churnServer,
     String.raw`mcp_servers.docs={command="docs-server",args=["--flag","a\"b\u007f"],env={"A B"="c\nd"},enabled=true}`,
     String.raw`mcp_servers.web={url="https://example.test/mcp",http_headers={"X-Key"="v\"\u007f"},enabled=true}`,
     'mcp_servers.bare={command="bare-server",enabled=true}',
@@ -184,7 +188,7 @@ test("Codex launch records a project observation after validation and before han
       const deps = {
         problem: () => undefined, signedIn: () => true, executable,
         writeShim: () => { steps.push("shim"); }, chdir: () => { steps.push("chdir"); },
-        replace: () => {
+        replace: (_argv: string[], env: NodeJS.ProcessEnv) => {
           steps.push("replace");
           const records = driverSessionsOf(db, "/repo");
           assert.equal(records.length, steps.length === 3 ? 1 : 2);
@@ -193,6 +197,7 @@ test("Codex launch records a project observation after validation and before han
           assert.equal(record.repo, "/repo");
           assert.equal(record.transcriptPath, null);
           assert.match(record.sessionId, /^churn-launch-/);
+          assert.equal(record.sessionId, JSON.parse(env.CHURN_LAUNCH!).id);
           assert.ok(Date.parse(record.startedAt) >= before && Date.parse(record.startedAt) <= Date.now());
         },
       };

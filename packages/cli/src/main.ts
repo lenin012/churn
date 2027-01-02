@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,7 +16,9 @@ import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRow
 import { delegateRun } from "./delegated-intake.ts";
 import { driver, printDriverSkill } from "./driver.ts";
 import { dispatchDriver } from "./driver-codex.ts";
+import { submitFeedback } from "./driver-feedback.ts";
 import { driverFloor } from "./driver-floor.ts";
+import { driverProject } from "./driver-project.ts";
 import { cliOptions, driverMcp, enterDriverMcp } from "./driver-mcp.ts";
 import { driverGrantCommand } from "./driver-grant.ts";
 import { fullCheck, fullCheckRun } from "./full-check.ts";
@@ -100,6 +102,7 @@ const usage = `usage:
   churn driver-mcp --repo <repo>
   churn driver-grant issue --repo <repo> --until <future time>
   churn driver-grant revoke --repo <repo>
+  churn feedback --text-file <file> [--order <order id> | --request <request id>]
   churn guide [topic] [--repo <path>]
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
@@ -301,7 +304,8 @@ async function main() {
   if (command !== "driver-floor" && values.details !== undefined) throw new Error(usage);
   const curateListing = command === "curate" && first === "list";
   if (command !== "roster" && !curateListing && values.short !== undefined) throw new Error(usage);
-  if (values.request !== undefined && (!curateListing || values.request === "" || values.short)) throw new Error(usage);
+  if (command !== "feedback" && values.request !== undefined &&
+    (!curateListing || values.request === "" || values.short)) throw new Error(usage);
   if (command === "roster" && (values.order === "" || (values.short && values.order !== undefined))) {
     throw new Error(usage);
   }
@@ -332,6 +336,9 @@ async function main() {
     delete process.env.CHURN_DRIVER;
     delete process.env.CHURN_CHECK;
   }
+  // The launch identity of a driver session, which no terminal or detached run of this command may take along.
+  const launch = process.env.CHURN_LAUNCH;
+  delete process.env.CHURN_LAUNCH;
 
   if (command === "start" && first && values.brief && values.order) {
     const { brief, order, repo, event, lane } = values;
@@ -466,7 +473,15 @@ async function main() {
     await reconciled({ short: values.short, order: values.order });
     await warnHomes(await warnRefused());
   } else if (command === "driver-mcp" && !first && values.repo?.trim() && Object.keys(values).length === 1) {
-    await driverMcp(values.repo, top);
+    await driverMcp(values.repo, top, launch);
+  } else if (
+    command === "feedback" && !first && values["text-file"] &&
+    Object.entries(values).every(([name, value]) => ["text-file", "order", "request"].includes(name) && String(value).trim())
+  ) {
+    const { order, request } = values;
+    const project = await driverProject(process.cwd());
+    const text = readFileSync(values["text-file"], "utf8");
+    console.log(JSON.stringify(submitFeedback(project, { text, order, request }, launch)));
   } else if (grantAction) {
     await driverGrantCommand(grantAction, values.repo!, values.until);
   } else if (command === "guide" && positionals.length <= 2 && Object.keys(values).every((name) => name === "repo") &&

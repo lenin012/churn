@@ -1,12 +1,12 @@
 // Prepare the owner's interactive Codex launch without writing or replacing this process.
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { basename, delimiter, isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { codexHome, codexProblem, launchEnvironment } from "@churn/agents";
 import type { DriverResources, McpServer, UserConfig } from "@churn/contracts";
 import { now, openDb, recordDriverSession } from "./db.ts";
+import { launchMark, newLaunchId } from "./driver-feedback.ts";
 import { quoted } from "./project-home.ts";
 
 type Environment = NodeJS.ProcessEnv;
@@ -74,18 +74,19 @@ export function recordCodexDriverObservation(input: {
   } finally { db.close(); }
 }
 
-export function launchCodexDriver(input: Parameters<typeof prepareCodexDriver>[0] & { db: string }, dependencies: {
+export function launchCodexDriver(input: Omit<Parameters<typeof prepareCodexDriver>[0], "launchId"> & { db: string }, dependencies: {
   problem?: typeof codexProblem; signedIn?: (env: Environment, executable: string, repo: string) => boolean;
   executable?: (env: Environment, repo: string) => string;
   writeShim: (path: string) => void; chdir: (path: string) => void;
   replace: (argv: string[], env: Environment) => void;
   notice?: (line: string) => void;
 }) {
-  const launch = prepareCodexDriver(input, dependencies);
+  const launchId = newLaunchId();
+  const launch = prepareCodexDriver({ ...input, launchId }, dependencies);
   if (launch.notice) (dependencies.notice ?? console.error)(launch.notice);
   dependencies.writeShim(input.churn);
   dependencies.chdir(input.repo);
-  recordCodexDriverObservation({ db: input.db, repo: input.repo, sessionId: `churn-launch-${randomUUID()}`, at: now() });
+  recordCodexDriverObservation({ db: input.db, repo: input.repo, sessionId: launchId, at: now() });
   dependencies.replace(launch.argv, launch.env);
 }
 
@@ -134,7 +135,7 @@ function leftOut({ mcpServers = {}, skills = [] }: DriverResources): string | un
 
 export function prepareCodexDriver(input: {
   repo: string; config: UserConfig; account: string; churn: string; instructions: string; args: string[];
-  inherited?: Environment; resources?: DriverResources;
+  inherited?: Environment; resources?: DriverResources; launchId: string;
 }, dependencies: { problem?: typeof codexProblem; signedIn?: (env: Environment, executable: string, repo: string) => boolean;
   executable?: (env: Environment, repo: string) => string } = {}) {
   const { repo, config, account, churn, instructions, args } = input;
@@ -151,13 +152,15 @@ export function prepareCodexDriver(input: {
   const env = launchEnvironment(safeConfig, { account, secrets: [], harness: "codex" }, input.inherited, { dir: repo });
   delete env.CHURN_WORKER;
   env.CHURN_DRIVER = "1";
+  const mark = launchMark(input.launchId, repo);
+  env.CHURN_LAUNCH = mark;
   env.CODEX_HOME = codexHome(env);
   const problem = (dependencies.problem ?? codexProblem)(config.side, env);
   if (problem) throw new Error(problem);
   const executable = (dependencies.executable ?? codexExecutable)(env, repo);
   if (!(dependencies.signedIn ?? signedIn)(env, executable, repo)) throw new Error("Codex requires a ChatGPT sign-in in the selected Codex home");
   const settings = [
-    `mcp_servers.churn={command=${JSON.stringify(churn)},args=${JSON.stringify(["driver-mcp", "--repo", repo])},enabled=true}`,
+    `mcp_servers.churn={command=${JSON.stringify(churn)},args=${JSON.stringify(["driver-mcp", "--repo", repo])},env=${tomlTable({ CHURN_LAUNCH: mark })},enabled=true}`,
     ...Object.entries(input.resources?.mcpServers ?? {}).map(([name, server]) => serverSetting(name, server)),
     `developer_instructions=${JSON.stringify(instructions)}`,
   ];

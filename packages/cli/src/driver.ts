@@ -9,6 +9,7 @@ import { AdmissionError, configDir } from "./admission.ts";
 import { now, openDb, recordDriverSession } from "./db.ts";
 import { driverProject, mainCheckoutOf } from "./driver-project.ts";
 import { codexDriverPrompt, codexWait, driverFacts, launchCodexDriver } from "./driver-codex.ts";
+import { launchMark, newLaunchId } from "./driver-feedback.ts";
 import { prepareDriverSkills } from "./driver-skills.ts";
 import { knownDefaultBranch } from "./onboard-preflight.ts";
 import { quoted } from "./project-home.ts";
@@ -77,9 +78,9 @@ const resumes = (args: string[]) =>
 export function driverArguments(input: {
   repo: string; churn: string; db: string; prompt: string; model: string; side?: string;
   gateway?: string; settings?: Record<string, unknown>; args: string[];
-  resources?: DriverResources; plugin?: string;
+  resources?: DriverResources; plugin?: string; launch: string;
 }): string[] {
-  const { repo, churn, db, prompt, model, side, gateway, plugin, args } = input;
+  const { repo, churn, db, prompt, model, side, gateway, plugin, args, launch } = input;
   checkArguments(args);
   const { hooks = {}, ...rest } = (input.settings ?? {}) as {
     hooks?: Record<string, unknown[]>; permissions?: { allow?: string[] };
@@ -101,7 +102,7 @@ export function driverArguments(input: {
     },
   };
   const mcpServers = {
-    churn: { command: churn, args: ["driver-mcp", "--repo", repo] },
+    churn: { command: churn, args: ["driver-mcp", "--repo", repo], env: { CHURN_LAUNCH: launch } },
     ...Object.fromEntries(servers.map(([name, { tools: _, ...server }]) => [name, mcpServer(server)])),
   };
   return [
@@ -222,6 +223,8 @@ export async function driver(dir = process.cwd(), args: string[] = [], harness: 
   // Also the routing check, before anything is written.
   const env = launchEnvironment(config, { account, secrets: [] }, process.env, { dir: repo, driver: true });
   env.CHURN_DRIVER = "1";
+  const launch = launchMark(newLaunchId(), repo);
+  env.CHURN_LAUNCH = launch;
   const input = await driverInput(project);
   const { churn } = input;
   const plugin = prepareDriverSkills(project.resources.skills, statePaths(process.env, id).root);
@@ -234,7 +237,7 @@ export async function driver(dir = process.cwd(), args: string[] = [], harness: 
     repo, churn, db: statePaths(process.env, id).db, prompt,
     model: config.driver?.model ?? (config.side === "work" ? "opus" : "fable"),
     side: config.side, gateway: env.ANTHROPIC_BASE_URL, settings: config.driver?.settings, args,
-    resources: project.resources, plugin,
+    resources: project.resources, plugin, launch,
   });
   env.PATH = [bin, env.PATH].filter(Boolean).join(delimiter);
   process.chdir(repo);

@@ -35,10 +35,11 @@ test("driver MCP guards each relay and releases its startup guard", async () => 
     if (refuse) throw new Error("refused");
     return "ok";
   };
-  const implementations = { floor: () => ({ ok: true }), relay: held, guide: held };
-  const guarded = ["relay", "guide"];
+  const implementations = { floor: () => ({ ok: true }), relay: held, guide: held, feedback: held };
+  const guarded = ["relay", "guide", "feedback"];
+  const args: Record<string, object> = { relay: { operation: "release", key: "k", id: "i", revision: "r" }, feedback: { text: "WISH: x" } };
   const call = async (handle: Awaited<ReturnType<typeof guardedDriverMcpHandler>>, name: string) => JSON.parse((await handle(JSON.stringify({
-    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: name === "relay" ? { operation: "release", key: "k", id: "i", revision: "r" } : {} },
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args[name] ?? {} },
   })))!).result;
   const exclusive = () => {
     const db = new DatabaseSync(join(releasesDir(top), "guard.lock"), { timeout: 0 });
@@ -75,7 +76,7 @@ test("driver MCP guards each relay and releases its startup guard", async () => 
       assert.match(changed.content[0].text, /start a new.*session/i);
       exclusive();
     }
-    assert.equal(calls, 4);
+    assert.equal(calls, 6);
     assert.equal((await call(handle, "floor")).isError, undefined);
     await writeSelection(top, { ...selection, restoring: { saved: "backup", databases: [] } });
     for (const name of [...guarded, "floor"]) {
@@ -90,7 +91,7 @@ test("driver MCP guards each relay and releases its startup guard", async () => 
       assert.match((await call(checkout, name)).content[0].text, /start a new.*session/i);
       exclusive();
     }
-    assert.equal(calls, 4);
+    assert.equal(calls, 6);
   } finally {
     leave();
     for (const [key, value] of Object.entries(previous)) {
@@ -358,7 +359,7 @@ test("driver registers its project MCP server and preserves launch settings and 
     repo: "/canonical/project", churn: "/state/bin/churn", db: "/state/project.sqlite", prompt: "session prompt",
     model: "opus", side: "work", gateway: "https://gateway.invalid", settings: {
       statusLine: { type: "command", command: "status" }, hooks: { SessionStart: [ownerHook], Stop: [ownerHook] },
-    }, args: ["--resume=previous", "--permission-mode", "plan", "--", "--mcp-config", "prompt"],
+    }, args: ["--resume=previous", "--permission-mode", "plan", "--", "--mcp-config", "prompt"], launch: "launch mark",
   };
   const argv = driverArguments(input);
   const value = (flag: string) => argv[argv.indexOf(flag) + 1]!;
@@ -366,7 +367,7 @@ test("driver registers its project MCP server and preserves launch settings and 
   assert.equal(value("--model"), "opus");
   assert.equal(value("--append-system-prompt"), input.prompt);
   assert.deepEqual(JSON.parse(value("--mcp-config")), {
-    mcpServers: { churn: { command: input.churn, args: ["driver-mcp", "--repo", input.repo] } },
+    mcpServers: { churn: { command: input.churn, args: ["driver-mcp", "--repo", input.repo], env: { CHURN_LAUNCH: "launch mark" } } },
   });
   assert.equal(argv[argv.indexOf("--mcp-config") + 2], "--strict-mcp-config");
   const settings = JSON.parse(value("--settings"));
@@ -392,7 +393,7 @@ test("a project's driver resources add only its servers, exact tool rules and pl
   const permissions = { allow: ["Read"], deny: ["Bash(rm *)"] };
   const input = {
     repo: "/project", churn: "/state/bin/churn", db: "/state/db", prompt: "prompt", model: "opus",
-    settings: { permissions }, args: [] as string[],
+    settings: { permissions }, args: [] as string[], launch: "launch mark",
   };
   assert.deepEqual(driverArguments({ ...input, resources: {} }), driverArguments(input));
   assert.deepEqual(driverArguments({ ...input, resources: { mcpServers: {}, skills: [] } }), driverArguments(input));
@@ -589,7 +590,7 @@ test("driver MCP speaks JSON-RPC and validates before dispatch", async () => {
   assert.deepEqual(initialized.result.capabilities, { tools: {} });
   assert.equal(await send({ jsonrpc: "2.0", method: "notifications/initialized" }), undefined);
   const listed = (await send(request("list", "tools/list"))).result.tools as { name: string; description: string; inputSchema: Record<string, unknown> }[];
-  assert.deepEqual(listed.map((tool) => tool.name), ["floor", "order", "request", "diff", "guide", "relay"]);
+  assert.deepEqual(listed.map((tool) => tool.name), ["floor", "order", "request", "diff", "guide", "relay", "feedback"]);
   for (const tool of listed) {
     assert.equal(tool.inputSchema.type, "object");
     for (const keyword of ["oneOf", "anyOf", "allOf"]) assert.equal(Object.hasOwn(tool.inputSchema, keyword), false);
@@ -619,6 +620,25 @@ test("driver MCP speaks JSON-RPC and validates before dispatch", async () => {
   assert.deepEqual(JSON.parse(result.result.content[0].text), { id: "one" });
   assert.equal(calls, 1);
   assert.equal((await send(request(5, "tools/call", { name: "floor" }))).result.isError, true);
+});
+
+test("feedback takes only text, order and request", async () => {
+  const calls: object[] = [];
+  const project = { repo: "/project" } as Parameters<typeof createDriverMcpHandler>[0];
+  const handle = createDriverMcpHandler(project, { feedback: (_, args) => { calls.push(args); return { recorded: true }; } });
+  const call = async (args: object) => JSON.parse((await handle(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "feedback", arguments: args },
+  })))!);
+  for (const args of [
+    {}, { order: "one" }, { text: " " }, { text: 1 }, { text: "WISH: x", order: " " }, { text: "WISH: x", request: "" },
+    { text: "WISH: x", repo: "/other" }, { text: "WISH: x", session: "mine" }, { text: "WISH: x", role: "lead" },
+  ]) {
+    assert.equal((await call(args)).error.code, -32602, JSON.stringify(args));
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual((await call({ text: "WISH: x", order: "one" })).result,
+    { content: [{ type: "text", text: "{\"recorded\":true}" }] });
+  assert.deepEqual(calls, [{ text: "WISH: x", order: "one" }]);
 });
 
 test("guide returns plain text and takes only a topic", async () => {
