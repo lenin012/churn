@@ -3,7 +3,7 @@ import { configuredCard, type PriceCard } from "./list-price.ts";
 import { canonical, quoted } from "./project-home.ts";
 import { readRecap, type RecapSource } from "./recap-records.ts";
 import { carriedOf, recapOf } from "./recap.ts";
-import { quote } from "./report-feedback.ts";
+import { type FeedbackEntry, feedbackIn, feedbackLine, inert, quote, undatedFeedback } from "./report-feedback.ts";
 import { usdText } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 
@@ -78,7 +78,20 @@ function duration(ms: number | null): string {
   return ms < HOUR ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / HOUR * 10) / 10}h`;
 }
 
-function textOf(recap: Recap, carried: ReturnType<typeof carriedOf>, again: string): string {
+/** The notes of every role in the window (ADR 0158). */
+function feedbackOf({ feedback, notes, gaps }: RecapSource, from: number, to: number) {
+  const items = feedbackIn(feedback, notes, from, to);
+  const undated = undatedFeedback(feedback, notes);
+  return {
+    count: items.length,
+    items,
+    gaps: [...gaps, ...(undated ? [`${undated} feedback entries have no readable time, so they are not listed.`] : [])],
+  };
+}
+
+function textOf(
+  recap: Recap, carried: ReturnType<typeof carriedOf>, feedback: { items: FeedbackEntry[]; gaps: string[] }, again: string,
+): string {
   const section = (title: string, items: string[][], gaps: string[], empty: string, limit = SHOWN) => [
     "",
     title,
@@ -122,6 +135,7 @@ function textOf(recap: Recap, carried: ReturnType<typeof carriedOf>, again: stri
       `  - ${plain(item.at)} ${item.label}: ${item.kind} ${plain(item.id)} ${shown(item.title)}`,
       ...(item.reason === null ? [] : [`    reason: ${shown(item.reason)}`]),
     ]), stopped.gaps, "None."),
+    ...section("Agent feedback", feedback.items.map((entry) => [feedbackLine(entry)]), feedback.gaps, "None.", Infinity),
     "",
     "Spend",
     `  list price: ${usd(spend.listPriceUsd)}${spend.partial ? ` (partial: ${spend.unpricedRuns} runs without a price)` : ""}`,
@@ -143,8 +157,9 @@ export async function recapCommand(options: RecapOptions, {
   const prices = await card().catch(() => null);
   const source = await reader(repo);
   const recap = recapOf(source, { from, to, card: prices });
-  if (options.json) return print(JSON.stringify(recap));
+  const feedback = feedbackOf(source, from, to);
+  if (options.json) return print(inert(JSON.stringify({ ...recap, feedback })));
   const window = options.since !== undefined ? ` --since ${quoted(options.since)}`
     : options.hours !== undefined ? ` --hours ${options.hours}` : "";
-  print(textOf(recap, carriedOf(source, { from, to }), plain(`churn recap --repo ${quoted(repo)}${window} --json`)));
+  print(textOf(recap, carriedOf(source, { from, to }), feedback, plain(`churn recap --repo ${quoted(repo)}${window} --json`)));
 }

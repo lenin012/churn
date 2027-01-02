@@ -7,6 +7,7 @@ import { findingsOf, isPendingStop, shownSummary, type StopCause, unfinished } f
 import { type Db, readSnapshot, transaction } from "./connection.ts";
 import { wasDecided } from "./events.ts";
 import { landingOf } from "./features.ts";
+import { feedbackNotesOf } from "./feedback.ts";
 import type { RunResult } from "./full-runs.ts";
 import { homePatchOf } from "./home-patches.ts";
 import { alive } from "./locks.ts";
@@ -330,7 +331,7 @@ export function recapRecords(db: Db, repo: string) {
  * What `churn report` reads of one repository: `timingRecords`, and the recorded history of its orders. Repositories with
  * the same factory id share a database. Only structured columns and fields are read, never a reason or other text,
  * except the summaries and finding records of the reviews that did not approve, from which the report counts finding
- * kinds (ADR 0096), and the feedback notes of ended attempts.
+ * kinds (ADR 0096), the feedback notes of ended attempts, and those of the roles that are no workers (ADR 0158).
  */
 export function reportRecords(db: Db, repo: string) {
   const all = <T>(sql: string) => db.prepare(sql).all(repo).map((row) => ({ ...row }) as unknown as T);
@@ -370,6 +371,7 @@ export function reportRecords(db: Db, repo: string) {
          WHERE ended_at IS NOT NULL AND feedback IS NOT NULL AND attempts.order_id IN ${ofRepo}
          ORDER BY attempts.rowid`,
       ),
+      notes: feedbackNotesOf(db, repo),
       // With records, only their lines: a kind that the prose repeats is not counted twice.
       reviewReports: all<{ orderId: string; endedAt: string; summary: string | null; findings: string | null }>(
         `SELECT order_id AS orderId, ended_at AS endedAt, summary, findings FROM attempts

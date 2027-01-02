@@ -6,9 +6,13 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { renderBrief, statePaths } from "@churn/journal";
 import {
-  addInput, addPiRun, blockOrder, claimAttempt, createOrder, createRequest, finishAttempt, handIn, openDb, recordMergeFailure,
-  recordResult, reportRecords, setDefaultLanding, setMerged, setRestoredMetric, stageReports,
+  addDriverNote, addInput, addPiRun, blockOrder, claimAttempt, createOrder, createRequest, finishAttempt, handIn, migrations,
+  openAsIs, openDb, putRunNote, recordMergeFailure, recordResult, reportRecords, setDefaultLanding, setMerged,
+  setRestoredMetric, stageReports,
 } from "../../src/db.ts";
+import { recapCommand } from "../../src/recap-command.ts";
+import { recapRead } from "../../src/recap-records.ts";
+import { openLegacyDb } from "../legacy-db.ts";
 import { reportOf, reportText, requiredKinds } from "../../src/report.ts";
 import { settlementReport } from "../../src/attempt.ts";
 
@@ -200,6 +204,100 @@ test("feedback is a repository ledger of ended attempts, independent of landing"
     }
   }
 });
+
+/** Runs with its own state directory. */
+async function withState(name: string, run: (paths: ReturnType<typeof statePaths>) => unknown) {
+  const previous = { CHURN_STATE_DIR: process.env.CHURN_STATE_DIR, CHURN_CONFIG_DIR: process.env.CHURN_CONFIG_DIR,
+    HC_SESSION: process.env.HC_SESSION };
+  process.env.CHURN_STATE_DIR = join(root, name);
+  process.env.CHURN_CONFIG_DIR = join(root, "config");
+  process.env.HC_SESSION = "test-report-records";
+  try {
+    await run(statePaths(process.env));
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("stored and worker notes make one ledger", () => withState("ledger", (paths) => {
+  const from = Date.parse("2026-01-01T00:00:00.000Z");
+  const to = Date.parse("2026-01-02T00:00:00.000Z");
+  const start = new Date(from).toISOString();
+  const noon = "2026-01-01T12:00:00.000Z";
+  const db = openDb(paths.db);
+  const claim = claimAttempt(db, { factory: "t", repo: "/repo", slug: "one", title: "one", goal: "g", definitionHash: "h",
+    role: "implementer", checks: [], minutes: 1, lastRunDir: 0, runDir: paths.attempt });
+  assert.ok("attemptId" in claim);
+  recordResult(db, claim.attemptId, { result: "reported", outcome: "done", summary: "s", feedback: "WISH: worker",
+    changedLines: 0, endedAt: noon });
+  const at = (text: string, recordedAt: string) =>
+    db.prepare("UPDATE feedback_notes SET recorded_at = ? WHERE note = ?").run(recordedAt, text);
+  addDriverNote(db, { repo: "/repo", runId: "s", text: "WISH: twice" });
+  addDriverNote(db, { repo: "/repo", runId: "s", text: "WISH: twice" });
+  at("WISH: twice", "2026-01-01T06:00:00.000Z");
+  for (const role of ["curator", "foreman", "lead"] as const) {
+    putRunNote(db, { role, repo: "/repo", runId: role, text: `WISH: ${role}` });
+  }
+  at("WISH: curator", start);
+  at("WISH: foreman", "2026-01-01T18:00:00.000Z");
+  at("WISH: lead", new Date(to).toISOString());
+  addDriverNote(db, { repo: "/other", runId: "s", text: "WISH: other" });
+  at("WISH: other", noon);
+  db.close();
+  const copyDir = join(root, "ledger", "projects", "copy");
+  mkdirSync(copyDir, { recursive: true });
+  copyFileSync(paths.db, join(copyDir, "churn.sqlite"));
+
+  const report = reportOf("/repo", from, to);
+  assert.deepEqual(report.feedback!.map((entry) => [entry.role, entry.note]), [
+    ["curator", "WISH: curator"], ["driver", "WISH: twice"], ["driver", "WISH: twice"],
+    ["implementer", "WISH: worker"], ["foreman", "WISH: foreman"],
+  ]);
+  const text = reportText(report);
+  assert.match(text, /role: curator, run: curator, recorded: 2026-01-01T00:00:00\.000Z, note: "WISH: curator"/);
+  assert.equal(text.split("\n").filter((line) => line === "Agent feedback").length, 1);
+}));
+
+test("a project with only notes is reported and recapped", () => withState("only-notes", async (paths) => {
+  const db = openDb(paths.db);
+  addDriverNote(db, { repo: "/only", runId: "s", text: "WISH: only a note" });
+  // Without a project, as the dashboard reads, a note adds none.
+  assert.deepEqual(recapRead(db).repos, []);
+  db.close();
+  const to = Date.now() + 1000;
+  assert.deepEqual(reportOf("/only", 0, to).feedback!.map((entry) => entry.note), ["WISH: only a note"]);
+  let output = "";
+  await recapCommand({ json: true }, {
+    checkout: () => "/only", clock: () => new Date(to), card: async () => ({ path: "card", models: {} }),
+    print: (text) => { output = text; },
+  });
+  const { feedback } = JSON.parse(output);
+  assert.deepEqual([feedback.count, feedback.items[0].note, feedback.gaps], [1, "WISH: only a note", []]);
+}));
+
+test("a store from before the table still reports worker feedback", () => withState("before-notes", (paths) => {
+  const version = migrations.length - 1;
+  const old = openLegacyDb(paths.db, version);
+  old.exec(
+    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+       VALUES ('o', 't', '/repo', 's', 's', 'g', 'merged', 'b', 'h', 'at', 'at');
+     INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+       VALUES ('o#1', 'o', 1, 'implementer', 'b', 'passed', '[]', 'at', 'at');
+     INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at, ended_at, feedback)
+       VALUES ('a', 'o', 'o#1', 1, '/run', 'reported', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+         'WISH: kept');`,
+  );
+  old.close();
+
+  const report = reportOf("/repo", 0, Date.now());
+  assert.deepEqual(report.feedback!.map((entry) => entry.note), ["WISH: kept"]);
+  const db = openAsIs(paths.db);
+  assert.equal(db.prepare("SELECT version FROM schema_version").get()!.version, version);
+  db.close();
+}));
 
 test("an order has landed lines only when it merged at the commit of its landing record", () => {
   const db = openDb(join(root, "landed.sqlite"));

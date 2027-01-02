@@ -88,7 +88,7 @@ test("assembly renders an available comparison from its recorded landings and ru
       restoredLines: null, firstPass: null, restoredFirstPass: null }], attempts: [], gates: [], reviewReports: [],
     changes: [], events: [], ownerGates: [], started: new Set<string>(), runs: [] };
   });
-  const records: Parameters<typeof assembleReport>[3] = [{ groups, fullRuns: [], sessions: [], feedback: [],
+  const records: Parameters<typeof assembleReport>[3] = [{ groups, fullRuns: [], sessions: [], feedback: [], notes: [],
     orders: [], attempts: [], attemptArtifacts: [], holdCoverage: [], holdIntervals: [],
     runs: [run("before", "worker", "2026-01-01T12:00:00Z", 2), run("after", "worker", "2026-01-02T12:00:00Z", 6)] }];
   const found = assembleReport("repo", at(2), at(3), records, card, true);

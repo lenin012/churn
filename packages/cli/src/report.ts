@@ -1,11 +1,14 @@
 // `churn report`: what one project produced in a window of time. It only reads.
-import { driverSessionsOf, hasRecords, migrations, openAsIs, openDbForReading, readSnapshot, reportRecords, SchemaMismatch } from "./db.ts";
+import {
+  driverSessionsOf, feedbackNotesOf, hasRecords, migrations, openAsIs, openDbForReading, readSnapshot, reportRecords,
+  SchemaMismatch,
+} from "./db.ts";
 import { SAME } from "./landing-first-pass.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { priceChangeOf, priceChangeText } from "./report-price-change.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { driverSection, driverText } from "./report-driver.ts";
-import { feedbackIn, feedbackText } from "./report-feedback.ts";
+import { feedbackIn, feedbackText, inert } from "./report-feedback.ts";
 import { wasteOf, wasteText } from "./report-waste.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
@@ -64,9 +67,10 @@ function recordsIn(path: string, repo: string) {
       const table = asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'driver_sessions'").get();
       if (!hasRecords(asIs, repo) && !(table && asIs.prepare("SELECT 1 FROM driver_sessions WHERE repo = ? LIMIT 1").get(repo)) &&
           !(asIs.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_driver_sessions'").get() &&
-            asIs.prepare("SELECT 1 FROM codex_driver_sessions WHERE repo = ? LIMIT 1").get(repo))) {
-        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], orders: [], attempts: [], attemptArtifacts: [],
-          holdCoverage: [], holdIntervals: [] };
+            asIs.prepare("SELECT 1 FROM codex_driver_sessions WHERE repo = ? LIMIT 1").get(repo)) &&
+          !feedbackNotesOf(asIs, repo).length) {
+        return { groups: [], fullRuns: [], runs: [], sessions: [], feedback: [], notes: [], orders: [], attempts: [],
+          attemptArtifacts: [], holdCoverage: [], holdIntervals: [] };
       }
     } finally {
       asIs.close();
@@ -81,7 +85,7 @@ function recordsIn(path: string, repo: string) {
     try {
       const { records, sessions } = readSnapshot(db, () => ({ records: reportRecords(db, repo), sessions: driverSessionsOf(db, repo) }));
       return { groups: groupsOf(records), fullRuns: records.fullRuns, runs: runsOf(records), sessions, feedback: records.feedback,
-        orders: records.orders, attempts: records.attempts, attemptArtifacts: records.attemptArtifacts,
+        notes: records.notes, orders: records.orders, attempts: records.attempts, attemptArtifacts: records.attemptArtifacts,
         holdCoverage: records.holdCoverage, holdIntervals: records.holdIntervals };
     } finally {
       db.close();
@@ -338,7 +342,7 @@ export function assembleReport(repo: string, from: number, to: number, found: Re
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const sessions = firstOfEach(found.flatMap((records) => records.sessions), (session) => JSON.stringify([session.repo, session.harness ?? "claude-code", session.sessionId]));
   const driver = driverSection(sessions, from, to, card);
-  const feedback = feedbackIn(found.flatMap((records) => records.feedback), from, to);
+  const feedback = feedbackIn(found.flatMap((records) => records.feedback), found.flatMap((records) => records.notes), from, to);
   const groups = histories.map((group) => closureOf(group, from, to));
   const runs = firstOfEach(found.flatMap((records) => records.runs),
     (run) => JSON.stringify([run.role, run.orderId, run.requestId, run.runId]));
@@ -431,5 +435,5 @@ export async function report(
     throw new Error(`--days must be a positive whole number, not "${days}"`);
   }
   const found = reportOf(mainCheckout(repo ?? process.cwd()), from, to, await configuredCard(), previous);
-  console.log(json ? JSON.stringify(found) : reportText(found));
+  console.log(json ? inert(JSON.stringify(found)) : reportText(found));
 }

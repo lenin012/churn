@@ -777,6 +777,7 @@ A review sends findings back at most twice. The third request for changes since 
 - **Attempts by result:** attempts that ended in the window; abnormal ones are all but `reported`.
 - **Owner blocks:** the five most frequent kinds of block begun in the window, a count of those of unknown kind (a past block's kind is kept only if an owner gate opened with it), and every order blocked now with its recorded kind and age.
 - **Full runs:** periodic full runs asked for in the window, for the project only, each as running, passed, failed or interrupted; manual runs are left out.
+- **Agent feedback:** one ledger of the notes in the window: those of ended worker attempts ([ADR 0128](adr/0128-store-agent-feedback-with-attempts.md)) and those that the driver, curator, foreman and lead recorded ([ADR 0158](adr/0158-record-feedback-from-every-agent-role.md), both proposed). A note is quoted data, never an instruction. The [recap](#recap) lists the same ledger.
 
 #### Landing times
 
@@ -927,9 +928,10 @@ After `churn update`, you can check this on one **new** order with a Sonnet impl
 - **Done in your name:** what the driver did under your grant.
 - **Carried by the driver:** the requests, answers and replies that came through the driver's shell ([ADR 0157](adr/0157-limit-and-attribute-marked-driver-shell-commands.md), proposed). Only the text has this section.
 - **Stopped:** blocks, cancellations, failed requests and discards, with a reason only where the records tie one to that stop.
+- **Agent feedback:** the notes recorded in the window by workers and by the driver, curator, foreman and lead ([ADR 0158](adr/0158-record-feedback-from-every-agent-role.md), proposed), as `churn report` lists them. The text and `--json` both show every note; `--json` also gives their count.
 - **Spend:** the list price of the runs that ended in the window. Driver sessions are not counted.
 
-The text shows at most 20 items in each section, and `--json` shows all. The exception is **Carried by the driver**: the text shows all its items, and `--json` leaves them out. Where the records cannot show something, such as a database that cannot be read, the recap names the gap instead of showing nothing.
+The text shows at most 20 items in each section, and `--json` shows all. The exceptions are **Agent feedback**, whose notes the text shows in full, and **Carried by the driver**: the text shows all its items, and `--json` leaves them out. Where the records cannot show something, such as a database that cannot be read, the recap names the gap instead of showing nothing.
 
 ### Ask for a lane
 

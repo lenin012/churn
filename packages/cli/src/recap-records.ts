@@ -1,6 +1,6 @@
 // What the recap reads of one project's records (ADR 0154). It only reads.
 import {
-  type Db, grantRows, readSnapshot, recapRecords, recordRepos, reportRecords, requestRows, rosterRows,
+  type Db, feedbackRepos, grantRows, readSnapshot, recapRecords, recordRepos, reportRecords, requestRows, rosterRows,
 } from "./db.ts";
 import { canonical } from "./project-home.ts";
 import { groupsOf } from "./report.ts";
@@ -16,8 +16,9 @@ export function recapRead(
   db: Db, project?: string, known?: { rows: ReturnType<typeof rosterRows>; requests: ReturnType<typeof requestRows> },
 ) {
   const read = () => {
-    // A driver grant may name a path that no order or request records.
-    const paths = [...new Set([...recordRepos(db), ...grantRows(db).map((grant) => grant.repo)])]
+    // A driver grant may name a path that no order or request records, and so may a feedback note of one project.
+    const noted = project === undefined ? [] : feedbackRepos(db);
+    const paths = [...new Set([...recordRepos(db), ...grantRows(db).map((grant) => grant.repo), ...noted])]
       .filter((path) => project === undefined || canonical(path) === project);
     const wanted = new Set(paths);
     return {
@@ -67,6 +68,8 @@ export function recapSource(project: string, stores: RecapStore[], unread: Unrea
     operations: firstOfEach(repos.flatMap(({ recap }) => recap.operations), (operation) => operation.id),
     carried: repos.flatMap(({ store, recap }) => recap.carried.filter(({ command, target }) =>
       (command === "say" ? storeOfOrder : storeOfRequest).get(target) === store)),
+    feedback: repos.flatMap(({ report }) => report.feedback),
+    notes: repos.flatMap(({ report }) => report.notes),
     /** What every section misses. */
     gaps: unread.map(({ path, kind }) => `The records in ${path} could not be read (${kind}), so they are missing.`),
     patchGaps: rows.filter((row) => (row as { homeUnusable?: boolean }).homeUnusable).map((row) =>
